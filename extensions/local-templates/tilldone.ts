@@ -1,15 +1,10 @@
 /**
- * tilldone.ts — Self-authored Pi extension template for deterministic task discipline.
+ * tilldone.ts — Self-authored Pi 1.10.0 extension for deterministic task discipline.
  *
- * STATUS: Reference template staged in extensions/local-templates/.
- *         NOT auto-installed. Review before copying to ~/.pi/agent/extensions/.
- *
- * Why it matters for Brian's local Qwen fallback:
- *   Smaller local models (qwen3.5:9b) stay far more reliable when hooks enforce:
- *   1. No code-modifying tools (write/edit/bash) until a task list exists.
- *   2. Explicit in_progress -> done transitions.
- *   3. Agent cannot stop with incomplete tasks without flagging them.
- *   4. Clearing or replacing a non-empty task list requires explicit confirmation.
+ * Behavior:
+ *   - Provides `/todo [add <title> | done <id> | list | clear --confirm]` to track tasks.
+ *   - When PI_TILLDONE_ENFORCE=1, blocks write/edit/bash until at least one task is tracked.
+ *   - Clearing a non-empty task list requires explicit human confirmation.
  */
 
 export type TaskStatus = "pending" | "in_progress" | "done" | "blocked";
@@ -58,33 +53,71 @@ export class TilldoneTracker {
   }
 }
 
-const MUTATING_TOOLS = new Set(["write", "edit", "bash"]);
+const MUTATING_TOOLS = new Set(["write", "edit", "bash", "powershell"]);
 
 export default function registerTilldone(pi: {
-  on?: (event: string, handler: (...args: unknown[]) => unknown) => void;
+  on?: (event: string, handler: (...args: any[]) => any) => void;
+  registerCommand?: (
+    name: string,
+    def: {
+      description: string;
+      handler: (args: string, ctx: { ui?: { notify?: (msg: string, level?: string) => void } }) => Promise<void> | void;
+    }
+  ) => void;
 }) {
   const tracker = new TilldoneTracker();
+  const enforce = process.env.PI_TILLDONE_ENFORCE === "1";
+
+  if (typeof pi?.registerCommand === "function") {
+    try {
+      pi.registerCommand("todo", {
+        description: "Manage Tilldone task list: /todo [add <title> | done <id> | list | clear --confirm]",
+        handler: async (args, ctx) => {
+          const raw = (args || "").trim();
+          const [sub = "list", ...rest] = raw.split(/\s+/);
+          const payload = rest.join(" ").trim();
+          if (sub === "add" && payload) {
+            const item = tracker.add(payload);
+            ctx?.ui?.notify?.(`[Tilldone] Added #${item.id}: ${item.title}`, "info");
+            return;
+          }
+          if (sub === "done" && payload) {
+            const updated = tracker.setStatus(Number(payload), "done");
+            ctx?.ui?.notify?.(
+              updated ? `[Tilldone] Completed #${updated.id}: ${updated.title}` : `[Tilldone] Task #${payload} not found.`,
+              updated ? "info" : "warning"
+            );
+            return;
+          }
+          if (sub === "clear") {
+            const ok = tracker.clear(payload.includes("--confirm"));
+            ctx?.ui?.notify?.(
+              ok ? "[Tilldone] Cleared task list." : "[Tilldone] Pass --confirm to clear non-empty task list.",
+              ok ? "info" : "warning"
+            );
+            return;
+          }
+          const items = tracker.list();
+          if (items.length === 0) {
+            ctx?.ui?.notify?.("[Tilldone] No tasks tracked. Use /todo add <title>.", "info");
+            return;
+          }
+          const summary = items.map((t) => `  #${t.id} [${t.status}] ${t.title}`).join("\n");
+          ctx?.ui?.notify?.(`[Tilldone] Tasks (${items.length}):\n${summary}`, "info");
+        },
+      });
+    } catch {
+      // Ignore command name conflicts
+    }
+  }
 
   if (typeof pi?.on === "function") {
-    pi.on("tool_call", (ev: unknown) => {
-      const event = ev as { toolName?: string };
-      if (event?.toolName && MUTATING_TOOLS.has(event.toolName) && !tracker.hasTasks()) {
+    pi.on("tool_call", (ev: any) => {
+      if (enforce && ev?.toolName && MUTATING_TOOLS.has(ev.toolName) && !tracker.hasTasks()) {
         return {
           block: true,
           reason:
-            "[Tilldone] Create a task list before calling write/edit/bash so work stays deterministic.",
-        };
-      }
-    });
-
-    pi.on("agent_end", () => {
-      const remaining = tracker.incomplete();
-      if (remaining.length > 0) {
-        return {
-          continue: true,
-          reminder: `[Tilldone] ${remaining.length} task(s) remain incomplete: ${remaining
-            .map((t) => `#${t.id} ${t.title}`)
-            .join("; ")}`,
+            "[Tilldone] Create a task list (/todo add <title>) before calling write/edit/bash.",
         };
       }
     });

@@ -55,6 +55,10 @@ const BLOCKED_BASH_PATTERNS: Array<{ regex: RegExp; reason: string }> = [
     reason: "Blocked package publish — requires explicit human approval.",
   },
   {
+    regex: /\bgit\s+merge\b/,
+    reason: "Blocked git merge — Brian approves all merges.",
+  },
+  {
     regex: /\bwsl\s+--unregister\b/,
     reason: "Blocked destructive wsl --unregister.",
   },
@@ -63,7 +67,7 @@ const BLOCKED_BASH_PATTERNS: Array<{ regex: RegExp; reason: string }> = [
 const SECRET_PATH_PATTERNS: RegExp[] = [
   /(^|[\\/])\.env(\..+)?$/i,
   /\.pi[\\/]agent[\\/]auth\.json$/i,
-  /\.ssh[\\/]id_/i,
+  /\.ssh[\\/]/i,
   /\.(pem|key)$/i,
 ];
 
@@ -81,7 +85,7 @@ function isOutsideWorkspace(targetPath: string, workspaceRoot: string): boolean 
 export function evaluateToolCall(event: ToolCallEvent): GuardDecision {
   const cwd = event.cwd || process.cwd();
 
-  if (event.toolName === "bash") {
+  if (event.toolName === "bash" || event.toolName === "powershell") {
     const command = String(event.input?.command ?? "");
     for (const rule of BLOCKED_BASH_PATTERNS) {
       if (rule.regex.test(command)) {
@@ -121,10 +125,28 @@ export function evaluateToolCall(event: ToolCallEvent): GuardDecision {
  * Verify exact hook signature against `pi --version` (1.10.0) before enabling.
  */
 export default function registerDamageControl(pi: {
-  on?: (event: string, handler: (ev: ToolCallEvent) => GuardDecision | void) => void;
+  on?: (event: string, handler: (...args: any[]) => any) => void;
 }) {
+  const budgetCapUsd = Number(process.env.PI_BUDGET_CAP_USD || "0.50");
+  let cumulativePaidUsd = 0;
+
   if (typeof pi?.on === "function") {
+    pi.on("turn_end", (ev: any) => {
+      const msg = ev?.message;
+      const provider = String(msg?.provider || "");
+      const turnCost = Number(msg?.usage?.cost?.total || 0);
+      if (provider.includes("moonshot") && Number.isFinite(turnCost) && turnCost > 0) {
+        cumulativePaidUsd += turnCost;
+      }
+    });
+
     pi.on("tool_call", (ev: ToolCallEvent) => {
+      if (Number.isFinite(budgetCapUsd) && budgetCapUsd > 0 && cumulativePaidUsd >= budgetCapUsd) {
+        return {
+          block: true,
+          reason: `[Damage Control] Kimi budget cap reached ($${cumulativePaidUsd.toFixed(4)} / $${budgetCapUsd.toFixed(2)}). Switch to free local Ollama or wait for Brian's approval.`,
+        };
+      }
       const decision = evaluateToolCall(ev);
       if (decision.block) {
         return decision;

@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# pi-worktree.sh — Safe git worktree manager for Pi Legion swarm (WSL2 ext4)
-# One branch + one worktree per task. Never deletes repos or forces branch deletion.
+# pi-worktree.sh — Safe git worktree & checkpoint manager for Pi Legion swarm (WSL2 ext4 ~/code)
+# One real branch + one real git worktree per worker/task. Never deletes repos or forces branch deletion.
 
 set -euo pipefail
 
-WT_BASE="${PI_WT_BASE:-$HOME/repos/.worktrees}"
+CODE_BASE="${PI_CODE_DIR:-$HOME/code}"
+WT_BASE="${PI_WT_BASE:-$CODE_BASE/.worktrees}"
 
 usage() {
   cat <<'EOF'
 Usage:
   pi-worktree.sh create <repo-path> <task-id> [base-branch]
+  pi-worktree.sh checkpoint <repo-path> <task-id>
   pi-worktree.sh list <repo-path>
   pi-worktree.sh remove <repo-path> <task-id>
 
 Notes:
-  - Repos MUST live on WSL ext4 (e.g. ~/repos/...), not /mnt/c (slow NTFS bridge).
+  - Repos MUST live on WSL ext4 (e.g. ~/code/...), not /mnt/c (slow NTFS bridge).
   - Branches are created as pi/<task-id> and are NEVER force-deleted by this script.
 EOF
 }
@@ -26,7 +28,7 @@ sanitize_id() {
 check_ext4() {
   local p="$1"
   if [[ "$p" == /mnt/[a-zA-Z]/* ]]; then
-    echo "[ERROR] Refusing /mnt/c path ($p). Clone repo into ~/repos/ (WSL ext4) for speed and file-locking safety." >&2
+    echo "[ERROR] Refusing /mnt/c path ($p). Clone repo into ~/code/ (WSL ext4) for speed and file-locking safety." >&2
     exit 1
   fi
 }
@@ -40,9 +42,10 @@ case "$cmd" in
     if [[ -z "$repo" || -z "$raw_id" ]]; then
       usage; exit 1
     fi
+    repo="${repo/#\~/$HOME}"
     repo="$(realpath "$repo")"
     check_ext4 "$repo"
-    if [[ ! -d "$repo/.git" ]]; then
+    if [[ ! -d "$repo/.git" && ! -f "$repo/.git" ]]; then
       echo "[ERROR] Not a git repository: $repo" >&2
       exit 1
     fi
@@ -53,7 +56,7 @@ case "$cmd" in
 
     mkdir -p "$WT_BASE/$repo_name"
 
-    if [[ -d "$wt_dir" ]]; then
+    if [[ -d "$wt_dir" && -f "$wt_dir/.git" ]]; then
       echo "$wt_dir"
       exit 0
     fi
@@ -68,12 +71,31 @@ case "$cmd" in
       git -C "$repo" worktree add -b "$branch" "$wt_dir" "$base_branch" >/dev/null
     fi
 
+    if [[ ! -f "$wt_dir/.git" ]]; then
+      echo "[ERROR] Real git worktree verification failed at $wt_dir" >&2
+      exit 1
+    fi
+
     echo "$wt_dir"
+    ;;
+
+  checkpoint)
+    repo="${2:-}"
+    raw_id="${3:-}"
+    if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
+    repo="${repo/#\~/$HOME}"
+    repo="$(realpath "$repo")"
+    check_ext4 "$repo"
+    task_id="$(sanitize_id "$raw_id")"
+    tag="checkpoint/${task_id}-$(date +%Y%m%d-%H%M%S)"
+    git -C "$repo" tag -a "$tag" -m "Pre-dispatch swarm checkpoint for ${task_id}"
+    echo "$tag"
     ;;
 
   list)
     repo="${2:-}"
     if [[ -z "$repo" ]]; then usage; exit 1; fi
+    repo="${repo/#\~/$HOME}"
     git -C "$repo" worktree list
     ;;
 
@@ -81,6 +103,7 @@ case "$cmd" in
     repo="${2:-}"
     raw_id="${3:-}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
+    repo="${repo/#\~/$HOME}"
     repo="$(realpath "$repo")"
     task_id="$(sanitize_id "$raw_id")"
     repo_name="$(basename "$repo")"

@@ -1,0 +1,35 @@
+1
+00:00:00,000 --> 00:00:17,920
+Pi Legion Swarm — a recreation of the tmux terminal wall (not a live capture)
+This is the Pi Legion Swarm in action: a self-owned, multi-agent coding setup running in W S L two, inside a tmux session you can watch. What you are seeing is a recreation of the terminal wall, not a live capture, so no private data is shown.
+
+2
+00:00:17,920 --> 00:00:35,480
+Pane 0 · LEAD — receives the job, plans before coding
+Everything starts in pane zero, the lead. One instruction comes in, in plain language. The lead does not start coding straight away. First it reads the project, makes a plan, and breaks the job into pieces that can run in parallel without stepping on each other.
+
+3
+00:00:35,480 --> 00:00:54,200
+Fan-out — each worker gets its own worktree and branch
+Now the work fans out. Worker one and worker two each get their own git worktree and branch, so they can edit at the same time with no collisions. The shell pane stays free for tests and git. This is the whole trick of the swarm: parallelism, with isolation.
+
+4
+00:00:54,200 --> 00:01:16,200
+Kimi first for heavy work · local Qwen fallback via Ollama · /free = local only
+The workers build in parallel. The strong cloud model, Kimi, does the heavy architectural work first. If it ever hits a limit, the swarm falls back to local Qwen models running on the laptop's own G P U through Ollama, so work never stops, and free mode can run entirely locally at zero cost.
+
+5
+00:01:16,200 --> 00:01:33,080
+Shell pane — tests and git, failures routed back to their owner
+While they build, the shell pane earns its keep. Tests run here, not in the workers' way. If something fails, the failure goes back to the worker that owns it, with the exact output, and the fix happens in that worker's branch. Main stays clean the whole time.
+
+6
+00:01:33,080 --> 00:01:50,880
+Lead reviews both branches, then merges — worktrees cleaned up
+Now the results merge back. The lead reviews both branches like a tech lead would: checking the diff, the tests, and the docs, before anything lands. Only then do the branches merge into main, the worktrees are cleaned up, and the job is reported done, with evidence.
+
+7
+00:01:50,880 --> 00:02:08,680
+Lead plans · workers build · shell verifies · cloud-to-local fallback
+That is the Pi Legion Swarm: one lead that plans and reviews, workers that build in isolation, a shell that verifies, and models that fall back from cloud to local so you are never stuck. Talk to the lead, watch the wall, and let the swarm build.
+

@@ -2,6 +2,36 @@
 
 Self-owned, Devin-inspired coding execution system for Brian's Lenovo Legion Pro 7 (`AMD Ryzen 9 9955HX`, `64 GB RAM`, `RTX 5070 Ti 12 GB VRAM`).
 
+## Watch the swarm running
+
+![Pi Legion Swarm — animated preview (simulation/recreation, not live capture)](docs/assets/swarm-animated-preview.svg)
+
+A 2m08s narrated walkthrough of the tmux wall — lead plans, workers build in
+isolated worktrees, shell verifies, Kimi-first with local Qwen/Ollama fallback.
+**This is a simulation/recreation of the terminal wall, not a live capture**, so
+no private data or secrets are shown. Captions are burned in, with an
+[.srt sidecar](docs/assets/pi-legion-swarm-running.srt) and the full
+[commentary script](docs/assets/pi-legion-swarm-running-script.txt).
+
+The exact MP4 is preserved in-repo as base64 text
+([pi-legion-swarm-running.mp4.b64](docs/assets/pi-legion-swarm-running.mp4.b64),
+3.0 MB decoded) because this repo is updated through a text-only API. Decode it with:
+
+```bash
+base64 -d docs/assets/pi-legion-swarm-running.mp4.b64 > pi-legion-swarm-running.mp4
+# PowerShell: [IO.File]::WriteAllBytes('pi-legion-swarm-running.mp4',[Convert]::FromBase64String((Get-Content -Raw docs/assets/pi-legion-swarm-running.mp4.b64)))
+```
+
+### Screenshots
+
+| | |
+|---|---|
+| ![Title](docs/assets/swarm-01-title.svg) | ![A job arrives at the lead](docs/assets/swarm-02-lead-plans.svg) |
+| ![The work fans out](docs/assets/swarm-03-fan-out.svg) | ![Two models, building in parallel](docs/assets/swarm-04-parallel-build.svg) |
+| ![Tests in the shell pane](docs/assets/swarm-05-tests.svg) | ![Results merge back](docs/assets/swarm-06-merge.svg) |
+
+![Lead plans, workers build, shell verifies](docs/assets/swarm-07-end.svg)
+
 ## Architecture
 - **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy) and Kimi-first failover (`fallback/builder`) or local-only **Free Mode** (`/free` -> `fallback/free`).
 - **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, Swarm Task Mode (`job-init`, `delegate`, `job-done`), `config/tmux.conf` (`extended-keys on`, 10k scrollback), real git worktrees/branches (`pi/<task-id>-worker1`, `pi/<task-id>-worker2`) on fast WSL ext4 (`~/code/.worktrees/`), and world-readable `.swarm/<task-id>.json` state files.

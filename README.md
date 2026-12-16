@@ -3,11 +3,11 @@
 Self-owned, Devin-inspired coding execution system for Brian's Lenovo Legion Pro 7 (`AMD Ryzen 9 9955HX`, `64 GB RAM`, `RTX 5070 Ti 12 GB VRAM`).
 
 ## Architecture
-- **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy).
-- **WSL2 Ubuntu Pi + `tmux`** = Multi-agent swarm (`~/pi-swarm.sh`), one Pi agent per tmux window, one git worktree/branch (`pi/<task-id>`) per task on fast WSL ext4 (`~/repos/`).
-- **ONE Ollama, on Windows** (`http://localhost:11434`). WSL connects to Windows Ollama — no second Ollama install, no duplicate 17 GB model downloads, native RTX 5070 Ti GPU performance.
-- **Chat / Dispatch Layer**: Muse, Antigravity, Devin, and Gemini plan, dispatch tasks (via Drive `01 - Handoffs`, GitHub Issues/PRs, SSH/Tailscale, or PyCharm ACP), and review PRs.
-- **Audit-First Safety**: Damage Control, Purpose Gate, and Tilldone templates are staged in `extensions/local-templates/` and `config/damage-control-rules.yaml`. Zero unreviewed third-party code is installed.
+- **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy) and Kimi-first failover (`fallback/builder`) or local-only **Free Mode** (`/free` -> `fallback/free`).
+- **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`), real git worktrees/branches (`pi/<task-id>-worker1`, `pi/<task-id>-worker2`) on fast WSL ext4 (`~/code/.worktrees/`), and world-readable `.swarm/<task-id>.json` state files.
+- **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`). WSL connects to Windows Ollama over mirrored networking — no second Ollama install, no duplicate 17 GB model downloads, native RTX 5070 Ti GPU performance.
+- **Voice & Dispatch Layer**: **Pi Swarm Voice** (Antigravity MCP App plugin + Muse web space), `scripts/swarm.ps1` (Windows AI chat dispatcher), GitHub Actions self-hosted runner (`legion-wsl`), SSH/Tailscale, and non-admin Windows logon autostart (`scripts/legion-autostart.ps1`).
+- **Audit-First Safety**: `@gotgenes/pi-permission-system` plus self-authored, zero-dependency `damage-control.ts` (`$0.50`/task Kimi budget cap), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), and `tilldone.ts` (`/todo`) in `extensions/local-templates/` and `config/damage-control-rules.yaml`. Zero unreviewed third-party code is installed.
 
 ## One-Click Setup (`RUN-ALL.bat`)
 Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShell). All scripts are **idempotent** and safe to re-run:
@@ -20,35 +20,56 @@ Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShel
 
 ## Quick Commands (Once WSL Ubuntu Is Installed)
 ```bash
-# Start tmux swarm (ops dashboard + main Pi window)
+# Start 4-pane tmux swarm (lead / worker1 / worker2 / shell + ops)
 ~/pi-swarm.sh start
 
-# Spawn an isolated agent in its own git worktree & branch (pi/feat-tests)
-~/pi-swarm.sh spawn ~/repos/my-project feat-tests ollama/qwen3.5:9b "Add unit tests"
+# Atomic dispatch: checkpoint tag + real worktrees + .swarm JSON + 4-pane wall
+~/pi-swarm.sh dispatch ~/code/my-project feat-tests "Add unit tests"
 
-# Check swarm status, active worktrees, Ollama & queue
+# Check swarm status, active worktrees, Ollama VRAM & queue
 ~/pi-swarm.sh status
 
+# Attach to live tmux wall or cleanly stop all swarm panes
+~/pi-swarm.sh attach
+~/pi-swarm.sh kill-all
+
 # Clean up a finished worktree (refuses if uncommitted changes; preserves branch)
-~/pi-swarm.sh cleanup ~/repos/my-project feat-tests
+~/pi-swarm.sh cleanup ~/code/my-project feat-tests
 ```
+
+From Windows PowerShell:
+```powershell
+# Check status or dispatch from any Windows AI / terminal
+.\scripts\swarm.ps1 status
+
+# Install non-admin Windows logon autostart (Ollama + WSL2 + tmux swarm + Tailscale check)
+.\scripts\install-autostart.ps1 -RunNow
+
+# Run full automated repo verification (syntax, JSON, BOM, LF, secret scan)
+.\tests\Verify-Repo.ps1
+```
+
+## Documentation & Wiki
+- **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (mirrored in [docs/wiki/](docs/wiki/)) — Operational hub covering architecture, 4-pane swarm operations, model routing & `/free` mode, Pi Swarm Voice & dispatchers, logon autostart, safety guardrails, and rollback.
 
 ## Repo Map
 - [RUN-ALL.bat](RUN-ALL.bat) / [RUN-ALL.ps1](RUN-ALL.ps1) — Idempotent one-click orchestrator
-- [scripts/](scripts/) — Step scripts `01`–`05`, Windows AI swarm dispatcher (`swarm.ps1`), shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
-- [docs/WINDOWS-AI-SWARM-DISPATCH.md](docs/WINDOWS-AI-SWARM-DISPATCH.md) — Playbook for any Windows AI to trigger and orchestrate the WSL2 Pi Swarm from a single chat
-- [docs/DEVIN-PI-DISPATCH.md](docs/DEVIN-PI-DISPATCH.md) — GitHub Actions self-hosted runner (`legion-wsl`) guide for Devin / cloud AIs to trigger the swarm via Issues or `workflow_dispatch`
-- [docs/AUTOSTART.md](docs/AUTOSTART.md) — Non-admin Windows logon autostart (`install-autostart.ps1`, `legion-autostart.ps1`, `uninstall-autostart.ps1`) for Ollama, WSL2, 4-pane `tmux` swarm, and Tailscale
-- [wsl/](wsl/) — `pi-swarm.sh` and `pi-worktree.sh`
+- [scripts/](scripts/) — Step scripts `01`–`05`, Windows AI swarm dispatcher (`swarm.ps1`), non-admin logon autostart (`install-autostart.ps1`, `legion-autostart.ps1`, `uninstall-autostart.ps1`), shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
+- [wsl/](wsl/) — `pi-swarm.sh` (4-pane wall + dispatch + status), `pi-worktree.sh` (git worktree + checkpoint tags), `pi-github-dispatch.sh` (GitHub Actions runner bridge)
 - [supervisor/](supervisor/) — `pi-supervisor.sh`, `systemd/` timer+service units, `task-example.json`
-- [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-routing.yaml`, `damage-control-rules.yaml`, `wslconfig.example`
-- [extensions/local-templates/](extensions/local-templates/) — Self-authored, zero-dependency `damage-control.ts`, `purpose-gate.ts`, `tilldone.ts` (staged for review, NOT auto-installed)
-- [SAFETY-EXTENSIONS.md](SAFETY-EXTENSIONS.md) — Audit-first policy, shortlist table, and human approval gates
-- [docs/MODEL-ROUTING.md](docs/MODEL-ROUTING.md) — Local/cloud tiers, token-poor mode, budget caps
+- [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-fallback.json` (`fallback/builder` & `fallback/free`), `model-routing.yaml`, `damage-control-rules.yaml`, `wslconfig.example`
+- [extensions/local-templates/](extensions/local-templates/) — Self-authored, zero-dependency `damage-control.ts`, `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`)
+- [docs/wiki/](docs/wiki/) — Wiki source pages (`Home.md`, `_Sidebar.md`, `Swarm-Operations.md`, `Model-Routing-and-Free-Mode.md`, `Voice-and-Dispatch-Interfaces.md`, `Autostart-and-Rollback.md`, `Safety-and-Testing.md`)
+- [docs/PI-SWARM-VOICE.md](docs/PI-SWARM-VOICE.md) — Pi Swarm Voice architecture (voice/Win+H dispatch, confirmed-only log, terminal wall snapshots)
+- [docs/WINDOWS-AI-SWARM-DISPATCH.md](docs/WINDOWS-AI-SWARM-DISPATCH.md) — Playbook for any Windows AI to trigger and orchestrate the WSL2 Pi Swarm from a single chat
+- [docs/DEVIN-PI-DISPATCH.md](docs/DEVIN-PI-DISPATCH.md) — GitHub Actions self-hosted runner (`legion-wsl`) guide for Devin / cloud AIs via Issues or `workflow_dispatch`
+- [docs/AUTOSTART.md](docs/AUTOSTART.md) — Non-admin Windows logon autostart for Ollama, WSL2, 4-pane `tmux` swarm, and Tailscale
+- [docs/MODEL-ROUTING.md](docs/MODEL-ROUTING.md) — Local/cloud tiers, token-poor mode, budget caps, 12 GB VRAM discipline
 - [docs/SCHEDULING-SUPERVISOR.md](docs/SCHEDULING-SUPERVISOR.md) — Queue, systemd/cron, 5 dispatch routes
 - [docs/VOICE-OPTIONS.md](docs/VOICE-OPTIONS.md) — `Win+H`, local Whisper, code-stripping TTS
 - [docs/ROLLBACK.md](docs/ROLLBACK.md) — Clean rollback for every component
-- [tests/Verify-Repo.ps1](tests/Verify-Repo.ps1) — Automated syntax, JSON, BOM, LF, secret-scan, and live-host test suite
+- [SAFETY-EXTENSIONS.md](SAFETY-EXTENSIONS.md) — Audit-first policy, shortlist table, and human approval gates
+- [tests/Verify-Repo.ps1](tests/Verify-Repo.ps1) & [tests/safety-templates.test.ts](tests/safety-templates.test.ts) — Automated syntax, JSON, BOM, LF, secret-scan, and extension safety tests
 - [OVERNIGHT-LOG.md](OVERNIGHT-LOG.md) — Timestamped overnight build log (Done / Blocked / Next)
 
 ## No Secrets Policy

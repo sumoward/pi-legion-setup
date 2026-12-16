@@ -1,13 +1,18 @@
 # Pi Legion Setup Wiki
 
-Welcome to the operational wiki for **Pi Legion Setup** — a self-owned, audit-first multi-agent coding swarm running on Windows 11 + WSL2 Ubuntu (`sumow`) + `tmux`, backed by **one Windows Ollama instance** (`qwen3.5:9b` / `qwen3.8:27b`) and Kimi-first automatic failover (`moonshot/kimi-k3.1-pro`).
+Welcome to the operational wiki for **Pi Legion Setup** — a self-owned, audit-first multi-agent coding swarm running on Windows 11 + WSL2 Ubuntu (`sumow`) + `tmux`, backed by **one Windows Ollama instance** (`qwen3.5:9b` / `qwen3.8:27b`), Kimi-first automatic failover (`fallback/builder`), and one-command local-only **Free Mode** (`/free` -> `fallback/free`).
 
-## Pages
+## Architecture at a Glance
 
-- **[Swarm Operations & Commands](Swarm-Operations.md)** — 4-pane `tmux` wall (`lead` / `worker1` / `worker2` / `shell`), real git worktrees under `~/code`, `.swarm/<task>.json` state files, Ollama `30m` keep-alive, and `pi-advisor-flow`.
-- **[Windows AI -> WSL2 Swarm Dispatch](../WINDOWS-AI-SWARM-DISPATCH.md)** — How a single Windows AI chat (Windows Pi, Antigravity, PyCharm AI, local Devin) orchestrates the WSL2 swarm via `scripts/swarm.ps1`.
-- **[Devin -> Legion GitHub Actions Runner](../DEVIN-PI-DISPATCH.md)** — How cloud Devin triggers the WSL2 Pi Swarm via GitHub Issues (`run-pi-swarm` label) or `workflow_dispatch` with zero open inbound ports.
-- **[Logon Autostart](../AUTOSTART.md)** — Non-admin Windows logon autostart for native Ollama, WSL2 Ubuntu, 4-pane `tmux` wall, and Tailscale check.
-- **[Model Routing](../MODEL-ROUTING.md)** — `fallback/builder` failover chain (`moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`), Antigravity ACP option, and `$0.50`/task Kimi budget cap.
-- **[Safety Extensions & Policy](../../SAFETY-EXTENSIONS.md)** — Audit-first policy covering `@gotgenes/pi-permission-system`, `damage-control.ts`, `purpose-gate.ts`, `tilldone.ts`, and `pi-advisor-flow`.
-- **[Rollback Guide](../ROLLBACK.md)** — Exact revert commands for Pi extensions, configs, git checkpoints, worktrees, and systemd services.
+- **Hardware**: Lenovo Legion Pro 7 (`AMD Ryzen 9 9955HX`, `64 GB RAM`, `RTX 5070 Ti 12 GB VRAM`)
+- **Single Windows Ollama (`:11434`)**: Native Windows GPU inference (`OLLAMA_KEEP_ALIVE=30m`) shared into WSL2 over mirrored networking — no second Ollama install.
+- **WSL2 Ubuntu `tmux` Swarm (`session: pi`)**: 4-pane wall (`lead`, `worker1`, `worker2`, `shell`) + live `ops` dashboard, isolated git worktrees under `~/code/.worktrees/`, and `.swarm/<task-id>.json` state files.
+- **Voice & Dispatch Interfaces**: Pi Swarm Voice (Antigravity MCP App + Muse space), Windows AI `scripts/swarm.ps1`, GitHub Actions self-hosted runner (`legion-wsl`), and Tailscale SSH.
+
+## Wiki Pages
+
+- **[[Swarm Operations|Swarm-Operations]]** — 4-pane `tmux` wall, atomic `dispatch` workflow, real git worktrees, `.swarm/<task>.json` state files, and `pi-advisor-flow`.
+- **[[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]** — `fallback/builder` failover chain (`Kimi K3.1 Pro -> Qwen 27B -> Qwen 9B`), `/free` local-only extension (`fallback/free`), 12 GB VRAM discipline, and `$0.50`/task budget cap.
+- **[[Voice & Dispatch Interfaces|Voice-and-Dispatch-Interfaces]]** — Pi Swarm Voice (Antigravity MCP App & Muse space), `Win+H` dictation, `scripts/swarm.ps1`, and Devin/GitHub Actions (`legion-wsl`) dispatch.
+- **[[Autostart & Rollback|Autostart-and-Rollback]]** — Non-admin Windows logon autostart (`PiLegionAutostart`), post-reboot checks, and clean rollback commands.
+- **[[Safety & Testing|Safety-and-Testing]]** — Audit-first extension policy, `@gotgenes/pi-permission-system`, `damage-control.ts`, `purpose-gate.ts`, `tilldone.ts`, `free-mode.ts`, and automated test suites.

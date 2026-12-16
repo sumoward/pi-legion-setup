@@ -1,7 +1,21 @@
 # Swarm Operations & Architecture
 
-## 1. 4-Pane `tmux` Terminal Wall (`pi:wall`)
+## 1. 4-Pane `tmux` Terminal Wall (`pi:wall`) & Swarm Task Mode
 
+Every pane is tagged with an immutable tmux user option `@pi_role` (`lead`, `worker1`, `worker2`, `shell`, `ops`) via `~/pi-swarm.sh tag-panes`, and `config/tmux.conf` enables `extended-keys on`, `history-limit 10000`, `mouse on`, and `allow-rename off` so Pi's OSC title rewrites or swapped pane indices never break routing.
+
+### Swarm Task Mode (Preferred Multi-Pane Workflow)
+```bash
+~/pi-swarm.sh job-init <repo> <task-id> <free|hybrid> <budget> "<spec>"
+~/pi-swarm.sh delegate <worker1|worker2|shell> "<subtask>" [task-id]
+~/pi-swarm.sh job-done <task-id> "<merge recommendation>"
+```
+- `job-init` initializes a repo (if new), creates a pre-dispatch `checkpoint/<task-id>-<timestamp>` tag and real git worktrees (`wt1`/`wt2`), writes v2 `.swarm/<task>.json` + `ACTIVE` pointer, injects `MUST-DELEGATE` role prompts, and respawns existing wall panes in-place (never killing `tmux`).
+- `delegate` atomically updates `.swarm/<task>.json` and routes the subtask to the resolved `@pi_role` pane.
+- `job-done` records worker commit hashes and marks `status='done'` with `merge_approved=false` (never auto-merges or pushes).
+- In **Pi Swarm Voice**, the wall surfaces 5-second-glance health signals: per-pane `BUSY / IDLE / ERROR / STALE` badges, live context %, a red **`CAPTURE STALE`** banner when capture age exceeds `max(120s, 2 × refresh)`, and an amber **`LEAD SOLO — NOT SPREAD`** warning if `lead` is working alone while both workers sit idle at `0.0%`.
+
+### Classic Atomic Dispatch (`dispatch`)
 Running `~/pi-swarm.sh dispatch <repo-path> <task-id> "<purpose>"` performs four steps atomically:
 1. Creates a pre-dispatch git checkpoint tag (`checkpoint/<task-id>-<timestamp>`) via `~/pi-worktree.sh checkpoint`.
 2. Creates **real git worktrees** under `~/code/.worktrees/<repo>/` (refusing `/mnt/c`):

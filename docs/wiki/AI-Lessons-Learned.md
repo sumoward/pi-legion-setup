@@ -1,0 +1,22 @@
+# AI Lessons Learned
+
+Key engineering and multi-agent lessons learned while building and operating **Pi Legion** on a single Windows 11 + WSL2 Lenovo Legion Pro 7 (`RTX 5070 Ti 12 GB VRAM`). For the full write-up, see [`docs/AI-LESSONS-LEARNED.md`](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AI-LESSONS-LEARNED.md).
+
+## Top 10 Takeaways
+
+1. **Prevent "Lead Solo" work hoarding** — Without an explicit `MUST-DELEGATE` contract (`job-init` / `delegate` / `job-done`) and a 5-second-glance `LEAD SOLO — NOT SPREAD` banner, the `lead` agent silently does everything while `worker1` and `worker2` sit at `0.0%` context.
+2. **Pin immutable tmux pane roles (`@pi_role`)** — Never route prompts by mutable `pane_title` (Pi rewrites OSC titles) or pane index (indices can swap). Tag panes with `@pi_role` (`lead`, `worker1`, `worker2`, `shell`, `ops`) and set `allow-rename off` in `config/tmux.conf`.
+3. **Never show `BUSY` on stale captures** — Track Snapshot Age and Last Output Change separately; flag captures older than `max(120s, 2 × refresh)` with a red `CAPTURE STALE` banner, pause polling during in-flight dispatches, and reap stuck dispatches (>5 min).
+4. **Respect 12 GB VRAM physics** — Run **one** Windows Ollama shared into WSL2 over mirrored networking (`localhost:11434`), share warm `qwen3.5:9b` (~6.1 GB) across parallel Free Mode panes, and avoid running `qwen3.8:27b` concurrently with `9b`.
+5. **Make `$0` local fallback first-class** — Cloud APIs hit `429`s and body timeouts (`UND_ERR_BODY_TIMEOUT`). Pair `fallback/builder` (30m cooldown) with hard-enforced `/free` (`free-mode.ts` -> `fallback/free`) and a `$0.50`/task `damage-control.ts` cap.
+6. **Isolate workers with real git worktrees + human merge gates** — Enforce WSL ext4 (`~/code/`), create pre-dispatch `checkpoint/<task>-<ts>` tags, assign disjoint scopes on `pi/<task>-worker1` / `worker2`, and never auto-merge or push to `main`.
+7. **Automate Windows/WSL2 encoding & syntax gates** — PowerShell 5.1 UTF-8 BOMs, CRLF endings, here-string `$` expansion, and quoting bugs silently break scripts. `Write-Utf8NoBom`, LF-only deploys (`bash -n`), and `tests/Verify-Repo.ps1` catch them before runtime.
+8. **Stay audit-first on extensions and secrets** — Quarantine-scan third-party extensions (`scripts/audit-extension.ps1`), prefer self-authored zero-dependency safety templates, and forward `MOONSHOT_API_KEY` via `WSLENV` only (zero secrets on WSL disk).
+9. **Design for idempotent, non-admin recovery** — Keep check scripts strictly read-only, verify logon autostart (`PiLegionAutostart`) back-to-back with zero duplicates, and maintain plain-text handover and reboot checklists.
+10. **Plan OS-level voice fallbacks** — Sandboxed MCP iframes can block Web Speech API microphones; make Windows `Win+H` dictation a first-class input path.
+
+## Related Pages
+- [[Swarm Operations|Swarm-Operations]]
+- [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]
+- [[Safety & Testing|Safety-and-Testing]]
+- [[Autostart & Rollback|Autostart-and-Rollback]]

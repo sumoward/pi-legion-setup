@@ -16,3 +16,4 @@ Welcome to the operational wiki for **Pi Legion Setup** — a self-owned, audit-
 - **[[Voice & Dispatch Interfaces|Voice-and-Dispatch-Interfaces]]** — Pi Swarm Voice (Antigravity MCP App & Muse space), `Win+H` dictation, `scripts/swarm.ps1`, and Devin/GitHub Actions (`legion-wsl`) dispatch.
 - **[[Autostart & Rollback|Autostart-and-Rollback]]** — Non-admin Windows logon autostart (`PiLegionAutostart`), post-reboot checks, and clean rollback commands.
 - **[[Safety & Testing|Safety-and-Testing]]** — Audit-first extension policy, `@gotgenes/pi-permission-system`, `damage-control.ts`, `purpose-gate.ts`, `tilldone.ts`, `free-mode.ts`, and automated test suites.
+- **[[AI Lessons Learned|AI-Lessons-Learned]]** — Top 10 multi-agent, GPU/VRAM, observability, safety, and Windows/WSL2 lessons learned while building Pi Legion.

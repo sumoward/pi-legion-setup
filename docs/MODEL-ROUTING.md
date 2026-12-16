@@ -1,7 +1,7 @@
 # Model Routing & Cost Controls
 
 ## 1. Core Principle: "Ands, Not Ors"
-- **Chat / Orchestration Layer**: Antigravity (Pi Swarm Voice MCP App), Muse, PyCharm AI, and Devin handle high-level planning, voice/UI orchestration, and PR reviews.
+- **Chat / Orchestration Layer**: Antigravity (Pi Swarm Voice MCP App), Muse, PyCharm AI handle high-level planning, voice/UI orchestration, and PR reviews.
 - **Owned Execution Layer (Pi)**: Pi `1.10.0` runs locally on Brian's Legion (Windows for direct `Win+H` chat; WSL2 + `tmux` for parallel worktree agents) with automatic cloud-to-local failover (`fallback/builder`) and a one-command `$0.00` **Free Mode** (`/free` -> `fallback/free`) so Brian is never token-poor.
 
 ---

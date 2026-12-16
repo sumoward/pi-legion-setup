@@ -39,13 +39,13 @@ Any Windows-side AI (Antigravity, Windows Pi, PyCharm AI) or terminal user can o
 
 See [docs/WINDOWS-AI-SWARM-DISPATCH.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/WINDOWS-AI-SWARM-DISPATCH.md) for the full playbook.
 
-## 3. Cloud / Devin -> Legion via GitHub Actions (`legion-wsl`)
+## 3. Cloud AI -> Legion via GitHub Actions (`legion-wsl`)
 
 A self-hosted GitHub Actions runner (`legion-wsl`) running inside WSL2 pulls jobs outbound from GitHub — zero open inbound ports required.
 
 - **Public-Repo Security Gate**: `.github/workflows/pi-swarm-dispatch.yml` requires **both** `github.actor == 'sumoward'` **and** (`workflow_dispatch` OR `issues` labeled `run-pi-swarm` authored by `sumoward`). Third-party issues cannot trigger execution.
 - Uses cryptographic random `$GITHUB_OUTPUT` delimiters, transient `GIT_ASKPASS` (zero tokens in git remotes or logs), `fallback/free` support (`PI_FREE_MODE=1`), and explicit `PI_GH_PAT` checks for cross-repo pushes.
-- Bridged by `wsl/pi-github-dispatch.sh`. See [docs/DEVIN-PI-DISPATCH.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/DEVIN-PI-DISPATCH.md).
+- Bridged by `wsl/pi-github-dispatch.sh`. See [docs/CLOUD-AI-PI-DISPATCH.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/CLOUD-AI-PI-DISPATCH.md).
 
 ## 4. Background Queue & Headless Supervisor
 

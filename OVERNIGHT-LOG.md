@@ -1,7 +1,7 @@
 # Overnight Build Log — Pi Legion Setup
 
 **Date**: 2026-12-16 (08:39–08:48 UTC)
-**Host**: Lenovo Legion Pro 7 (`LENOVO 83RU`, AMD Ryzen 9 9955HX 16-Core, 63.3 GB RAM, NVIDIA GeForce RTX 5070 Ti Laptop GPU 12,227 MiB VRAM, Driver `616.56`)
+**Host**: gaming laptop (AMD Ryzen 9 9955HX 16-Core, 63.3 GB RAM, NVIDIA GeForce RTX 5070 Ti Laptop GPU 12,227 MiB VRAM, Driver `616.56`)
 **Repo**: `C:\Users\sumow\PycharmProjects\pi-legion-setup`
 **Mode**: Autonomous, non-admin, zero UAC, zero restarts, zero purchases, zero secrets.
 

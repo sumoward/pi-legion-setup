@@ -1,6 +1,6 @@
 # AI Lessons Learned While Building Pi Legion
 
-Practical lessons captured from designing, debugging, and running a self-owned multi-agent coding swarm (`Windows 11 + WSL2 Ubuntu + tmux + single Windows Ollama + Kimi failover + Pi Swarm Voice`) on a single Lenovo Legion Pro 7 (`RTX 5070 Ti 12 GB VRAM`, `64 GB RAM`).
+Practical lessons captured from designing, debugging, and running a self-owned multi-agent coding swarm (`Windows 11 + WSL2 Ubuntu + tmux + single Windows Ollama + Kimi failover + Pi Swarm Voice`) on a single gaming laptop (`RTX 5070 Ti 12 GB VRAM`, `64 GB RAM`).
 
 ---
 

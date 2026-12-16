@@ -1,6 +1,6 @@
 # AI Lessons Learned
 
-Key engineering and multi-agent lessons learned while building and operating **Pi Legion** on a single Windows 11 + WSL2 Lenovo Legion Pro 7 (`RTX 5070 Ti 12 GB VRAM`). For the full write-up, see [`docs/AI-LESSONS-LEARNED.md`](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AI-LESSONS-LEARNED.md).
+Key engineering and multi-agent lessons learned while building and operating **Pi Legion** on a single Windows 11 + WSL2 gaming laptop (`RTX 5070 Ti 12 GB VRAM`). For the full write-up, see [`docs/AI-LESSONS-LEARNED.md`](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AI-LESSONS-LEARNED.md).
 
 ## Top 10 Takeaways
 

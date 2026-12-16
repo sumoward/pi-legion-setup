@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjec
 
 ---
 
-## Copy-Paste Prompt for Other AIs (Muse / Devin / Antigravity / PyCharm)
+## Copy-Paste Prompt for Other AIs (Muse / Antigravity / PyCharm)
 
 ```text
 Brian's Legion laptop has non-admin logon autostart installed via `C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1` (Scheduled Task `PiLegionAutostart` or Startup folder fallback). On logon it starts Windows native Ollama (:11434, 9B warm with 30m keep-alive), boots WSL2 Ubuntu (`sumow`), starts the 4-pane tmux session `pi` (`lead`/`worker1`/`worker2`/`shell` + `ops`) if absent, and checks Tailscale. Never kill an existing `pi` tmux session unless Brian asks; inspect `logs/autostart-latest.log` to verify boot health or run `scripts/legion-autostart.ps1` (idempotent) if Ollama or tmux is down.

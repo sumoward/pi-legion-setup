@@ -217,7 +217,7 @@ if [[ -n "$CHANGES" ]]; then
     echo "[DISPATCH] Pushing feature branch $BRANCH and opening Draft PR..."
     git -C "$WT_DIR" push -u "https://github.com/${TARGET_REPO}.git" "$BRANCH"
     if command -v gh >/dev/null 2>&1; then
-      PR_BODY="Automated draft PR produced by Brian's Legion WSL2 Pi Swarm.\n\n- **Task ID**: \`${TASK_ID}\`\n- **Model**: \`${MODEL}\`\n- **Branch**: \`${BRANCH}\`\n\nHuman or Devin review required before merging."
+      PR_BODY="Automated draft PR produced by Brian's Legion WSL2 Pi Swarm.\n\n- **Task ID**: \`${TASK_ID}\`\n- **Model**: \`${MODEL}\`\n- **Branch**: \`${BRANCH}\`\n\nHuman review required before merging."
       PR_URL="$(gh pr create --repo "$TARGET_REPO" --base "$BASE_BRANCH" --head "$BRANCH" --draft --title "pi(${TASK_ID}): draft changes" --body "$(printf '%b' "$PR_BODY")" 2>&1 || true)"
     fi
   fi

@@ -1,7 +1,7 @@
 # Scheduling, Supervisor & Multi-AI Dispatch Design
 
 ## 1. Architecture: Chat Layer -> Execution Layer
-- **Chat Layer**: Muse, Antigravity, Devin, Gemini — Brian talks naturally here. The chat layer writes well-scoped task specs, monitors progress, reviews PRs, and reports back in plain language.
+- **Chat Layer**: Muse, Antigravity, Gemini — Brian talks naturally here. The chat layer writes well-scoped task specs, monitors progress, reviews PRs, and reports back in plain language.
 - **Execution Layer**: Pi running in **WSL2 Ubuntu + tmux** on Brian's Legion, one git worktree/branch (`pi/<task-id>`) per agent, backed by the single Windows Ollama instance (`qwen3.5:9b` daily / `qwen3.8:27b` heavy).
 
 ## 2. Five Dispatch Routes (In Order of Preference)
@@ -18,7 +18,7 @@
 4. **Pi RPC / SDK Mode (Phase 2)**
    - Programmatic headless execution returning structured JSON status, token counts, and cost ledger entries.
 5. **PyCharm ACP (Interactive)**
-   - Use Pi alongside Muse / Antigravity / Devin inside PyCharm for interactive pair-coding.
+   - Use Pi alongside Muse / Antigravity inside PyCharm for interactive pair-coding.
 
 ## 3. WSL2 Scheduling Options
 

@@ -1,6 +1,6 @@
 # Pi Legion Setup — WSL2 Pi + tmux Swarm + Single Windows Ollama
 
-Self-owned, audit-first, Devin-inspired local multi-agent coding swarm designed for Windows 11 + WSL2 Ubuntu (`tmux`) + **one Windows native Ollama instance**, with Kimi-first failover, engine-enforced orchestrator delegation, real git worktrees, and a bundled MCP App voice/control dashboard (`plugins/pi-swarm-voice`).
+Self-owned, audit-first, local multi-agent coding swarm designed for Windows 11 + WSL2 Ubuntu (`tmux`) + **one Windows native Ollama instance**, with Kimi-first failover, engine-enforced orchestrator delegation, real git worktrees, and a bundled MCP App voice/control dashboard (`plugins/pi-swarm-voice`).
 
 ---
 
@@ -48,8 +48,8 @@ flowchart LR
 
     subgraph Wall["4-Pane Live Terminal Wall (~/code ext4)"]
         Lead["lead\n(--exclude-tools write,edit\nplan & delegate ONLY)"]
-        W1["worker1\n(wt1: pi/<id>-worker1\nbuild + tests)"]
-        W2["worker2\n(wt2: pi/<id>-worker2\nreview + docs)"]
+        W1["worker1\n(wt1: pi/task-worker1\nbuild + tests)"]
+        W2["worker2\n(wt2: pi/task-worker2\nreview + docs)"]
         Shell["shell\n(bash tests & lint)"]
     end
 
@@ -58,7 +58,7 @@ flowchart LR
     Lead -->|"~/pi-swarm.sh delegate"| W2
     Lead -->|"~/pi-swarm.sh delegate"| Shell
 
-    Wall --> State["Shared State & Cost Ledger\n~/code/.swarm/<id>.json\n~/pi-logs/cost-ledger.jsonl"]
+    Wall --> State["Shared State & Cost Ledger\n~/code/.swarm/task.json\n~/pi-logs/cost-ledger.jsonl"]
     Wall -->|"Mirrored localhost:11434"| Ollama["Single Windows Ollama\n(qwen3.5:9b / qwen3.8:27b)"]
     Wall -->|"Hybrid fallback/builder\n($0.50/task cap)"| Kimi["Moonshot Kimi K3.1 Pro\n(blocked in /free mode)"]
     State --> Merge["Human-Only Merge Gate\n~/pi-swarm.sh approve-merge"]
@@ -75,16 +75,16 @@ sequenceDiagram
     participant W2 as worker2 (wt2)
     participant Shell as shell (bash)
 
-    Human->>CLI: job-init ~/code/app my-task free 0 "Build CLI + tests + docs"
-    CLI->>CLI: Tag checkpoint, create wt1 & wt2, write .swarm/my-task.json, respawn panes at 0%
-    CLI->>Lead: Kickoff prompt (PI_LEAD_STRICT=1)
-    Lead->>W1: delegate worker1 "Implement code & unit tests; commit to pi/my-task-worker1"
-    Lead->>W2: delegate worker2 "Review diff & write README; commit to pi/my-task-worker2"
-    Lead->>Shell: delegate shell "python3 -m unittest discover -v"
-    Lead->>CLI: peek worker1 / worker2 / shell
-    Lead->>CLI: job-done my-task "Merge recommendation (merge_approved=false)"
-    Human->>CLI: approve-merge my-task --cleanup (refuses if PI_ROLE set; /dev/tty [y/N])
-    CLI->>Human: --no-ff merged into main, status=merged
+    Human->>CLI: job-init my-task
+    CLI->>CLI: Tag checkpoint and create wt1 and wt2
+    CLI->>Lead: Kickoff prompt
+    Lead->>W1: delegate implement code and tests
+    Lead->>W2: delegate review diff and write README
+    Lead->>Shell: delegate run unit tests
+    Lead->>CLI: peek worker1 and worker2 and shell
+    Lead->>CLI: job-done with merge recommendation
+    Human->>CLI: approve-merge with cleanup
+    CLI->>Human: merged into main
 ```
 
 - **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy), Kimi-first failover (`fallback/builder`), and one-command local-only **Free Mode** (`/free` -> `fallback/free`).
@@ -160,7 +160,7 @@ Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShel
 | GPU VRAM | Recommended `local_fast` (`worker1`) | Recommended `local_heavy` (`worker2` / offline) | Recommended `PI_MAX_PARALLEL` |
 |---|---|---|---|
 | **8 GB VRAM** | `ollama/qwen3.5:4b` or `qwen2.5-coder:7b` (Q4) | `ollama/qwen3.5:9b` (spills partially to RAM) | `1` |
-| **12 GB VRAM** *(Reference Legion RTX 5070 Ti)* | `ollama/qwen3.5:9b` (~6.1 GB, 100% VRAM) | `ollama/qwen3.8:27b` (~17 GB, queue separately) | `2` (sharing `9b`) |
+| **12 GB VRAM** *(Reference gaming-laptop RTX 5070 Ti)* | `ollama/qwen3.5:9b` (~6.1 GB, 100% VRAM) | `ollama/qwen3.8:27b` (~17 GB, queue separately) | `2` (sharing `9b`) |
 | **24 GB+ VRAM** | `ollama/qwen3.5:9b` or `qwen3.8:27b` | `ollama/qwen3.8:27b` or `32b` models | `2–3` |
 
 Environment overrides supported across scripts:

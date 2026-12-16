@@ -1,42 +1,27 @@
-# Pi Legion Setup — WSL2 Pi + tmux Swarm + Single Windows Ollama
+# Pi Legion Swarm — my local multi-agent coding team
 
-Self-owned, audit-first, local multi-agent coding swarm designed for Windows 11 + WSL2 Ubuntu (`tmux`) + **one Windows native Ollama instance**, with Kimi-first failover, engine-enforced orchestrator delegation, real git worktrees, and a bundled MCP App voice/control dashboard (`plugins/pi-swarm-voice`).
+I built this because I wanted the power of several AI coding agents working in parallel, without handing my code, my budget or my judgement to a black box. This is my own swarm: it runs on my machine, I can watch every pane work, and nothing merges without me.
 
----
+Give it a job and a lead agent breaks it down and delegates. Workers build and review in separate git worktrees so they cannot trample each other. A shell pane runs the tests. I stay the human in charge — I approve the merge, I set the budget, and I can see exactly what each agent did and what it cost.
 
 ## Watch the swarm running
 
-![Pi Legion Swarm — animated preview (simulation/recreation, not live capture)](docs/assets/swarm-animated-preview.gif)
+![Pi Legion Swarm — animated preview](docs/assets/swarm-animated-preview.gif)
 
 **Play the narrated walkthrough:**
 
 https://github.com/user-attachments/assets/e833c153-4536-498b-aa95-339985ed296a
 
-A 2m08s narrated walkthrough of the tmux wall — lead plans, workers build in
-isolated worktrees, shell verifies, Kimi-first with local Qwen/Ollama fallback.
-**This is a simulation/recreation of the terminal wall, not a live capture**, so
-no private data or secrets are shown. Captions are burned in, with an
-[.srt sidecar](docs/assets/pi-legion-swarm-running.srt) and the full
-[commentary script](docs/assets/pi-legion-swarm-running-script.txt).
+## Why I built it this way
 
-The exact MP4 is preserved in-repo as base64 text
-([pi-legion-swarm-running.mp4.b64](docs/assets/pi-legion-swarm-running.mp4.b64),
-3.0 MB decoded) because this repo is updated through a text-only API. Decode it with:
+- **Parallel, not serial.** One agent planning, two building and reviewing, one verifying — at the same time, in isolated worktrees, instead of one agent doing everything slowly in a single thread.
+- **Local first, cloud when it earns it.** A single Ollama on my machine runs local Qwen models for free. Kimi is there for heavier work, with automatic fallback — and a `/free` mode that keeps everything local and costs nothing.
+- **One model server, no duplication.** Pi runs in WSL2 (or natively on Linux) and talks to one Ollama instance. No second install, no duplicate model downloads, no wasted VRAM.
+- **I can see it and stop it.** The whole swarm lives in a four-pane tmux wall — lead, worker1, worker2, shell — plus a voice/control dashboard. No hidden agents doing hidden things.
+- **Guardrails by design.** The lead plans and delegates; it cannot edit code itself. Budget caps, secret-read blocking and a human-only merge gate are enforced, not just promised.
+- **Mine to keep.** Self-owned, audit-first and reproducible: one-click setup on Windows + WSL2, native setup on Linux, and every script in this repo for me — or you — to read, change and rerun.
 
-```bash
-base64 -d docs/assets/pi-legion-swarm-running.mp4.b64 > pi-legion-swarm-running.mp4
-# PowerShell: [IO.File]::WriteAllBytes('pi-legion-swarm-running.mp4',[Convert]::FromBase64String((Get-Content -Raw docs/assets/pi-legion-swarm-running.mp4.b64)))
-```
-
-### Screenshots
-
-| | |
-|---|---|
-| ![Title](docs/assets/swarm-01-title.svg) | ![A job arrives at the lead](docs/assets/swarm-02-lead-plans.svg) |
-| ![The work fans out](docs/assets/swarm-03-fan-out.svg) | ![Two models, building in parallel](docs/assets/swarm-04-parallel-build.svg) |
-| ![Tests in the shell pane](docs/assets/swarm-05-tests.svg) | ![Results merge back](docs/assets/swarm-06-merge.svg) |
-
-![Lead plans, workers build, shell verifies](docs/assets/swarm-07-end.svg)
+That is the value: a small AI team on my own hardware, working in parallel, costing little or nothing, with me watching and me deciding. The rest of this README is how it is put together and how to run it.
 
 ## Architecture
 

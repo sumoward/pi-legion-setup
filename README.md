@@ -23,6 +23,16 @@ https://github.com/user-attachments/assets/e833c153-4536-498b-aa95-339985ed296a
 
 That is the value: a small AI team on my own hardware, working in parallel, costing little or nothing, with me watching and me deciding. The rest of this README is how it is put together and how to run it.
 
+## The tooling, and why each piece earns its place
+
+- **Pi** — the agent harness. Lightweight, scriptable and mine to configure, so I can give each pane a different role, model and set of tools instead of accepting one vendor's idea of how an agent should work.
+- **My own Ollama** — one local model server on my machine, shared by Windows, WSL2 and Linux. My code and prompts stay local for everyday work, there is no per-token bill, and I am not locked out when a cloud service is down, rate-limited or repriced.
+- **Qwen, locally** — fast, capable open models running on my own GPU. The smaller model handles routine building and reviewing at no cost; the larger one is there when a job needs more thought. Free mode is simply this, with the cloud switched off.
+- **Kimi, for the heavy lifting** — a strong cloud model I bring in first for harder planning and building, with automatic fallback to local Qwen when limits bite. I get frontier help when it is worth it, without depending on it for everything.
+- **tmux + git worktrees** — boring, proven tools doing the orchestration. Every agent is a visible pane; every worker has its own branch and checkout. If something goes wrong I can see it, stop it, and throw that worktree away.
+
+None of this is radical, and that is the point. I combined good, open, inspectable tools in a way that suits how I work, rather than betting on one closed product. If a better model or harness appears, I swap that piece and keep the rest.
+
 ## Architecture
 
 ```mermaid

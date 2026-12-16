@@ -6,7 +6,7 @@ Self-owned, audit-first, local multi-agent coding swarm designed for Windows 11 
 
 ## Watch the swarm running
 
-![Pi Legion Swarm — animated preview (simulation/recreation, not live capture)](docs/assets/swarm-animated-preview.svg?v=2)
+![Pi Legion Swarm — animated preview (simulation/recreation, not live capture)](docs/assets/swarm-animated-preview.svg?v=3)
 
 A 2m08s narrated walkthrough of the tmux wall — lead plans, workers build in
 isolated worktrees, shell verifies, Kimi-first with local Qwen/Ollama fallback.

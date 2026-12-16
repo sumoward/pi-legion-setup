@@ -26,6 +26,7 @@ if (-not $distro -or -not (Test-WslUbuntuInitialized)) {
 $filesToDeploy = @(
     @{ Src = (Join-Path $RepoRoot "wsl\pi-swarm.sh");           Dst = "~/pi-swarm.sh" },
     @{ Src = (Join-Path $RepoRoot "wsl\pi-worktree.sh");        Dst = "~/pi-worktree.sh" },
+    @{ Src = (Join-Path $RepoRoot "wsl\pi-github-dispatch.sh"); Dst = "~/pi-github-dispatch.sh" },
     @{ Src = (Join-Path $RepoRoot "supervisor\pi-supervisor.sh"); Dst = "~/pi-supervisor.sh" }
 )
 

@@ -1,0 +1,122 @@
+name: Pi Legion Swarm Dispatch
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Target GitHub repo (owner/repo). Defaults to this repo."
+        required: false
+        default: "sumoward/pi-legion-setup"
+      task_id:
+        description: "Short task slug (becomes branch pi/<task_id>)"
+        required: false
+        default: ""
+      model:
+        description: "Pi model or fallback chain"
+        required: false
+        type: choice
+        default: "fallback/builder"
+        options:
+          - "fallback/builder"
+          - "ollama/qwen3.8:27b"
+          - "ollama/qwen3.5:9b"
+          - "moonshot/kimi-k3.1-pro"
+      prompt:
+        description: "Task instructions for Pi"
+        required: true
+        type: string
+      open_draft_pr:
+        description: "Push branch and open a Draft PR if files are modified"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pi-legion-swarm
+  cancel-in-progress: false
+
+jobs:
+  dispatch-to-legion-wsl:
+    name: Run on Legion WSL2 Pi Swarm
+    runs-on: [self-hosted, linux, legion-wsl]
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'issues' &&
+        github.event.label.name == 'run-pi-swarm' &&
+        (
+          github.actor == 'sumoward' ||
+          github.event.issue.author_association == 'OWNER' ||
+          github.event.issue.author_association == 'COLLABORATOR'
+        )
+      )
+    timeout-minutes: 45
+
+    steps:
+      - name: Resolve task parameters
+        id: params
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_TASK_ID: ${{ inputs.task_id }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_PROMPT: ${{ inputs.prompt }}
+          INPUT_OPEN_DRAFT_PR: ${{ inputs.open_draft_pr }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TARGET_REPO="${INPUT_REPO:-$GITHUB_REPOSITORY}"
+            TASK_ID="${INPUT_TASK_ID:-dispatch-${GITHUB_RUN_NUMBER}}"
+            MODEL="${INPUT_MODEL:-fallback/builder}"
+            OPEN_DRAFT_PR="${INPUT_OPEN_DRAFT_PR:-true}"
+            PROMPT="$INPUT_PROMPT"
+            ISSUE_NUM=""
+          else
+            # Optional header lines in issue body:
+            #   repo: owner/repo
+            #   model: fallback/builder
+            PARSED_REPO="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*repo:[[:space:]]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+            PARSED_MODEL="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*model:[[:space:]]*([A-Za-z0-9._:/-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+            TARGET_REPO="${PARSED_REPO:-$GITHUB_REPOSITORY}"
+            TASK_ID="issue-${ISSUE_NUMBER}"
+            MODEL="${PARSED_MODEL:-fallback/builder}"
+            OPEN_DRAFT_PR="true"
+            PROMPT="$(printf 'GitHub Issue #%s: %s\n\n%s' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY")"
+            ISSUE_NUM="$ISSUE_NUMBER"
+          fi
+
+          {
+            echo "target_repo=${TARGET_REPO}"
+            echo "task_id=${TASK_ID}"
+            echo "model=${MODEL}"
+            echo "open_draft_pr=${OPEN_DRAFT_PR}"
+            echo "issue_number=${ISSUE_NUM}"
+            echo "prompt<<PI_PROMPT_EOF"
+            printf '%s\n' "$PROMPT"
+            echo "PI_PROMPT_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Execute on WSL2 Pi Swarm
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PI_TARGET_REPO: ${{ steps.params.outputs.target_repo }}
+          PI_TASK_ID: ${{ steps.params.outputs.task_id }}
+          PI_MODEL: ${{ steps.params.outputs.model }}
+          PI_PROMPT: ${{ steps.params.outputs.prompt }}
+          PI_OPEN_DRAFT_PR: ${{ steps.params.outputs.open_draft_pr }}
+          PI_ISSUE_NUMBER: ${{ steps.params.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          "$HOME/pi-github-dispatch.sh"

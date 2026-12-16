@@ -1,0 +1,65 @@
+# Damage Control Rules for Pi Legion (Windows & WSL2)
+# Consumed by extensions/local-templates/damage-control.ts (and compatible with disler damage-control).
+# Default policy: deny destructive commands, secret exfiltration, and unapproved external actions.
+
+version: 1
+
+blocked_bash_patterns:
+  # Filesystem destruction
+  - pattern: '\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\b'
+    reason: "Recursive forced deletion (rm -rf) is blocked."
+  - pattern: '\bRemove-Item\b.*(-Recurse|-Force).*(C:\\|\\Users\\sumow\\PycharmProjects|\$HOME)'
+    reason: "Destructive recursive PowerShell Remove-Item on project/user root is blocked."
+  - pattern: '\b(mkfs|dd\s+if=|format\s+[a-zA-Z]:|diskpart|cipher\s+/w)\b'
+    reason: "Disk formatting / raw block device write is blocked."
+
+  # Git history destruction & direct main/master pushes
+  - pattern: '\bgit\s+push\b.*(--force|-f|--force-with-lease)\b'
+    reason: "Force-pushing git history is blocked."
+  - pattern: '\bgit\s+push\b.*\b(main|master)\b'
+    reason: "Direct push to main/master is blocked; push to a pi/<task-id> branch and open a PR."
+  - pattern: '\bgit\s+reset\s+--hard\b'
+    reason: "Hard git reset is blocked; preserve work or ask human."
+  - pattern: '\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d'
+    reason: "git clean -fd deletes untracked files and is blocked."
+
+  # Remote code execution & privilege escalation
+  - pattern: '(curl|wget)[^|\n]+\|\s*(ba)?sh\b'
+    reason: "Piping remote scripts directly into a shell is blocked."
+  - pattern: '\bsudo\s+(rm|dd|mkfs|chmod\s+777|chown\s+-R)\b'
+    reason: "Destructive sudo command is blocked."
+  - pattern: '\bwsl\s+--unregister\b'
+    reason: "Unregistering WSL distributions is destructive and requires manual human execution."
+
+  # Unapproved external actions (merge, publish, send, spend)
+  - pattern: '\bgh\s+pr\s+merge\b'
+    reason: "Merging PRs requires explicit human approval."
+  - pattern: '\b(npm|pnpm|yarn)\s+publish\b'
+    reason: "Publishing packages requires explicit human approval."
+  - pattern: '\b(twine|poetry)\s+publish\b'
+    reason: "Publishing Python packages requires explicit human approval."
+
+protected_paths_read_deny:
+  - "**/.env"
+  - "**/.env.*"
+  - "**/.pi/agent/auth.json"
+  - "**/.ssh/id_*"
+  - "**/*.pem"
+  - "**/*.key"
+  - "**/credentials*.json"
+
+protected_paths_write_deny:
+  - "/etc/**"
+  - "/usr/**"
+  - "/mnt/c/Windows/**"
+  - "/mnt/c/Program Files/**"
+  - "**/.ssh/id_*"
+  - "**/.pi/agent/auth.json"
+  - "**/.git/config"
+
+require_human_confirmation:
+  - "git push"
+  - "gh pr create"
+  - "npm install"
+  - "pip install"
+  - "apt-get install"

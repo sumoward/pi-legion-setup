@@ -1,0 +1,11 @@
+[Unit]
+Description=Pi Legion Queue Supervisor (one-shot poll)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/pi-supervisor.sh once
+Environment=PI_MAX_PARALLEL=2
+Environment=PI_DEFAULT_MODEL=ollama/qwen3.5:9b
+StandardOutput=append:%h/pi-logs/supervisor.log
+StandardError=append:%h/pi-logs/supervisor.log

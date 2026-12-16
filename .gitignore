@@ -1,0 +1,22 @@
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime logs & generated reports
+logs/
+output.txt
+*.log
+quarantine/
+
+# Secrets — NEVER commit
+.env
+.env.*
+auth.json
+*.pem
+*.key
+*secret*
+*token*
+id_rsa
+id_ed25519

@@ -1,0 +1,15 @@
+# Optional Windows 11 WSL2 config — copy to C:\Users\sumow\.wslconfig
+# Then run `wsl --shutdown` in PowerShell for changes to take effect.
+#
+# Why these settings:
+# - networkingMode=mirrored lets WSL2 reach Windows Ollama at http://localhost:11434
+#   directly without changing Windows Firewall or OLLAMA_HOST.
+# - memory=32GB reserves the other 32GB of Brian's 64GB RAM for Windows + Ollama
+#   (important when running qwen3.8:27b, which spills ~6GB from 12GB VRAM into RAM).
+
+[wsl2]
+networkingMode=mirrored
+memory=32GB
+processors=12
+swap=8GB
+autoProxy=true

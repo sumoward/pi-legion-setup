@@ -108,6 +108,18 @@ Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShel
 
 ---
 
+## Native Linux Setup
+
+I also run this natively on Linux, with no Windows or WSL involved:
+
+```bash
+./linux/setup.sh --check
+./linux/setup.sh
+~/pi-swarm.sh start
+```
+
+See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
+
 ## Quick Commands
 
 ### Inside WSL2 Ubuntu

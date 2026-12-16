@@ -35,7 +35,8 @@ Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShel
 
 ## Repo Map
 - [RUN-ALL.bat](RUN-ALL.bat) / [RUN-ALL.ps1](RUN-ALL.ps1) — Idempotent one-click orchestrator
-- [scripts/](scripts/) — Step scripts `01`–`05`, shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
+- [scripts/](scripts/) — Step scripts `01`–`05`, Windows AI swarm dispatcher (`swarm.ps1`), shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
+- [docs/WINDOWS-AI-SWARM-DISPATCH.md](docs/WINDOWS-AI-SWARM-DISPATCH.md) — Playbook for any Windows AI to trigger and orchestrate the WSL2 Pi Swarm from a single chat
 - [wsl/](wsl/) — `pi-swarm.sh` and `pi-worktree.sh`
 - [supervisor/](supervisor/) — `pi-supervisor.sh`, `systemd/` timer+service units, `task-example.json`
 - [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-routing.yaml`, `damage-control-rules.yaml`, `wslconfig.example`

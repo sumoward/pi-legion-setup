@@ -51,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjec
 4. SSH KEY AUTH & MAGICDNS vs TAILSCALE IP CHECK (FOR MUSE REMOTE ACCESS)
 ========================================================================
 If MagicDNS ('gaming') ever fails to resolve from Muse, switch Pi Swarm Voice
-Connection Settings -> SSH Host from 'gaming' to the Tailscale IPv4 (100.111.205.17).
+Connection Settings -> SSH Host from 'gaming' to the Tailscale IPv4 (<tailscale-ip>).
 
 --- WSL Bash (Check sshd, authorized_keys, Tailscale IP, MagicDNS) ---
 service ssh status
@@ -66,7 +66,7 @@ sudo service ssh start
 --- Remote Muse / Test Machine (Non-interactive key-auth SSH test) ---
 ssh -o BatchMode=yes -o ConnectTimeout=5 sumow@gaming 'tmux has-session -t pi && echo OK'
 # Fallback if MagicDNS fails:
-ssh -o BatchMode=yes -o ConnectTimeout=5 sumow@100.111.205.17 'tmux has-session -t pi && echo OK'
+ssh -o BatchMode=yes -o ConnectTimeout=5 sumow@<tailscale-ip> 'tmux has-session -t pi && echo OK'
 
 ========================================================================
 5. TMUX EXTENDED-KEYS FIX & RELOAD

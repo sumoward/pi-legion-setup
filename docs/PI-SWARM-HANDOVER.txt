@@ -1,6 +1,6 @@
 PI LEGION SWARM ORCHESTRATION - HANDOVER
 Brian Ward - 2026-12-16
-Host: Legion Pro 7 (RTX 5070 Ti 12GB, 64GB RAM, Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming', Tailscale 100.111.205.17)
+Host: Legion Pro 7 (RTX 5070 Ti 12GB, 64GB RAM, Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming', Tailscale <tailscale-ip>)
 No secrets are stored in this file.
 
 ========================================================================
@@ -60,7 +60,7 @@ D. Autostart & Recovery (scripts/legion-autostart.ps1 + docs/REBOOT-RECOVERY-CHE
    - Idempotent logon task PiLegionAutostart (no admin): Ollama :11434 + 9B-only
      preload, WSL2 Ubuntu, tmux pi wall+ops (re-sources ~/.tmux.conf and re-tags
      @pi_role without duplicates), sshd + authorized_keys check, Tailscale
-     MagicDNS ('gaming') vs IPv4 (100.111.205.17) check, stale .swarm job check.
+     MagicDNS ('gaming') vs IPv4 (<tailscale-ip>) check, stale .swarm job check.
    - Verified twice back-to-back with 0 duplicates and ExitCode=0.
 
 E. Live Parallel Verification (Prompt 5 - PASS at $0.0000 in Free Mode):

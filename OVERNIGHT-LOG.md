@@ -13,7 +13,7 @@
   - `qwen3.5:9b` (`6.6 GB`) — daily/fast, fits 100% in 12 GB VRAM.
   - `qwen3.8:27b` (`17 GB`) — heavy, completed download ~9h ago, fits ~11 GB VRAM + ~6 GB RAM.
 - **Windows Pi (`1.10.0`)**: `pi --list-models ollama` lists both `qwen3.5:9b` and `qwen3.8:27b`. `C:\Users\sumow\.pi\agent\models.json` verified UTF-8 **no BOM** and valid JSON (timestamped backup created before update). `C:\Users\sumow\.pi\damage-control-rules.yaml` installed.
-- **Tailscale**: Connected (`gaming` `100.111.205.17`, `muse` `100.79.44.46`, `brians-s24-ultra` `100.118.37.60`; `sumow-vm` `100.107.112.1` offline 20h ago).
+- **Tailscale**: Connected (`gaming`, `muse`, `brians-s24-ultra`; `sumow-vm` offline 20h ago — IPs redacted).
 - **VirtualBox VMs**: `Omarchy` present (kept untouched for Omarchy plugin testing, per plan).
 - **WSL2**: Default version is `2`, but **no Linux distribution is installed yet** (`wsl --list --verbose` reports no installed distributions). `.wslconfig` not present yet.
 

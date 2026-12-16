@@ -2,6 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { evaluateToolCall } from "../extensions/local-templates/damage-control";
 import { createPurposeState, formatPurposeBanner } from "../extensions/local-templates/purpose-gate";
 import { TilldoneTracker } from "../extensions/local-templates/tilldone";
+import {
+  formatFreeBadge,
+  FREE_MODE_ENTRY_TYPE,
+  isAllowedInFreeMode,
+  parseFreeCommand,
+  restoreStateFromEntries,
+} from "../extensions/local-templates/free-mode";
 
 describe("Damage Control template", () => {
   test("blocks rm -rf", () => {
@@ -61,5 +68,42 @@ describe("Tilldone template", () => {
     expect(tracker.clear(true)).toBe(true);
     expect(tracker.list().length).toBe(0);
     expect(t2.status).toBe("pending");
+  });
+});
+
+describe("Free Mode extension", () => {
+  test("allows only local ollama and fallback/free, blocking moonshot and all cloud providers", () => {
+    expect(isAllowedInFreeMode({ provider: "ollama", id: "qwen3.8:27b" })).toBe(true);
+    expect(isAllowedInFreeMode({ provider: "ollama", id: "qwen3.5:9b" })).toBe(true);
+    expect(isAllowedInFreeMode({ provider: "fallback", id: "free" })).toBe(true);
+
+    expect(isAllowedInFreeMode({ provider: "moonshot", id: "kimi-k3.1-pro" })).toBe(false);
+    expect(isAllowedInFreeMode({ provider: "moonshotai", id: "kimi-k3" })).toBe(false);
+    expect(isAllowedInFreeMode({ provider: "fallback", id: "builder" })).toBe(false);
+    expect(isAllowedInFreeMode({ provider: "openai", id: "gpt-5.4" })).toBe(false);
+    expect(isAllowedInFreeMode({ provider: "anthropic", id: "claude-sonnet-5-5" })).toBe(false);
+    expect(isAllowedInFreeMode({ provider: "antigravity-acp-cli", id: "gemini-4-neon" })).toBe(false);
+    expect(isAllowedInFreeMode(null)).toBe(false);
+  });
+
+  test("parses /free command arguments and formats FREE badge", () => {
+    expect(parseFreeCommand("")).toBe("toggle");
+    expect(parseFreeCommand("on")).toBe("on");
+    expect(parseFreeCommand("off")).toBe("off");
+    expect(parseFreeCommand("status")).toBe("status");
+    expect(parseFreeCommand("bogus")).toBe("usage");
+
+    expect(formatFreeBadge({ enabled: false, previousModel: null, blockedAttempts: 0, freeTurns: 0, totalTokens: 0 })).toBe("");
+    expect(formatFreeBadge({ enabled: true, previousModel: null, blockedAttempts: 0, freeTurns: 0, totalTokens: 0 })).toBe("FREE $0");
+    expect(formatFreeBadge({ enabled: true, previousModel: null, blockedAttempts: 0, freeTurns: 3, totalTokens: 1200 })).toBe("FREE $0 (3t)");
+  });
+
+  test("restores latest per-session Free Mode state from session entries", () => {
+    const restored = restoreStateFromEntries([
+      { type: "custom", customType: FREE_MODE_ENTRY_TYPE, data: { enabled: true, previousModel: { provider: "fallback", id: "builder" } } },
+      { type: "custom", customType: "other", data: { enabled: false } },
+    ]);
+    expect(restored?.enabled).toBe(true);
+    expect(restored?.previousModel).toEqual({ provider: "fallback", id: "builder" });
   });
 });

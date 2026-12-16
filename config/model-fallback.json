@@ -1,0 +1,22 @@
+{
+  "cooldownMs": 1800000,
+  "fallbacks": {
+    "builder": {
+      "name": "Builder (Kimi -> Qwen 27B -> Qwen 9B)",
+      "chain": [
+        "moonshot/kimi-k3.1-pro",
+        "ollama/qwen3.8:27b",
+        "ollama/qwen3.5:9b"
+      ],
+      "cooldownMs": 1800000
+    },
+    "free": {
+      "name": "Free Local (Qwen 27B -> Qwen 9B)",
+      "chain": [
+        "ollama/qwen3.8:27b",
+        "ollama/qwen3.5:9b"
+      ],
+      "cooldownMs": 1800000
+    }
+  }
+}

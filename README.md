@@ -1,6 +1,8 @@
 # Pi Legion Setup — WSL2 Pi + tmux Swarm + Single Windows Ollama
 
-Self-owned, Devin-inspired coding execution system for Brian's Lenovo Legion Pro 7 (`AMD Ryzen 9 9955HX`, `64 GB RAM`, `RTX 5070 Ti 12 GB VRAM`).
+Self-owned, audit-first, Devin-inspired local multi-agent coding swarm designed for Windows 11 + WSL2 Ubuntu (`tmux`) + **one Windows native Ollama instance**, with Kimi-first failover, engine-enforced orchestrator delegation, real git worktrees, and a bundled MCP App voice/control dashboard (`plugins/pi-swarm-voice`).
+
+---
 
 ## Watch the swarm running
 
@@ -33,82 +35,161 @@ base64 -d docs/assets/pi-legion-swarm-running.mp4.b64 > pi-legion-swarm-running.
 ![Lead plans, workers build, shell verifies](docs/assets/swarm-07-end.svg)
 
 ## Architecture
-- **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy) and Kimi-first failover (`fallback/builder`) or local-only **Free Mode** (`/free` -> `fallback/free`).
-- **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, Swarm Task Mode (`job-init`, `delegate`, `job-done`), `config/tmux.conf` (`extended-keys on`, 10k scrollback), real git worktrees/branches (`pi/<task-id>-worker1`, `pi/<task-id>-worker2`) on fast WSL ext4 (`~/code/.worktrees/`), and world-readable `.swarm/<task-id>.json` state files.
-- **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`). WSL connects to Windows Ollama over mirrored networking — no second Ollama install, no duplicate 17 GB model downloads, native RTX 5070 Ti GPU performance.
-- **Voice & Dispatch Layer**: **Pi Swarm Voice** (Antigravity MCP App plugin + Muse web space), `scripts/swarm.ps1` (Windows AI chat dispatcher), GitHub Actions self-hosted runner (`legion-wsl`), SSH/Tailscale, and non-admin Windows logon autostart (`scripts/legion-autostart.ps1`).
-- **Audit-First Safety**: `@gotgenes/pi-permission-system` plus self-authored, zero-dependency `damage-control.ts` (`$0.50`/task Kimi budget cap), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), and `tilldone.ts` (`/todo`) in `extensions/local-templates/` and `config/damage-control-rules.yaml`. Zero unreviewed third-party code is installed.
+
+```mermaid
+flowchart LR
+    User["User (Voice / Win+H / Chat / GitHub)"] --> Voice["Pi Swarm Voice MCP App\n(plugins/pi-swarm-voice)"]
+    User --> PS["Windows Dispatcher\n(scripts/swarm.ps1)"]
+    User --> GHA["GitHub Actions Runner\n(legion-wsl, owner-gated)"]
+
+    Voice --> Swarm["WSL2 Ubuntu tmux 'pi:wall'\n(~/pi-swarm.sh, @pi_role)"]
+    PS --> Swarm
+    GHA --> Dispatch["~/pi-github-dispatch.sh\n(GIT_ASKPASS + worktree)"]
+
+    subgraph Wall["4-Pane Live Terminal Wall (~/code ext4)"]
+        Lead["lead\n(--exclude-tools write,edit\nplan & delegate ONLY)"]
+        W1["worker1\n(wt1: pi/<id>-worker1\nbuild + tests)"]
+        W2["worker2\n(wt2: pi/<id>-worker2\nreview + docs)"]
+        Shell["shell\n(bash tests & lint)"]
+    end
+
+    Swarm --> Wall
+    Lead -->|"~/pi-swarm.sh delegate"| W1
+    Lead -->|"~/pi-swarm.sh delegate"| W2
+    Lead -->|"~/pi-swarm.sh delegate"| Shell
+
+    Wall --> State["Shared State & Cost Ledger\n~/code/.swarm/<id>.json\n~/pi-logs/cost-ledger.jsonl"]
+    Wall -->|"Mirrored localhost:11434"| Ollama["Single Windows Ollama\n(qwen3.5:9b / qwen3.8:27b)"]
+    Wall -->|"Hybrid fallback/builder\n($0.50/task cap)"| Kimi["Moonshot Kimi K3.1 Pro\n(blocked in /free mode)"]
+    State --> Merge["Human-Only Merge Gate\n~/pi-swarm.sh approve-merge"]
+```
+
+### Swarm Task Lifecycle
+
+```mermaid
+sequenceDiagram
+    actor Human
+    participant CLI as pi-swarm.sh / Pi Swarm Voice
+    participant Lead as lead (--exclude-tools write,edit)
+    participant W1 as worker1 (wt1)
+    participant W2 as worker2 (wt2)
+    participant Shell as shell (bash)
+
+    Human->>CLI: job-init ~/code/app my-task free 0 "Build CLI + tests + docs"
+    CLI->>CLI: Tag checkpoint, create wt1 & wt2, write .swarm/my-task.json, respawn panes at 0%
+    CLI->>Lead: Kickoff prompt (PI_LEAD_STRICT=1)
+    Lead->>W1: delegate worker1 "Implement code & unit tests; commit to pi/my-task-worker1"
+    Lead->>W2: delegate worker2 "Review diff & write README; commit to pi/my-task-worker2"
+    Lead->>Shell: delegate shell "python3 -m unittest discover -v"
+    Lead->>CLI: peek worker1 / worker2 / shell
+    Lead->>CLI: job-done my-task "Merge recommendation (merge_approved=false)"
+    Human->>CLI: approve-merge my-task --cleanup (refuses if PI_ROLE set; /dev/tty [y/N])
+    CLI->>Human: --no-ff merged into main, status=merged
+```
+
+- **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy), Kimi-first failover (`fallback/builder`), and one-command local-only **Free Mode** (`/free` -> `fallback/free`).
+- **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, engine-enforced orchestrator mode on `lead` (`--exclude-tools write,edit` + `PI_LEAD_STRICT=1`; opt-out `PI_LEAD_ALLOW_EDITS=1`), real git worktrees (`~/code/.worktrees/`), pre-dispatch checkpoint tags, and atomic v2 `.swarm/<task-id>.json` state files.
+- **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) — shared into WSL2 over mirrored networking (no second Ollama install, no duplicate 17 GB downloads) with a 12 GB VRAM admission guard (`check-vram`).
+- **Bundled Voice & Control Plugin** — Complete Antigravity MCP App in **[plugins/pi-swarm-voice/](plugins/pi-swarm-voice/)** (deployed via `scripts/06-install-voice-plugin.ps1`), plus Windows dispatcher (`scripts/swarm.ps1`), headless background queue supervisor (`supervisor/pi-supervisor.sh`), owner-gated GitHub Actions runner (`legion-wsl`), and non-admin logon autostart (`scripts/legion-autostart.ps1`).
+- **Audit-First Safety** — Self-authored, zero-dependency `damage-control.ts` (loads `config/damage-control-rules.yaml`, blocks bash secret reads & split-flag `rm -r -f`, enforces `$0.50` / `$0.00` shared task budget caps, persists `~/pi-logs/cost-ledger.jsonl`), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`), plus audited `@gotgenes/pi-permission-system` and `@erikenz/pi-model-fallback`.
+
+---
 
 ## One-Click Setup (`RUN-ALL.bat`)
-Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShell). All scripts are **idempotent** and safe to re-run:
 
-1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale, and BOM diagnostics.
-2. `scripts/02-install-wsl-ubuntu.ps1` — Self-elevates via UAC **only** if Ubuntu is missing. Restart if Windows asks, launch Ubuntu once to create your Linux username/password, then double-click `RUN-ALL.bat` again.
-3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Normal PowerShell. Writes Windows + WSL `models.json` (**UTF-8 without BOM**), installs `tmux`/`git`/`curl`/`openssh-server`/Node/pinned Pi `1.10.0` in WSL, adds Muse's SSH public key, and probes WSL -> Windows Ollama connectivity.
-4. `scripts/04-tmux-launcher.ps1` — Deploys `~/pi-swarm.sh`, `~/pi-worktree.sh`, and `~/pi-supervisor.sh` into WSL (guaranteed LF, no BOM, `bash -n` verified).
-5. `scripts/05-verify.ps1` — End-to-end verification checklist; writes a secret-free summary to `output.txt`.
+Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShell). All steps are **idempotent** and safe to re-run:
 
-## Quick Commands (Once WSL Ubuntu Is Installed)
+1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale (redacted), and BOM diagnostics.
+2. `scripts/02-install-wsl-ubuntu.ps1` — Self-elevates via UAC **only** if Ubuntu is missing. Restart if asked, launch Ubuntu once to create your non-root Linux user, then re-run `RUN-ALL.bat`.
+3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL `models.json`, `model-fallback.json`, `damage-control-rules.yaml`, and `extensions/local-templates/*.ts` (**UTF-8 without BOM, LF**); installs `tmux`/`git`/`curl`/`openssh-server`/Node/pinned Pi `1.10.0`, creates `~/code`, installs audited npm extensions (`-SkipNpmExtensions` to skip), configures SSH public key, and probes WSL -> Windows Ollama.
+4. `scripts/04-tmux-launcher.ps1` — Deploys `~/pi-swarm.sh`, `~/pi-worktree.sh`, `~/pi-github-dispatch.sh`, `~/pi-supervisor.sh`, `~/.tmux.conf`, `model-fallback.json`, `damage-control-rules.yaml`, local `.ts` extensions, and systemd user units (`-EnableSupervisorTimer` to enable timer).
+5. `scripts/05-verify.ps1` — End-to-end verification checklist (including extensions & `model-fallback.json`); writes a secret-free summary to `output.txt`.
+6. *(Optional)* `scripts/06-install-voice-plugin.ps1` — Syncs, builds, and tests `plugins/pi-swarm-voice/` into `~/.gemini/config/plugins/pi-swarm-voice` while preserving `data/state.json`.
+
+---
+
+## Quick Commands
+
+### Inside WSL2 Ubuntu
 ```bash
 # Start 4-pane tmux swarm (lead / worker1 / worker2 / shell + ops)
 ~/pi-swarm.sh start
 
-# Atomic Swarm Task Mode: checkpoint + real worktrees + v2 .swarm JSON + @pi_role wall
+# Swarm Task Mode ($0.00 Free Mode): checkpoint + real worktrees + v2 .swarm JSON + strict lead
 ~/pi-swarm.sh job-init ~/code/my-project my-project free 0 "Build feature and unit tests"
-~/pi-swarm.sh delegate worker1 "Implement feature and unit tests" my-project
-~/pi-swarm.sh job-done my-project "Ready for human review and merge"
+~/pi-swarm.sh delegate worker1 "Implement feature and unit tests in wt1; commit to pi/my-project-worker1"
+~/pi-swarm.sh delegate worker2 "Review worker1 diff and update README in wt2; commit to pi/my-project-worker2"
+~/pi-swarm.sh delegate shell "python3 -m unittest discover -v"
+~/pi-swarm.sh job-done my-project "All tests green; ready for human merge"
 
-# Legacy/quick dispatch (checkpoint tag + real worktrees + .swarm JSON + 4-pane wall)
-~/pi-swarm.sh dispatch ~/code/my-project feat-tests "Add unit tests"
+# Human-only interactive merge gate (hard-refuses if PI_ROLE is set; requires /dev/tty [y/N])
+~/pi-swarm.sh approve-merge my-project --cleanup
 
-# Check swarm status, active worktrees, Ollama VRAM & queue
+# Check status, active worktrees, Ollama VRAM guard, or attach
 ~/pi-swarm.sh status
-
-# Attach to live tmux wall or cleanly stop all swarm panes
+~/pi-swarm.sh check-vram ollama/qwen3.8:27b
 ~/pi-swarm.sh attach
-~/pi-swarm.sh kill-all
-
-# Clean up a finished worktree (refuses if uncommitted changes; preserves branch)
-~/pi-swarm.sh cleanup ~/code/my-project feat-tests
 ```
 
-From Windows PowerShell:
+### From Windows PowerShell
 ```powershell
-# Check status or dispatch from any Windows AI / terminal
+# Check status, launch a Swarm Task, delegate, peek, or approve merge
 .\scripts\swarm.ps1 status
+.\scripts\swarm.ps1 dispatch ~/code/my-project feat-tests "Add unit tests"
+.\scripts\swarm.ps1 job-init -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 -Purpose "Build CLI"
+.\scripts\swarm.ps1 peek worker1 -Lines 80
+.\scripts\swarm.ps1 approve-merge -TaskId "feat-cli" -Cleanup
+
+# Sync & build the bundled Pi Swarm Voice MCP App plugin
+.\scripts\06-install-voice-plugin.ps1
 
 # Install non-admin Windows logon autostart (Ollama + WSL2 + tmux swarm + Tailscale check)
 .\scripts\install-autostart.ps1 -RunNow
 
-# Run full automated repo verification (syntax, JSON, BOM, LF, secret scan)
+# Run full automated quality, syntax, bash -n, YAML, secret/Tailscale IP & Bun unit test suite
 .\tests\Verify-Repo.ps1
+
+# Publish docs/wiki/*.md cleanly to GitHub Wiki
+.\scripts\sync-wiki.ps1 -DryRun
 ```
 
-## Documentation & Wiki
-- **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/)) — Operational hub covering architecture, 4-pane swarm operations, model routing & `/free` mode, Pi Swarm Voice & dispatchers, logon autostart, safety guardrails, rollback, and **AI Lessons Learned**.
-- **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Practical lessons from building and running Pi Legion (preventing Lead Solo hoarding, `@pi_role` tagging, stale-capture safety, 12 GB VRAM discipline, `/free` fallback, worktrees, and PowerShell 5.1/WSL2 pitfalls).
+---
+
+## Customizing for Your Hardware
+
+| GPU VRAM | Recommended `local_fast` (`worker1`) | Recommended `local_heavy` (`worker2` / offline) | Recommended `PI_MAX_PARALLEL` |
+|---|---|---|---|
+| **8 GB VRAM** | `ollama/qwen3.5:4b` or `qwen2.5-coder:7b` (Q4) | `ollama/qwen3.5:9b` (spills partially to RAM) | `1` |
+| **12 GB VRAM** *(Reference Legion RTX 5070 Ti)* | `ollama/qwen3.5:9b` (~6.1 GB, 100% VRAM) | `ollama/qwen3.8:27b` (~17 GB, queue separately) | `2` (sharing `9b`) |
+| **24 GB+ VRAM** | `ollama/qwen3.5:9b` or `qwen3.8:27b` | `ollama/qwen3.8:27b` or `32b` models | `2–3` |
+
+Environment overrides supported across scripts:
+- `PI_CODE_DIR` (default `~/code`) — Canonical WSL ext4 workspace directory (existing `~/repos/` paths remain supported).
+- `PI_TMUX_SESSION` (default `pi`) — Target `tmux` session name.
+- `PI_SSH_PUBKEY` — Custom SSH public key to authorize in `scripts/03-wsl-pi-tmux-ssh.ps1`.
+- `PI_LEAD_ALLOW_EDITS=1` — Escape hatch to disable `--exclude-tools write,edit` / `PI_LEAD_STRICT=1` on `lead`.
+- `PI_BUDGET_CAP_USD` (default `0.50`; `0` in Free Mode) — Shared per-task paid spend cap enforced by `damage-control.ts`.
+- `PI_FORCE_27B=1` — Bypass the 12 GB VRAM guard warning when loading `27b` alongside warm `9b`.
+
+---
+
+## Documentation & GitHub Wiki
+
+- **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
+- **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
 
 ## Repo Map
+
 - [RUN-ALL.bat](RUN-ALL.bat) / [RUN-ALL.ps1](RUN-ALL.ps1) — Idempotent one-click orchestrator
-- [scripts/](scripts/) — Step scripts `01`–`05`, Windows AI swarm dispatcher (`swarm.ps1`), non-admin logon autostart (`install-autostart.ps1`, `legion-autostart.ps1`, `uninstall-autostart.ps1`), shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
-- [wsl/](wsl/) — `pi-swarm.sh` (v2 4-pane wall + `@pi_role` tagging + `job-init`/`delegate`/`job-done` + `dispatch` + `status`), `pi-worktree.sh` (git worktree + checkpoint tags), `pi-github-dispatch.sh` (GitHub Actions runner bridge)
-- [supervisor/](supervisor/) — `pi-supervisor.sh`, `systemd/` timer+service units, `task-example.json`
-- [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-fallback.json` (`fallback/builder` & `fallback/free`), `model-routing.yaml`, `damage-control-rules.yaml`, `tmux.conf`, `wslconfig.example`
-- [extensions/local-templates/](extensions/local-templates/) — Self-authored, zero-dependency `damage-control.ts`, `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`)
-- [docs/wiki/](docs/wiki/) — Wiki source pages (`Home.md`, `_Sidebar.md`, `Swarm-Operations.md`, `Model-Routing-and-Free-Mode.md`, `Voice-and-Dispatch-Interfaces.md`, `Autostart-and-Rollback.md`, `Safety-and-Testing.md`, `AI-Lessons-Learned.md`)
-- [docs/AI-LESSONS-LEARNED.md](docs/AI-LESSONS-LEARNED.md) — Engineering & multi-agent lessons learned while building Pi Legion
-- [docs/PI-SWARM-HANDOVER.txt](docs/PI-SWARM-HANDOVER.txt) & [docs/REBOOT-RECOVERY-CHECKLIST.txt](docs/REBOOT-RECOVERY-CHECKLIST.txt) — Operational handover, Swarm Task Mode guide, merge approval flow, and post-reboot recovery checklist
-- [docs/PI-SWARM-VOICE.md](docs/PI-SWARM-VOICE.md) — Pi Swarm Voice architecture (voice/Win+H dispatch, confirmed-only log, terminal wall snapshots; Antigravity MCP plugin installed locally at `~/.gemini/config/plugins/pi-swarm-voice`)
-- [docs/WINDOWS-AI-SWARM-DISPATCH.md](docs/WINDOWS-AI-SWARM-DISPATCH.md) — Playbook for any Windows AI to trigger and orchestrate the WSL2 Pi Swarm from a single chat
-- [docs/DEVIN-PI-DISPATCH.md](docs/DEVIN-PI-DISPATCH.md) — GitHub Actions self-hosted runner (`legion-wsl`) guide for Devin / cloud AIs via Issues or `workflow_dispatch`
-- [docs/AUTOSTART.md](docs/AUTOSTART.md) — Non-admin Windows logon autostart for Ollama, WSL2, 4-pane `tmux` swarm, and Tailscale
-- [docs/MODEL-ROUTING.md](docs/MODEL-ROUTING.md) — Local/cloud tiers, token-poor mode, budget caps, 12 GB VRAM discipline
-- [docs/SCHEDULING-SUPERVISOR.md](docs/SCHEDULING-SUPERVISOR.md) — Queue, systemd/cron, 5 dispatch routes
-- [docs/VOICE-OPTIONS.md](docs/VOICE-OPTIONS.md) — `Win+H`, local Whisper, code-stripping TTS
-- [docs/ROLLBACK.md](docs/ROLLBACK.md) — Clean rollback for every component
-- [SAFETY-EXTENSIONS.md](SAFETY-EXTENSIONS.md) — Audit-first policy, shortlist table, and human approval gates
-- [tests/Verify-Repo.ps1](tests/Verify-Repo.ps1) & [tests/safety-templates.test.ts](tests/safety-templates.test.ts) — Automated syntax, JSON, BOM, LF, secret-scan, and extension safety tests
-- [OVERNIGHT-LOG.md](OVERNIGHT-LOG.md) — Timestamped overnight build log (Done / Blocked / Next)
+- [scripts/](scripts/) — Steps `01`–`06` (`06-install-voice-plugin.ps1`), v2 Windows dispatcher (`swarm.ps1`), Wiki publisher (`sync-wiki.ps1`), non-admin logon autostart (`install-autostart.ps1`, `legion-autostart.ps1`, `uninstall-autostart.ps1`), shared PowerShell 5.1 library (`lib/Common.ps1`), and `audit-extension.ps1`
+- [wsl/](wsl/) — `pi-swarm.sh` (v2 orchestrator + `@pi_role` + `job-init` + `delegate` + `job-done` + human-only `approve-merge` + `check-vram`), `pi-worktree.sh` (worktrees + checkpoints + `--fresh`), `pi-github-dispatch.sh` (hardened GitHub Actions runner bridge)
+- [plugins/pi-swarm-voice/](plugins/pi-swarm-voice/) — Bundled Antigravity MCP App voice/wall dashboard (TypeScript + Bun + unit tests)
+- [supervisor/](supervisor/) — `pi-supervisor.sh` (headless queue runner with timeout, budget enforcement, `done/`/`failed/`), `systemd/` units, `task-example.json`
+- [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-fallback.json`, `model-routing.yaml`, `damage-control-rules.yaml`, `tmux.conf`, `wslconfig.example`
+- [extensions/local-templates/](extensions/local-templates/) — Self-authored, zero-dependency `damage-control.ts`, `free-mode.ts`, `purpose-gate.ts`, `tilldone.ts`
+- [.github/workflows/](.github/workflows/) — `ci.yml` (`ubuntu-latest` CI quality, syntax, secret & Tailscale IP gate) and `pi-swarm-dispatch.yml` (owner-gated `legion-wsl` dispatcher)
+- [docs/](docs/) & [docs/wiki/](docs/wiki/) — Operational guides, handover, reboot checklist, and full GitHub Wiki source
+- [tests/](tests/) — `Verify-Repo.ps1` & `safety-templates.test.ts`
 
 ## No Secrets Policy
-Never commit API keys, tokens, passwords, or private keys. Only Muse's SSH **public** key (`hatch`) is included in `03-wsl-pi-tmux-ssh.ps1`.
+Never commit API keys, tokens, passwords, private keys, or Tailscale `100.x.y.z` IPs (enforced automatically by `tests/Verify-Repo.ps1` and `.github/workflows/ci.yml`).

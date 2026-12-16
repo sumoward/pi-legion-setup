@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # pi-swarm.sh — WSL2 tmux multi-agent swarm launcher & orchestrator for Pi Legion
-# Repos live under ~/code (WSL ext4). Real git worktrees per worker.
+# Repos live under ~/code (WSL ext4, backward-compatible with ~/repos). Real git worktrees per worker.
 # Uses immutable tmux pane option `@pi_role` (lead|worker1|worker2|shell|ops) so Pi OSC
 # title rewrites never break routing, even when pane indices are swapped.
-# Supports Swarm Task Mode: job-init (in-place respawn, NO kill-session), delegate, job-done, state.
+# Supports Swarm Task Mode: job-init (in-place respawn, NO kill-session), delegate, job-done,
+# human-only approve-merge, state, and 12 GB VRAM guard.
 
 set -euo pipefail
 
@@ -27,19 +28,48 @@ mkdir -p "$CODE_DIR" "$SWARM_DIR" "$LOG_DIR" \
   "$QUEUE_DIR/queued" "$QUEUE_DIR/claimed" "$QUEUE_DIR/done" "$QUEUE_DIR/failed"
 chmod 755 "$CODE_DIR" "$SWARM_DIR" 2>/dev/null || true
 
+# Discover active WSL interop socket when running over Tailscale SSH or systemd
+ensure_wsl_interop() {
+  if [[ -n "${WSL_INTEROP:-}" && -S "${WSL_INTEROP}" ]]; then
+    return 0
+  fi
+  local sock
+  for sock in /run/WSL/*_interop; do
+    if [[ -S "$sock" ]]; then
+      export WSL_INTEROP="$sock"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Pull MOONSHOT_API_KEY from Windows User env into memory if unset (never stored on disk)
 load_moonshot_key_if_needed() {
   if [[ -z "${MOONSHOT_API_KEY:-}" ]] && [[ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]]; then
+    ensure_wsl_interop || true
     local win_key
     win_key="$(/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('MOONSHOT_API_KEY','User')" 2>/dev/null | tr -d '\r\n' || true)"
     if [[ -n "$win_key" ]]; then
       export MOONSHOT_API_KEY="$win_key"
+      if tmux has-session -t "$SESSION" 2>/dev/null; then
+        tmux set-environment -t "$SESSION" MOONSHOT_API_KEY "$win_key" 2>/dev/null || true
+      fi
     fi
   fi
 }
 
+# Unified ID sanitizer (40-char default cap, strips trailing hyphens after truncation)
 sanitize_id() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//' | cut -c1-40
+  local raw="$1"
+  local max_len="${2:-40}"
+  printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//' | cut -c1-"$max_len" | sed -E 's/-+$//'
+}
+
+# Safe inline string sanitizer for tmux bash -lc arguments (strips quotes, backticks, $, backslashes)
+sanitize_inline() {
+  local raw="$1"
+  local max_len="${2:-180}"
+  printf '%s' "$raw" | tr -d "'\"\`\$\\" | tr '\r\n' ' ' | cut -c1-"$max_len"
 }
 
 usage() {
@@ -50,12 +80,13 @@ Usage:
   ~/pi-swarm.sh start [repo-path] [task-id]
       Start (or attach to) the 'pi' tmux session (4-pane wall + ops) if absent.
 
-  ~/pi-swarm.sh job-init <repo-path> <task-id> <mode:free|hybrid> <budget_usd> "<purpose>"
+  ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> <mode:free|hybrid> <budget_usd> "<purpose>"
       Initialize a fresh Swarm Task WITHOUT killing tmux:
       1. Creates git repo under ~/code if new, plus pre-dispatch checkpoint tag.
       2. Creates REAL git worktrees wt1 (worker1) and wt2 (worker2).
       3. Writes .swarm/<task-id>.json (v2) + ACTIVE pointer + must-delegate role prompts.
       4. Respawns existing wall panes in-place (clean 0% context, @pi_role preserved).
+      5. Launches lead with --exclude-tools write,edit (set PI_LEAD_ALLOW_EDITS=1 to opt out).
 
   ~/pi-swarm.sh delegate <worker1|worker2|shell> "<subtask>" [task-id]
       Delegate a subtask to a worker pane, record assignment in .swarm/<task>.json,
@@ -65,14 +96,22 @@ Usage:
       Record worker commits, mark .swarm/<task-id>.json status='done', store merge
       recommendation (NEVER merges or pushes).
 
+  ~/pi-swarm.sh approve-merge [task-id] [--cleanup]
+      HUMAN-ONLY merge gate (hard-refuses if PI_ROLE is set). Reviews worker1/worker2
+      logs & diffstats, prompts [y/N] on /dev/tty, merges --no-ff into base branch,
+      sets merge_approved=true & status='merged', and optionally cleans up worktrees.
+
   ~/pi-swarm.sh tag-panes
       Ensure immutable @pi_role pane options are tagged on an existing session.
+
+  ~/pi-swarm.sh check-vram <model>
+      Check Windows Ollama (:11434) VRAM state and warn if 27B risks thrashing warm 9B.
 
   ~/pi-swarm.sh send <lead|worker1|worker2|shell> "<message>"
   ~/pi-swarm.sh peek <lead|worker1|worker2|shell> [lines]
   ~/pi-swarm.sh state [task-id] [status] [cost_usd]
   ~/pi-swarm.sh dispatch <repo-path> <task-id> [purpose]
-  ~/pi-swarm.sh spawn <repo-path> <task-id> [model] [purpose]
+  ~/pi-swarm.sh spawn [--force-27b] <repo-path> <task-id> [model] [purpose]
   ~/pi-swarm.sh status | attach | stop <task-id> | cleanup <repo-path> <task-id> | kill-all
 EOF
 }
@@ -94,6 +133,38 @@ ollama_status() {
   else
     echo "UNREACHABLE (check Windows Ollama / mirrored networking)"
   fi
+}
+
+# 12 GB VRAM admission guard: warn when requesting qwen3.8:27b (17 GB) while qwen3.5:9b is warm & busy
+check_vram_guard() {
+  local requested_model="$1"
+  local force_flag="${2:-0}"
+
+  if [[ "$force_flag" == "1" || "${PI_FORCE_27B:-0}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "$requested_model" != *"27b"* ]]; then
+    return 0
+  fi
+
+  local loaded
+  loaded="$(curl -fsS --max-time 2 http://localhost:11434/api/ps 2>/dev/null | jq -r '[.models[]?.name] | join(",")' 2>/dev/null || true)"
+  if [[ "$loaded" != *"qwen3.5:9b"* ]]; then
+    return 0
+  fi
+
+  local busy_workers=0
+  local active_id
+  active_id="$(active_task_id || true)"
+  if [[ -n "$active_id" && -f "$SWARM_DIR/${active_id}.json" ]]; then
+    busy_workers="$(jq '[.workers[]? | select(.status == "busy")] | length' "$SWARM_DIR/${active_id}.json" 2>/dev/null || echo 0)"
+  fi
+
+  if [[ "$busy_workers" -gt 0 ]]; then
+    echo "[WARN] [VRAM GUARD] Requested '$requested_model' (~17 GB) while 'qwen3.5:9b' (~6.1 GB) is loaded in 12 GB VRAM with $busy_workers busy worker(s). Running 9B + 27B concurrently causes severe GPU/RAM swap thrashing. Wait for idle, use ollama/qwen3.5:9b, or pass --force-27b / PI_FORCE_27B=1." >&2
+    return 2
+  fi
+  return 0
 }
 
 # Robust dynamic role resolver — checks immutable @pi_role FIRST, never assumes index!
@@ -178,7 +249,7 @@ write_state_json() {
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   local state_file="$SWARM_DIR/${task_id}.json"
-  local tmp_file="${state_file}.tmp"
+  local tmp_file="${state_file}.tmp.$$"
 
   jq -n \
     --arg id "$task_id" \
@@ -260,7 +331,7 @@ role_prompt_file() {
   case "$role" in
     lead)
       cat > "$out" <<EOF
-ROLE: LEAD (Orchestrator — Plan, Delegate & Review ONLY. NEVER implement code solo!).
+ROLE: LEAD (Orchestrator — Plan, Delegate & Review ONLY. write & edit tools are DISABLED by engine flag!).
 Task ID: ${task_id} | Repo: ${repo} | Mode: ${mode} | Budget Cap: \$${budget}.
 Worktrees ready:
   - worker1 (builder, local Qwen 9B): ${wt1} (branch pi/${task_id}-worker1)
@@ -314,16 +385,31 @@ pane_launch_cmd() {
   local mode="$6"
   local budget="$7"
   local purpose="$8"
+  local lead_strict="${9:-0}"
+
   local free_flag=""
-  if [[ "$mode" == "free" ]]; then
+  if [[ "$mode" == "free" || "$model" == "fallback/free" ]]; then
     free_flag="PI_FREE_MODE=1"
   fi
-  local safe_purpose
-  safe_purpose="$(printf '%s' "$purpose" | tr -d "'\"\`\$" | tr '\r\n' ' ' | cut -c1-180)"
+
+  local lead_env=""
+  local pi_extra_flags=""
+  if [[ "$role" == "lead" && "$lead_strict" == "1" && "${PI_LEAD_ALLOW_EDITS:-0}" != "1" ]]; then
+    lead_env="PI_LEAD_STRICT=1"
+    pi_extra_flags="--exclude-tools write,edit"
+  fi
+
+  local safe_task safe_model safe_purpose safe_dir safe_prompt
+  safe_task="$(sanitize_id "$task_id" 40)"
+  safe_model="$(sanitize_inline "$model" 80)"
+  safe_purpose="$(sanitize_inline "$purpose" 180)"
+  safe_dir="$(sanitize_inline "$wt_dir" 240)"
+  safe_prompt="$(sanitize_inline "$prompt_file" 240)"
+
   if [[ "$role" == "shell" ]]; then
-    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_ROLE=shell; echo \"=== [SHELL] Tests & Lint | Task: $task_id | Dir: $wt_dir ===\"; git status -sb 2>/dev/null || true; exec bash -l'"
+    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=shell; echo \"=== [SHELL] Tests & Lint | Task: $safe_task | Dir: $safe_dir ===\"; git status -sb 2>/dev/null || true; exec bash -l'"
   else
-    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" ${free_flag}; echo \"=== [${role^^}] Model: $model | Task: $task_id | Mode: $mode ===\"; exec pi --model \"$model\" --append-system-prompt \"$prompt_file\"'"
+    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" ${free_flag} ${lead_env}; echo \"=== [${role^^}] Model: $safe_model | Task: $safe_task | Mode: $mode ===\"; exec pi --model \"$safe_model\" ${pi_extra_flags} --append-system-prompt \"$safe_prompt\"'"
   fi
 }
 
@@ -338,6 +424,10 @@ create_wall_session() {
   local m_lead="${8:-$LEAD_MODEL}"
   local m_w1="${9:-$WORKER1_MODEL}"
   local m_w2="${10:-$WORKER2_MODEL}"
+  local lead_strict="${11:-0}"
+
+  task_id="$(sanitize_id "$task_id" 40)"
+  [[ -z "$task_id" ]] && task_id="default"
 
   if [[ "$mode" != "free" ]]; then
     load_moonshot_key_if_needed
@@ -354,10 +444,10 @@ create_wall_session() {
   fi
 
   local cmd_lead cmd_w1 cmd_w2 cmd_shell
-  cmd_lead="$(pane_launch_cmd lead "$task_id" "$m_lead" "$p_lead" "$repo" "$mode" "$budget" "$purpose")"
-  cmd_w1="$(pane_launch_cmd worker1 "$task_id" "$m_w1" "$p_w1" "$wt1" "$mode" "$budget" "$purpose")"
-  cmd_w2="$(pane_launch_cmd worker2 "$task_id" "$m_w2" "$p_w2" "$wt2" "$mode" "$budget" "$purpose")"
-  cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose")"
+  cmd_lead="$(pane_launch_cmd lead "$task_id" "$m_lead" "$p_lead" "$repo" "$mode" "$budget" "$purpose" "$lead_strict")"
+  cmd_w1="$(pane_launch_cmd worker1 "$task_id" "$m_w1" "$p_w1" "$wt1" "$mode" "$budget" "$purpose" "0")"
+  cmd_w2="$(pane_launch_cmd worker2 "$task_id" "$m_w2" "$p_w2" "$wt2" "$mode" "$budget" "$purpose" "0")"
+  cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose" "0")"
 
   # Window 0: 'wall' — 4-pane live terminal wall
   local p_lead_id p_w1_id p_w2_id p_shell_id
@@ -404,6 +494,7 @@ respawn_wall_in_place() {
   local m_lead="$8"
   local m_w1="$9"
   local m_w2="${10}"
+  local lead_strict="${11:-1}"
 
   if [[ "$mode" != "free" ]]; then
     load_moonshot_key_if_needed
@@ -415,7 +506,7 @@ respawn_wall_in_place() {
   p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
 
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-    create_wall_session "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$m_lead" "$m_w1" "$m_w2"
+    create_wall_session "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$m_lead" "$m_w1" "$m_w2" "$lead_strict"
     return 0
   fi
 
@@ -433,7 +524,6 @@ respawn_wall_in_place() {
   fi
 
   # Check real uncommitted work in currently attached worker directories before respawning
-  # (ignore Python bytecode / pytest / .swarm metadata caches)
   for check_pid in "$pid_w1" "$pid_w2"; do
     local cur_dir
     cur_dir="$(tmux display-message -p -t "$check_pid" '#{pane_current_path}' 2>/dev/null || true)"
@@ -448,10 +538,10 @@ respawn_wall_in_place() {
   done
 
   local cmd_lead cmd_w1 cmd_w2 cmd_shell
-  cmd_lead="$(pane_launch_cmd lead "$task_id" "$m_lead" "$p_lead" "$repo" "$mode" "$budget" "$purpose")"
-  cmd_w1="$(pane_launch_cmd worker1 "$task_id" "$m_w1" "$p_w1" "$wt1" "$mode" "$budget" "$purpose")"
-  cmd_w2="$(pane_launch_cmd worker2 "$task_id" "$m_w2" "$p_w2" "$wt2" "$mode" "$budget" "$purpose")"
-  cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose")"
+  cmd_lead="$(pane_launch_cmd lead "$task_id" "$m_lead" "$p_lead" "$repo" "$mode" "$budget" "$purpose" "$lead_strict")"
+  cmd_w1="$(pane_launch_cmd worker1 "$task_id" "$m_w1" "$p_w1" "$wt1" "$mode" "$budget" "$purpose" "0")"
+  cmd_w2="$(pane_launch_cmd worker2 "$task_id" "$m_w2" "$p_w2" "$wt2" "$mode" "$budget" "$purpose" "0")"
+  cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose" "0")"
 
   tmux respawn-pane -k -t "$pid_lead" -c "$repo" "$cmd_lead"
   tmux respawn-pane -k -t "$pid_w1" -c "$wt1" "$cmd_w1"
@@ -471,9 +561,11 @@ case "$cmd" in
   start)
     check_deps
     repo="${2:-$CODE_DIR}"
-    task_id="${3:-default}"
+    raw_id="${3:-default}"
     repo="${repo/#\~/$HOME}"
-    create_wall_session "$repo" "$task_id" "$repo" "$repo" "Interactive Pi Swarm"
+    task_id="$(sanitize_id "$raw_id" 40)"
+    [[ -z "$task_id" ]] && task_id="default"
+    create_wall_session "$repo" "$task_id" "$repo" "$repo" "Interactive Pi Swarm" "hybrid" "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_LEAD_STRICT:-0}"
     if [[ -t 1 ]]; then
       exec tmux attach-session -t "$SESSION"
     else
@@ -487,20 +579,50 @@ case "$cmd" in
     tmux list-panes -s -t "$SESSION" -F "  win=#{window_name} pane=#{pane_index}(#{pane_id}) @pi_role=#{@pi_role} cmd=#{pane_current_command} dir=#{pane_current_path}"
     ;;
 
+  check-vram)
+    req_model="${2:-ollama/qwen3.8:27b}"
+    if check_vram_guard "$req_model" "0"; then
+      echo "[OK] VRAM admission check passed for '$req_model' (Ollama: $(ollama_status))."
+    else
+      exit 2
+    fi
+    ;;
+
   job-init)
     check_deps
-    repo="${2:-}"
-    raw_id="${3:-}"
-    mode="${4:-hybrid}"
-    budget="${5:-$BUDGET_CAP}"
-    purpose="${6:-Swarm task $raw_id}"
+    shift
+    fresh_flag=""
+    positional=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --fresh)
+          fresh_flag="--fresh"
+          shift
+          ;;
+        *)
+          positional+=("$1")
+          shift
+          ;;
+      esac
+    done
+
+    repo="${positional[0]:-}"
+    raw_id="${positional[1]:-}"
+    mode="${positional[2]:-hybrid}"
+    budget="${positional[3]:-$BUDGET_CAP}"
+    purpose="${positional[4]:-Swarm task $raw_id}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
     repo="${repo/#\~/$HOME}"
     if [[ "$repo" == /mnt/[a-zA-Z]/* ]]; then
       echo "[ERROR] Refusing /mnt/c repo path ($repo). Use ~/code/<repo>." >&2
       exit 1
     fi
-    task_id="$(sanitize_id "$raw_id")"
+    # Cap base task_id to 31 chars so "${task_id}-worker1" fits within unified 40-char cap
+    task_id="$(sanitize_id "$raw_id" 31)"
+    if [[ -z "$task_id" ]]; then
+      echo "[ERROR] Invalid task ID: '$raw_id'" >&2
+      exit 1
+    fi
 
     # Initialize git repo under ~/code if new
     if [[ ! -d "$repo" ]]; then
@@ -527,20 +649,28 @@ case "$cmd" in
     local_w2="$WORKER2_MODEL"
     if [[ "$mode" == "free" ]]; then
       # Share warm qwen3.5:9b (~6.1 GB VRAM) across parallel panes to avoid 12 GB GPU swap thrashing.
-      # Override with PI_FREE_LEAD_MODEL=fallback/free or PI_FREE_WORKER2_MODEL=ollama/qwen3.8:27b if desired.
       local_lead="${PI_FREE_LEAD_MODEL:-ollama/qwen3.5:9b}"
       local_w1="${PI_FREE_WORKER1_MODEL:-ollama/qwen3.5:9b}"
       local_w2="${PI_FREE_WORKER2_MODEL:-ollama/qwen3.5:9b}"
       budget="0"
     fi
 
+    # Warn if any requested model risks 12 GB VRAM swap thrashing
+    check_vram_guard "$local_lead" "0" || true
+    check_vram_guard "$local_w2" "0" || true
+
     # 1. Pre-dispatch git checkpoint tag
     ckpt="$("$WORKTREE_HELPER" checkpoint "$repo" "$task_id")"
     echo "[CHECKPOINT] $ckpt"
 
     # 2. Real git worktrees for worker1 and worker2
-    wt1="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker1")"
-    wt2="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker2")"
+    if [[ -n "$fresh_flag" ]]; then
+      wt1="$("$WORKTREE_HELPER" create --fresh "$repo" "${task_id}-worker1")"
+      wt2="$("$WORKTREE_HELPER" create --fresh "$repo" "${task_id}-worker2")"
+    else
+      wt1="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker1")"
+      wt2="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker2")"
+    fi
     echo "[WORKTREE] worker1=$wt1 (pi/${task_id}-worker1)"
     echo "[WORKTREE] worker2=$wt2 (pi/${task_id}-worker2)"
 
@@ -548,13 +678,17 @@ case "$cmd" in
     write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "pi/${task_id}-worker2" "$wt1" "$wt2" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
     echo "[STATE] $SWARM_DIR/${task_id}.json"
 
-    # 4. In-place respawn of wall panes (NO tmux kill-session!)
-    respawn_wall_in_place "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
-    echo "[OK] Swarm job '$task_id' initialized in-place (mode=$mode, budget=\$$budget)."
+    # 4. In-place respawn of wall panes (NO tmux kill-session! lead_strict=1 by default)
+    lead_strict="1"
+    if [[ "${PI_LEAD_ALLOW_EDITS:-0}" == "1" ]]; then
+      lead_strict="0"
+    fi
+    respawn_wall_in_place "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2" "$lead_strict"
+    echo "[OK] Swarm job '$task_id' initialized in-place (mode=$mode, budget=\$$budget, lead_strict=$lead_strict)."
     ;;
 
   dispatch)
-    # Backward-compatible alias that now uses safe in-place job-init (no kill-session!)
+    # Backward-compatible alias that uses safe in-place job-init (no kill-session!)
     check_deps
     repo="${2:-}"
     raw_id="${3:-}"
@@ -566,7 +700,7 @@ case "$cmd" in
     check_deps
     role="${2:-}"
     msg="${3:-}"
-    task_id="${4:-$(active_task_id)}"
+    task_id="$(sanitize_id "${4:-$(active_task_id)}" 40)"
     if [[ -z "$role" || -z "$msg" ]]; then usage; exit 1; fi
     if [[ "$role" != "worker1" && "$role" != "worker2" && "$role" != "shell" ]]; then
       echo "[ERROR] delegate target must be worker1, worker2, or shell (got '$role')." >&2
@@ -606,7 +740,7 @@ case "$cmd" in
 
   job-done)
     check_deps
-    task_id="$(sanitize_id "${2:-$(active_task_id)}")"
+    task_id="$(sanitize_id "${2:-$(active_task_id)}" 40)"
     rec="${3:-Ready for Brian to review and approve merge.}"
     if [[ -z "$task_id" || ! -f "$SWARM_DIR/${task_id}.json" ]]; then
       echo "[ERROR] Active state file not found for task '$task_id'." >&2
@@ -628,7 +762,129 @@ case "$cmd" in
       cp "$sf" "$repo_path/.swarm/${task_id}.json" && chmod 644 "$repo_path/.swarm/${task_id}.json"
     fi
     echo "[DONE] Task '$task_id' marked done (merge_approved=false; awaiting Brian's approval)."
+    echo "Run '~/pi-swarm.sh approve-merge $task_id' from a human terminal when ready to review & merge."
     cat "$sf"
+    ;;
+
+  approve-merge)
+    # Hard human-only gate: refuse if invoked by any Pi agent process
+    if [[ -n "${PI_ROLE:-}" ]]; then
+      echo "[ERROR] approve-merge is HUMAN-ONLY and cannot be executed by a Pi agent (PI_ROLE=$PI_ROLE)." >&2
+      exit 4
+    fi
+    check_deps
+    shift
+    do_cleanup=0
+    raw_id=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --cleanup)
+          do_cleanup=1
+          shift
+          ;;
+        *)
+          if [[ -z "$raw_id" ]]; then
+            raw_id="$1"
+          fi
+          shift
+          ;;
+      esac
+    done
+
+    task_id="$(sanitize_id "${raw_id:-$(active_task_id)}" 40)"
+    if [[ -z "$task_id" || ! -f "$SWARM_DIR/${task_id}.json" ]]; then
+      echo "[ERROR] State file not found for task '${task_id:-<empty>}'." >&2
+      exit 1
+    fi
+
+    sf="$SWARM_DIR/${task_id}.json"
+    repo_path="$(jq -r '.repo // empty' "$sf")"
+    b1="$(jq -r '.branches.worker1 // .branch // empty' "$sf")"
+    b2="$(jq -r '.branches.worker2 // empty' "$sf")"
+    rec="$(jq -r '.merge_recommendation // empty' "$sf")"
+
+    if [[ -z "$repo_path" || ! -d "$repo_path/.git" ]]; then
+      echo "[ERROR] Repository not found at '$repo_path'." >&2
+      exit 1
+    fi
+
+    base_branch="$(git -C "$repo_path" symbolic-ref --short HEAD 2>/dev/null || echo main)"
+    dirty="$(git -C "$repo_path" status --porcelain 2>/dev/null | grep -Ev '^\?\? (__pycache__/|\.pytest_cache/|\.swarm/|.*\.pyc$)' || true)"
+    if [[ -n "$dirty" ]]; then
+      echo "[ERROR] Main repository '$repo_path' has uncommitted changes. Clean or stash before merging." >&2
+      exit 2
+    fi
+
+    echo "================================================================"
+    echo "  Pi Legion Human Merge Gate — Task: $task_id"
+    echo "================================================================"
+    echo "Repo        : $repo_path"
+    echo "Base branch : $base_branch"
+    [[ -n "$rec" ]] && echo "Lead note   : $rec"
+    echo ""
+
+    branches_to_merge=()
+    for br in "$b1" "$b2"; do
+      [[ -n "$br" ]] || continue
+      if ! git -C "$repo_path" show-ref --verify --quiet "refs/heads/$br"; then
+        echo "[INFO] Branch '$br' does not exist — skipping."
+        continue
+      fi
+      ahead="$(git -C "$repo_path" rev-list --count "${base_branch}..${br}" 2>/dev/null || echo 0)"
+      if [[ "$ahead" -eq 0 ]]; then
+        echo "[INFO] Branch '$br' has 0 new commits ahead of '$base_branch' — skipping."
+        continue
+      fi
+      branches_to_merge+=("$br")
+      echo "--- Branch: $br ($ahead commit(s) ahead of $base_branch) ---"
+      git -C "$repo_path" log --oneline "${base_branch}..${br}"
+      echo ""
+      git -C "$repo_path" diff --stat "${base_branch}...${br}"
+      echo ""
+    done
+
+    if [[ ${#branches_to_merge[@]} -eq 0 ]]; then
+      echo "[INFO] No unmerged worker commits found for task '$task_id'."
+      exit 0
+    fi
+
+    if [[ ! -r /dev/tty ]]; then
+      echo "[ERROR] approve-merge requires an interactive human terminal (/dev/tty) for [y/N] confirmation." >&2
+      exit 5
+    fi
+
+    printf 'Approve --no-ff merge of [%s] into %s? [y/N]: ' "${branches_to_merge[*]}" "$base_branch" > /dev/tty
+    IFS= read -r answer < /dev/tty
+    case "$answer" in
+      y|Y|yes|YES)
+        ;;
+      *)
+        echo "[ABORTED] Merge cancelled by human."
+        exit 0
+        ;;
+    esac
+
+    git -C "$repo_path" checkout "$base_branch"
+    for br in "${branches_to_merge[@]}"; do
+      echo "[MERGE] Merging $br -> $base_branch (--no-ff)..."
+      git -C "$repo_path" merge --no-ff "$br" -m "merge(pi-swarm): approve ${task_id} (${br})"
+    done
+
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    tmp="${sf}.tmp.$$"
+    jq --arg now "$now" \
+      '.merge_approved = true | .status = "merged" | .merged_at = $now | .updated_at = $now' \
+      "$sf" > "$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$sf" || rm -f "$tmp"
+    chmod 644 "$sf"
+    if [[ -d "$repo_path/.swarm" ]]; then
+      cp "$sf" "$repo_path/.swarm/${task_id}.json" && chmod 644 "$repo_path/.swarm/${task_id}.json"
+    fi
+    echo "[MERGED] Task '$task_id' merged into '$base_branch' (merge_approved=true, status=merged)."
+
+    if [[ "$do_cleanup" -eq 1 ]]; then
+      "$WORKTREE_HELPER" remove "$repo_path" "${task_id}-worker1" || true
+      "$WORKTREE_HELPER" remove "$repo_path" "${task_id}-worker2" || true
+    fi
     ;;
 
   send)
@@ -658,7 +914,7 @@ case "$cmd" in
     ;;
 
   state)
-    task_id="$(sanitize_id "${2:-$(active_task_id)}")"
+    task_id="$(sanitize_id "${2:-$(active_task_id)}" 40)"
     new_status="${3:-}"
     new_cost="${4:-}"
     if [[ -z "$task_id" ]]; then
@@ -672,7 +928,7 @@ case "$cmd" in
     fi
     if [[ -n "$new_status" ]]; then
       now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      tmp="${sf}.tmp"
+      tmp="${sf}.tmp.$$"
       if [[ -n "$new_cost" ]]; then
         jq --arg st "$new_status" --argjson c "$new_cost" --arg now "$now" \
           '.status = $st | .cost = $c | .updated_at = $now' "$sf" > "$tmp"
@@ -693,12 +949,35 @@ case "$cmd" in
 
   spawn)
     check_deps
-    repo="${2:-}"
-    task_id="${3:-}"
-    model="${4:-$DEFAULT_MODEL}"
-    purpose="${5:-Task $task_id}"
-    if [[ -z "$repo" || -z "$task_id" ]]; then usage; exit 1; fi
+    shift
+    force_27b="0"
+    positional=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --force-27b)
+          force_27b="1"
+          shift
+          ;;
+        *)
+          positional+=("$1")
+          shift
+          ;;
+      esac
+    done
+
+    repo="${positional[0]:-}"
+    raw_id="${positional[1]:-}"
+    model="${positional[2]:-$DEFAULT_MODEL}"
+    purpose="${positional[3]:-Task $raw_id}"
+    if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
     repo="${repo/#\~/$HOME}"
+    task_id="$(sanitize_id "$raw_id" 40)"
+    if [[ -z "$task_id" ]]; then
+      echo "[ERROR] Invalid task ID: '$raw_id'" >&2
+      exit 1
+    fi
+
+    check_vram_guard "$model" "$force_27b" || true
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "$purpose"
 
     active_agents="$(tmux list-windows -t "$SESSION" -F '#W' | grep -c '^agent-' || true)"
@@ -708,10 +987,20 @@ case "$cmd" in
     fi
 
     wt_path="$("$WORKTREE_HELPER" create "$repo" "$task_id")"
-    win_name="agent-$(sanitize_id "$task_id" | cut -c1-20)"
+    win_name="agent-$(sanitize_id "$task_id" 20)"
     log_file="$LOG_DIR/${win_name}-$(date +%Y%m%d-%H%M%S).log"
+
+    safe_purpose="$(sanitize_inline "$purpose" 180)"
+    safe_model="$(sanitize_inline "$model" 80)"
+    free_env=""
+    eff_budget="$BUDGET_CAP"
+    if [[ "$safe_model" == "fallback/free" || "${PI_FREE_MODE:-0}" == "1" ]]; then
+      free_env="PI_FREE_MODE=1"
+      eff_budget="0"
+    fi
+
     tmux new-window -t "$SESSION" -n "$win_name" -c "$wt_path" \
-      "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$purpose\" PI_BUDGET_CAP_USD=\"$BUDGET_CAP\"; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $model ===\"; exec pi --model \"$model\"'"
+      "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
     tmux pipe-pane -t "$SESSION:$win_name" -o "cat >> '$log_file'"
     echo "[OK] Spawned $win_name in $wt_path (branch pi/$task_id, log: $log_file)"
     ;;
@@ -747,7 +1036,7 @@ case "$cmd" in
   stop)
     task_id="${2:-}"
     if [[ -z "$task_id" ]]; then usage; exit 1; fi
-    win_name="agent-$(sanitize_id "$task_id" | cut -c1-20)"
+    win_name="agent-$(sanitize_id "$task_id" 20)"
     if tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$win_name"; then
       tmux kill-window -t "$SESSION:$win_name"
       echo "[OK] Stopped window $win_name (worktree & branch preserved)."
@@ -760,10 +1049,11 @@ case "$cmd" in
     repo="${2:-}"
     raw_id="${3:-}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
-    task_id="$(sanitize_id "$raw_id")"
+    task_id="$(sanitize_id "$raw_id" 31)"
+    full_id="$(sanitize_id "$raw_id" 40)"
     "$WORKTREE_HELPER" remove "$repo" "${task_id}-worker1" || true
     "$WORKTREE_HELPER" remove "$repo" "${task_id}-worker2" || true
-    "$WORKTREE_HELPER" remove "$repo" "$task_id" || true
+    "$WORKTREE_HELPER" remove "$repo" "$full_id" || true
     ;;
 
   kill-all)

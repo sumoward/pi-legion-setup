@@ -12,7 +12,7 @@
 2. **GitHub Issues / PRs**
    - Task = Issue with acceptance criteria. Pi works in a worktree branch `pi/<task-id>`, runs tests locally, and opens a **draft PR** via `gh pr create --draft`. Chat layer or Brian reviews before merge.
 3. **SSH over Tailscale into WSL2**
-   - Tailnet verified: `gaming` (`100.111.205.17`) and `muse` (`100.79.44.46`).
+   - Tailnet verified: `gaming` (`<tailscale-ip>`) and `muse` (`<tailscale-ip>`).
    - Key-only auth (Muse public key deployed by `03-wsl-pi-tmux-ssh.ps1`; never store private keys or passwords).
    - Muse or Antigravity can drop a JSON file into `~/pi-queue/queued/` or run `~/pi-swarm.sh status`.
 4. **Pi RPC / SDK Mode (Phase 2)**
@@ -51,6 +51,6 @@
 
 ## 5. Non-Negotiable Guardrails
 - Max 2 parallel agent windows (`PI_MAX_PARALLEL=2`) to respect 12 GB VRAM / 64 GB RAM.
-- All repos in WSL ext4 (`~/repos/`), never `/mnt/c`.
+- All repos in WSL ext4 (`~/code/`, backward-compatible with existing `~/repos/`), never `/mnt/c`.
 - Tests must run before opening any PR.
 - **Human approval required** before merge, publish, send, spend, or delete.

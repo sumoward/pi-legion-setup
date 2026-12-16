@@ -1,0 +1,151 @@
+name: Pi Legion CI Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Static, Safety & Unit Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check bash syntax (bash -n) & LF / no-BOM hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          for f in wsl/*.sh supervisor/*.sh; do
+            [ -f "$f" ] || continue
+            bash -n "$f"
+            if head -c 3 "$f" | grep -q $'\xef\xbb\xbf'; then
+              echo "::error file=$f::UTF-8 BOM detected"
+              fail=1
+            fi
+            if grep -q $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings detected"
+              fail=1
+            fi
+            echo "[PASS] bash -n + LF/no-BOM: $f"
+          done
+
+          while IFS= read -r -d '' f; do
+            if head -c 3 "$f" | grep -q $'\xef\xbb\xbf'; then
+              echo "::error file=$f::UTF-8 BOM detected"
+              fail=1
+            fi
+            if grep -q $'\r' "$f"; then
+              echo "::error file=$f::CRLF line endings detected"
+              fail=1
+            fi
+            echo "[PASS] TS LF/no-BOM: $f"
+          done < <(find extensions plugins/pi-swarm-voice/src plugins/pi-swarm-voice/build.ts tests -type f -name '*.ts' -print0 2>/dev/null)
+
+          exit "$fail"
+
+      - name: Validate JSON & YAML files (no BOM)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, json, pathlib, sys
+          try:
+              import yaml
+          except ImportError:
+              yaml = None
+
+          fail = 0
+          for p in sorted(glob.glob("**/*.json", recursive=True)):
+              if any(seg in p.split("/") for seg in (".git", "node_modules", "quarantine")):
+                  continue
+              raw = pathlib.Path(p).read_bytes()
+              if raw.startswith(b"\xef\xbb\xbf"):
+                  print(f"[FAIL] BOM in JSON: {p}")
+                  fail = 1
+                  continue
+              try:
+                  json.loads(raw.decode("utf-8"))
+                  print(f"[PASS] JSON: {p}")
+              except Exception as exc:
+                  print(f"[FAIL] Invalid JSON {p}: {exc}")
+                  fail = 1
+
+          for pattern in ("config/*.yaml", ".github/workflows/*.yml"):
+              for p in sorted(glob.glob(pattern)):
+                  raw = pathlib.Path(p).read_bytes()
+                  if raw.startswith(b"\xef\xbb\xbf"):
+                      print(f"[FAIL] BOM in YAML: {p}")
+                      fail = 1
+                      continue
+                  if yaml is not None:
+                      try:
+                          yaml.safe_load(raw.decode("utf-8"))
+                          print(f"[PASS] YAML: {p}")
+                      except Exception as exc:
+                          print(f"[FAIL] Invalid YAML {p}: {exc}")
+                          fail = 1
+                  else:
+                      print(f"[PASS] YAML (no-BOM): {p}")
+          sys.exit(fail)
+          PY
+
+      - name: Scan for leaked secrets & Tailscale CGNAT IPs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          patterns = [
+              ("private-key", re.compile(r"-----BEGIN (RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY-----")),
+              ("api-sk", re.compile(r"sk-[A-Za-z0-9]{20,}")),
+              ("ghp-token", re.compile(r"ghp_[A-Za-z0-9]{20,}")),
+              ("google-key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
+              ("aws-key", re.compile(r"AKIA[0-9A-Z]{16}")),
+              ("tailscale-ip", re.compile(r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")),
+          ]
+          skip = {"tests/Verify-Repo.ps1", ".github/workflows/ci.yml"}
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          hits = []
+          for rel in tracked:
+              if rel in skip or rel.startswith("logs/") or rel.endswith(".mp4.b64"):
+                  continue
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              for name, pat in patterns:
+                  for m in pat.finditer(text):
+                      hits.append((rel, name, m.group(0)[:24]))
+          if hits:
+              for rel, name, sample in hits:
+                  print(f"[FAIL] Potential {name} in {rel}: {sample}...")
+              sys.exit(1)
+          print(f"[PASS] Secret & Tailscale IP scan clean across {len(tracked)} tracked files.")
+          PY
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Run Pi safety extension unit tests
+        run: bun test tests/safety-templates.test.ts
+
+      - name: Install, test & build pi-swarm-voice plugin
+        working-directory: plugins/pi-swarm-voice
+        run: |
+          bun install --frozen-lockfile
+          bun test src/swarm.test.ts
+          bun run build

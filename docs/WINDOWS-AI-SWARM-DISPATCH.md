@@ -1,109 +1,103 @@
-# Windows AI -> WSL2 Pi Swarm Dispatch Guide
+# Windows AI -> WSL2 Pi Swarm Dispatch Guide (v2)
 
-> **Audience**: Any AI assistant running on Brian's Windows Legion laptop (Windows Pi, Antigravity, PyCharm AI, Claude, Codex, Devin, Muse).
-> **Goal**: Brian chats with **one AI on Windows**, and that AI orchestrates, spawns, monitors, and collects results from the **WSL2 Ubuntu `tmux` Pi Swarm** automatically.
+> **Audience**: Any AI assistant running on Brian's Windows Legion laptop (Antigravity, Windows Pi, PyCharm AI, Claude, Codex, Muse).
+> **Goal**: Brian chats with **one AI on Windows**, and that AI orchestrates, dispatches, monitors, and collects results from the **v2 4-pane WSL2 Ubuntu `tmux` Pi Swarm** automatically.
 
 ---
 
-## Architecture at a Glance
+## 1. Architecture at a Glance
 
-- **Orchestrator (You, on Windows)**: Talk to Brian, break work into isolated tasks, dispatch them into WSL2, monitor progress, inspect diffs/tests, and report back cleanly.
+- **Orchestrator (You, on Windows)**: Talk to Brian, break work into isolated tasks, dispatch into WSL2 via `scripts\swarm.ps1` (or the `pi-swarm-voice` MCP App), monitor progress, verify diffs/tests, and present the Merge Recommendation for Brian's approval.
 - **Execution Swarm (WSL2 Ubuntu `tmux` session `pi`)**:
-  - Runs native Linux Pi (`1.10.0`) on fast WSL ext4 (`~/repos/`).
-  - One Pi agent per `tmux` window (`agent-<task-id>`), each isolated in its own git worktree (`~/repos/.worktrees/<repo>/<task-id>`) and branch (`pi/<task-id>`).
-  - **Concurrency cap**: Default `PI_MAX_PARALLEL=2` (respects 12 GB RTX 5070 Ti VRAM / 64 GB RAM).
-  - **Supervisor timer**: `pi-supervisor.timer` (systemd) polls `~/pi-queue/queued/*.json` every 10 minutes automatically.
-- **Model Routing (Kimi-first with automatic Ollama fallback)**:
-  - Default model on both Windows Pi and WSL Pi: **`fallback/builder`**
-  - Failover chain: `moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`
-  - 30-minute cooldown on `429` / quota / balance / overload errors (`@erikenz/pi-model-fallback`).
-  - `MOONSHOT_API_KEY` is forwarded into WSL from Windows User env via `WSLENV=MOONSHOT_API_KEY` (never print, echo, or store the key in any file).
-  - For bulk or budget-sensitive local-only runs, pass `-Model "ollama/qwen3.5:9b"` or `"ollama/qwen3.8:27b"`.
-- **Single Windows Ollama**: Both Windows and WSL share the single Windows Ollama instance at `http://localhost:11434/v1` (WSL2 mirrored networking).
+  - Runs native Linux Pi (`1.10.0`) on fast WSL ext4 (**`~/code/`**, with backward-compatible support for legacy `~/repos/` checkouts).
+  - **Window 0 (`pi:wall`)**: 4-pane live terminal wall tagged with immutable `@pi_role` pane options (`lead`, `worker1`, `worker2`, `shell`).
+    - **`lead`** runs with `--exclude-tools write,edit` + `PI_LEAD_STRICT=1` in Swarm Task Mode (opt-out: `PI_LEAD_ALLOW_EDITS=1`), guaranteeing it plans, delegates, and reviews instead of hoarding code solo.
+    - **`worker1`** builds & tests in real git worktree `~/code/.worktrees/<repo>/<task>-worker1` (branch `pi/<task>-worker1`).
+    - **`worker2`** reviews & writes docs in real git worktree `~/code/.worktrees/<repo>/<task>-worker2` (branch `pi/<task>-worker2`).
+    - **`shell`** runs raw bash tests, linters, and `git diff`.
+  - **Window 1 (`pi:ops`)**: Live 5-second ops summary (panes, Ollama VRAM, `.swarm/*.json` states).
+  - **Background Queue Supervisor**: `supervisor/pi-supervisor.sh` + `pi-supervisor.timer` executes queued JSON tasks headlessly (`pi --no-session -p`) with `PI_MAX_PARALLEL=2`, timeouts, and `claimed/ -> done/ | failed/` lifecycle.
+- **Model Routing & Safety**:
+  - **Hybrid Mode**: `fallback/builder` (`moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`, 30m cooldown) on `lead`/`worker2`, `ollama/qwen3.5:9b` on `worker1`, shared **`$0.50`/task** budget cap enforced by `damage-control.ts` across `.swarm/<task>.json`.
+  - **Free Mode**: `mode=free`, `budget=0`, `PI_FREE_MODE=1` — shares warm `ollama/qwen3.5:9b` (~6.1 GB VRAM) across parallel panes at **`$0.00`** with hard cloud blocking (`free-mode.ts`).
+  - `MOONSHOT_API_KEY` stays strictly in Windows User env and forwards via `WSLENV=MOONSHOT_API_KEY` (with `/run/WSL/*_interop` auto-discovery).
 
 ---
 
-## Quick Dispatch Commands (Run from Windows PowerShell)
+## 2. Quick Dispatch Commands (`scripts\swarm.ps1`)
 
-Use the repo's Windows dispatcher script (`C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\swarm.ps1`). It handles WSL quoting, `WSLENV`, worktree creation, and `tmux` targeting safely.
+Use `C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\swarm.ps1`. It handles PowerShell -> bash quoting, `WSLENV`, `@pi_role` routing, and v2 Swarm Task Mode safely:
 
 ```powershell
 $Swarm = "C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\swarm.ps1"
 
-# 1. Check swarm status, Ollama connectivity, active agents, and queue counts
+# 1. Check swarm status, Ollama VRAM, wall panes, and .swarm state files
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm status
 
-# 2. Ensure the tmux swarm session ('pi') is running (ops dashboard + main window)
+# 2. Ensure the 4-pane tmux swarm session ('pi') is running (or re-tag @pi_role)
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm start
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm tag-panes
 
-# 3. List git repos available on fast WSL ext4 (~/repos/)
+# 3. List git repos available on fast WSL ext4 (~/code/ + legacy ~/repos/)
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm repos
 
-# 4. Spawn an isolated Pi agent in its own git worktree & branch AND send its initial task prompt
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm spawn `
-  -Repo "~/repos/my-project" `
-  -TaskId "feat-auth-tests" `
-  -Model "fallback/builder" `
-  -Purpose "Add auth unit tests" `
-  -Prompt "Add comprehensive unit tests for authentication, run the test suite, and report the exact results."
+# 4. Initialize a full Swarm Task in-place (checkpoint tag + wt1/wt2 worktrees + v2 .swarm JSON + 0% respawn)
+#    Free Mode ($0.00):
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm job-init `
+  -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 `
+  -Purpose "Build CLI tool with unit tests and README"
 
-# 5. Inspect live terminal output from a running swarm agent (without attaching interactively)
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm peek -TaskId "feat-auth-tests" -Lines 80
+#    Hybrid Mode ($0.50 cap; positional shorthand via dispatch):
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm dispatch ~/code/my-project feat-cli "Build CLI tool"
 
-# 6. Send a follow-up instruction to a running swarm agent (or to the 'main' window)
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm send `
-  -TaskId "feat-auth-tests" `
-  -Prompt "Fix the failing edge case and re-run tests."
+# 5. Delegate subtasks directly to @pi_role panes (updates .swarm/<task>.json atomically)
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role worker1 -TaskId "feat-cli" `
+  -Prompt "Implement cli.py and unit tests in wt1, run unittest, and commit to pi/feat-cli-worker1."
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role worker2 -TaskId "feat-cli" `
+  -Prompt "Review worker1 diff and write README examples in wt2, then commit to pi/feat-cli-worker2."
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role shell -TaskId "feat-cli" `
+  -Prompt "python3 -m unittest discover -v"
 
-# 7. Queue a task for the background supervisor (auto-dispatched when a concurrency slot is free)
+# 6. Peek live pane output or send ad-hoc follow-ups by role (lead|worker1|worker2|shell|ops)
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm peek worker1 -Lines 80
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm send lead "Check worker1 and worker2 commits, then run job-done."
+
+# 7. Inspect .swarm/<task>.json state or finalize task (NEVER merges)
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm state -TaskId "feat-cli"
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm job-done -TaskId "feat-cli" `
+  -Purpose "All tests pass on worker1 + README reviewed on worker2; ready for Brian to merge."
+
+# 8. Human-only interactive merge gate (opens TTY prompt for Brian — refuses if PI_ROLE is set)
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm approve-merge -TaskId "feat-cli" -Cleanup
+
+# 9. Queue a headless background task for pi-supervisor.sh
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm queue `
-  -Repo "~/repos/my-project" `
-  -TaskId "refactor-parser" `
-  -Model "ollama/qwen3.5:9b" `
-  -Purpose "Refactor CSV parser and add tests"
+  -Repo "~/code/my-project" -TaskId "refactor-parser" -Mode free -Model "ollama/qwen3.5:9b" `
+  -Purpose "Refactor CSV parser" -Prompt "Refactor CSV parser cleanly and add edge-case unit tests." `
+  -AcceptanceCriteria @("All existing tests pass", "New edge-case tests added")
 
-# 8. View recent agent & supervisor logs
+# 10. View logs, stop extra agent-* windows, or clean up finished worktrees
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm logs
-
-# 9. Stop a finished agent window (preserves git worktree & branch pi/<task-id>)
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm stop -TaskId "feat-auth-tests"
-
-# 10. Clean up a finished worktree (refuses if uncommitted changes; preserves branch)
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm cleanup -Repo "~/repos/my-project" -TaskId "feat-auth-tests"
+powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm cleanup -Repo "~/code/my-project" -TaskId "feat-cli"
 ```
 
 ---
 
-## Direct `wsl.exe` Rules (If Not Using `swarm.ps1`)
+## 3. Direct `wsl.exe` Rules (If Not Using `swarm.ps1`)
 
-If you invoke `wsl.exe` directly from Windows PowerShell 5.1:
-
-1. **Always use `wsl -d Ubuntu -e bash -lc '...'`** (NOT `wsl -- bash -lc`), so Windows/PowerShell does not re-parse or mangle quotes.
-2. **Never put repos on `/mnt/c`** for swarm agents. Clone repos into `~/repos/<name>` on WSL ext4 first (`pi-worktree.sh` refuses `/mnt/c` for speed and file-locking safety).
-3. **Never run `nano` or interactive TUI commands inside non-TTY agent calls.**
-4. **Never echo, print, log, or write `$MOONSHOT_API_KEY` or any secret.**
-
----
-
-## Standard Single-AI Orchestration Workflow
-
-When Brian says *"Use the swarm to do X and Y"*:
-
-1. **Check status & repos**: Run `swarm.ps1 status` and `swarm.ps1 repos`. If the target repo is only on Windows (`C:\Users\sumow\PycharmProjects\...`), clone its GitHub remote into WSL `~/repos/<name>` first.
-2. **Split into independent tasks**: Assign each task a short kebab-case `-TaskId` (max 20 chars) and keep at most 2 concurrent agents (`PI_MAX_PARALLEL=2`). Queue extra tasks with `swarm.ps1 queue`.
-3. **Spawn & prompt**: Call `swarm.ps1 spawn -Repo ... -TaskId ... -Purpose ... -Prompt ...`.
-4. **Monitor**: Poll progress periodically using `swarm.ps1 peek -TaskId <id>` and `swarm.ps1 status`.
-5. **Verify before reporting**: Inspect the agent's git branch (`pi/<task-id>`) and test output in WSL (`wsl -d Ubuntu -e bash -lc 'git -C ~/repos/.worktrees/<repo>/<task-id> status -sb && git -C ~/repos/.worktrees/<repo>/<task-id> diff --stat'`).
-6. **Human approval gate**: Never force-push, merge PRs, push directly to `main`, publish packages, or spend money without Brian's explicit approval (`damage-control.ts` is active in both Windows Pi and WSL Pi).
+1. **Always use `wsl -d Ubuntu -e bash -lc '...'`** (NOT `wsl -- bash -lc`) so Windows PowerShell 5.1 does not mangle quotes.
+2. **Never put agent repos on `/mnt/c`**: clone or initialize repos under `~/code/<name>` on WSL ext4 (`pi-worktree.sh` refuses `/mnt/c`).
+3. **Never send English prose to `shell`**: `shell` is raw `bash` — send only valid shell commands.
+4. **Never run `nano` or interactive TUI commands inside non-TTY agent calls.**
+5. **Never echo, print, log, or write `$MOONSHOT_API_KEY` or any secret.**
 
 ---
 
-## Letting Brian Watch the Live `tmux` Swarm
+## 4. Watching the Live `tmux` Wall
 
-Brian can watch all running agents live at any time:
-- **In Windows Terminal**: `wsl -d Ubuntu -e bash -lc "~/pi-swarm.sh start"`
+- **Windows Terminal**: `.\scripts\swarm.ps1 attach` (or click **Open WT Wall** in Pi Swarm Voice)
 - **Inside `tmux`**:
-  - `Ctrl-b w` — list & switch between `ops`, `main`, and `agent-*` windows
-  - `Ctrl-b n` / `Ctrl-b p` — next / previous window
+  - `Ctrl-b z` — zoom/unzoom the active pane
+  - `Ctrl-b` + arrow keys — switch panes (`lead`, `worker1`, `worker2`, `shell`)
+  - `Ctrl-b w` — switch between `wall` and `ops` windows
   - `Ctrl-b d` — detach (agents keep running in the background)
-  - Mouse scrolling and clicking tabs are enabled.

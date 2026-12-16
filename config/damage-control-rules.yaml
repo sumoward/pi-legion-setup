@@ -10,7 +10,7 @@ blocked_bash_patterns:
     reason: "Recursive forced deletion (rm -rf) is blocked."
   - pattern: '\bRemove-Item\b.*(-Recurse|-Force).*(C:\\|\\Users\\sumow\\PycharmProjects|\$HOME)'
     reason: "Destructive recursive PowerShell Remove-Item on project/user root is blocked."
-  - pattern: '\b(mkfs|dd\s+if=|format\s+[a-zA-Z]:|diskpart|cipher\s+/w)\b'
+  - pattern: '\b(mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|format\s+[a-zA-Z]:|diskpart\b|cipher\s+/w\b)'
     reason: "Disk formatting / raw block device write is blocked."
 
   # Git history destruction & direct main/master pushes

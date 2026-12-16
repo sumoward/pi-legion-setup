@@ -1,35 +1,56 @@
 # Model Routing & Cost Controls
 
 ## 1. Core Principle: "Ands, Not Ors"
-- **80% Leader / Chat Layer**: Muse, Antigravity (Gemini / Google AI Pro), and Devin handle high-level planning, personal workflows, browser/IDE tasks, and hard PR reviews.
-- **20% Owned Execution Layer (Pi)**: Pi runs locally on Brian's Legion (Windows for direct voice chat; WSL2 + tmux for parallel worktree agents) with a **zero-cost local fallback** so Brian is never token-poor.
+- **Chat / Orchestration Layer**: Antigravity (Pi Swarm Voice MCP App), Muse, PyCharm AI, and Devin handle high-level planning, voice/UI orchestration, and PR reviews.
+- **Owned Execution Layer (Pi)**: Pi `1.10.0` runs locally on Brian's Legion (Windows for direct `Win+H` chat; WSL2 + `tmux` for parallel worktree agents) with automatic cloud-to-local failover (`fallback/builder`) and a one-command `$0.00` **Free Mode** (`/free` -> `fallback/free`) so Brian is never token-poor.
+
+---
 
 ## 2. Verified Legion Hardware & Local Ollama Tiers
-Verified on 2026-12-16:
-- **GPU**: NVIDIA GeForce RTX 5070 Ti Laptop GPU (`12,227 MiB` VRAM, driver `616.56`)
+
+- **GPU**: NVIDIA GeForce RTX 5070 Ti Laptop GPU (`12,227 MiB` VRAM)
 - **CPU / RAM**: AMD Ryzen 9 9955HX 16-Core, `63.3 GB` RAM
-- **Single Ollama Instance**: Windows native `ollama 0.40.21` on `http://localhost:11434` (NO second Ollama inside WSL2).
+- **Single Ollama Instance**: Windows native Ollama on `http://localhost:11434` (`OLLAMA_KEEP_ALIVE=30m`), shared into WSL2 over mirrored networking (**no second Ollama inside WSL2**).
 
-| Tier | Model | Size | Fit on Legion | Speed / Role | Cost |
+| Tier | Model | Size | Fit on 12 GB Legion | Speed / Role | Cost |
 |---|---|---|---|---|---|
-| `local_fast` | `ollama/qwen3.5:9b` | 6.6 GB | 100% in 12 GB VRAM | Fast daily chat (Win+H), scouting, tests, small edits | \$0 |
-| `local_heavy` | `ollama/qwen3.8:27b` | 17 GB | ~11 GB VRAM + ~6 GB RAM | Slower, stronger: hard local debugging & multi-file diffs | \$0 |
+| `local_fast` | `ollama/qwen3.5:9b` | ~6.1–6.6 GB | 100% in 12 GB VRAM | Fast daily chat (`Win+H`), `worker1` builder & tests, parallel Free Mode swarm | `$0.00` |
+| `local_heavy` | `ollama/qwen3.8:27b` | ~17 GB | ~11 GB VRAM + ~6 GB RAM | Hard local debugging & offline multi-file review (queue; do not run parallel with 9B) | `$0.00` |
+| `cloud_advisor` | `moonshot/kimi-k3.1-pro` | Cloud API | 0 GB VRAM | `lead` planning/delegation & `worker2` review gates via `fallback/builder` | Capped (`$0.50`/task) |
 
-> **VRAM Rule**: Keep `max_concurrent_local_llm_requests: 1` when running `qwen3.8:27b`, or run 2 parallel `qwen3.5:9b` worktree agents only when they are staggered (Ollama queues inference requests automatically, preventing OOM, but switching between 9B and 27B repeatedly causes reload latency).
+---
 
-## 3. Cloud & Chat-Layer Routing (No Purchases Made)
-- **Antigravity & Devin**: Not Pi `/login` providers. They act as the **Chat / Dispatch Layer**, writing task specs to Google Drive (`01 - Handoffs`), GitHub Issues, or dispatching via SSH/Tailscale into WSL2 tmux.
-- **Kimi K3.1 / OpenRouter (Optional Future)**: Explicitly **disabled by default** in `config/model-routing.yaml`. No subscription or API credits have been purchased. If Brian later chooses to enable Kimi or OpenRouter:
-  1. Verify provider ToS for automated/CLI usage.
-  2. Enter the API key **directly in Pi** or local environment variables — **never** commit keys to this repo, Google Drive, or chat logs.
+## 3. Failover Chains (`config/model-fallback.json`)
 
-## 4. Token-Poor Mode
-When cloud quotas are exhausted, offline, or daily spend hits the cap (\$5/day default):
-1. Router automatically forces `ollama/qwen3.5:9b` (escalating to `ollama/qwen3.8:27b` for complex reasoning).
-2. **Tilldone** + **Purpose Gate** + **Damage Control** stay mandatory — deterministic hook-enforced task lists compensate for smaller local models.
+Powered by audited `@erikenz/pi-model-fallback` (30-minute cooldown `1800000` ms on HTTP `429`/`402`/`529`, rate limit, quota, insufficient balance, or overload):
 
-## 5. Cost Ledger Format
-Every Pi supervisor run appends a single JSON line to `~/pi-logs/cost-ledger.jsonl`:
+| Virtual Model | Chain | Behavior |
+|---|---|---|
+| **`fallback/builder`** (default hybrid) | `moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b` | Kimi-first advisor with automatic free local degradation |
+| **`fallback/free`** (`/free` local-only) | `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b` | Strict `$0.00` local Windows Ollama only |
+
+Check cooldown status anytime with `/fallback` or clear cooldowns with `/fallback reset`.
+
+### 12 GB VRAM Admission Guard (`check-vram`)
+Because `qwen3.8:27b` (~17 GB) evicts `qwen3.5:9b` (~6.1 GB) from the 12 GB RTX 5070 Ti:
+- Parallel Free Mode (`job-init ... free 0`) shares warm `ollama/qwen3.5:9b` across panes by default.
+- `~/pi-swarm.sh check-vram <model>` (also invoked automatically by `job-init` and `spawn`) queries `http://localhost:11434/api/ps` and warns when `27b` is requested while `9b` is actively serving another busy worker (override with `--force-27b` or `PI_FORCE_27B=1`).
+
+---
+
+## 4. Free Mode (`/free`) & Budget Enforcement
+
+- **`/free` (`extensions/local-templates/free-mode.ts`)**: Hard-blocks Moonshot and all cloud providers across `model_select`, `before_agent_start`, and `before_provider_request`, displays a `FREE $0` badge, and logs `$0` turns to `~/.pi/agent/free-mode-cost.jsonl`. Headless/swarm runs activate it via `PI_FREE_MODE=1`.
+- **Shared Per-Task Budget Cap (`extensions/local-templates/damage-control.ts`)**:
+  - Default hybrid cap: **`$0.50` per task** (`PI_BUDGET_CAP_USD=0.50`).
+  - Free Mode cap: **`$0.00`** (`PI_BUDGET_CAP_USD=0`), which blocks any paid provider call or spend `> $0.00` while permitting `$0.00` local Ollama turns.
+  - Every `turn_end` appends a JSONL entry to `~/pi-logs/cost-ledger.jsonl` and atomically updates `.cost` + `.workers[PI_ROLE].cost` in `~/code/.swarm/<task-id>.json` (and `<repo>/.swarm/<task-id>.json`). Before every `tool_call`, `damage-control.ts` reads shared task spend so `lead` and `worker2` share a single `$0.50` budget cap.
+- **Secret Hygiene**: `MOONSHOT_API_KEY` lives strictly in Windows User environment variables, forwards via `WSLENV=MOONSHOT_API_KEY` (with automatic `/run/WSL/*_interop` socket discovery over SSH/systemd), and is never committed or written to WSL disk.
+
+---
+
+## 5. Cost Ledger Format (`~/pi-logs/cost-ledger.jsonl`)
+
 ```json
-{"ts":"2026-12-16T09:00:00Z","taskId":"TASK-20261216-001","provider":"ollama","model":"qwen3.5:9b","tokensIn":14200,"tokensOut":2100,"costUsd":0.0}
+{"ts":"2026-12-16T09:00:00Z","taskId":"feat-cli","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":14200,"tokensOut":2100,"totalTokens":16300,"costUsd":0.0348}
 ```

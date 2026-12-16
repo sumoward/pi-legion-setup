@@ -159,7 +159,8 @@ tmux list-panes -t pi:wall -F "PANE=#{pane_index}(#{pane_id}):@pi_role=#{@pi_rol
 echo "SSHD=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED)"
 KEY_COUNT=0
 if [ -f "$HOME/.ssh/authorized_keys" ]; then
-  KEY_COUNT=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$HOME/.ssh/authorized_keys" 2>/dev/null || echo 0)
+  KEY_COUNT=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$HOME/.ssh/authorized_keys" 2>/dev/null || true)
+  KEY_COUNT="${KEY_COUNT:-0}"
 fi
 echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
 echo "SUPERVISOR_TIMER=$(systemctl is-active pi-supervisor.timer 2>/dev/null || echo inactive)"
@@ -194,27 +195,27 @@ fi
 }
 
 # -------------------------------------------------------------------------
-# 3. Tailscale Status Check: MagicDNS ('gaming') vs Tailscale IPv4
+# 3. Tailscale Status Check: MagicDNS ('gaming') & peer reachability (no raw IPs logged)
 # -------------------------------------------------------------------------
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
     $tsIp = ((& tailscale ip -4 2>$null) | Select-Object -First 1)
     $tsStatus = (& tailscale status 2>&1) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $tsIp) {
         $tsIpTrim = $tsIp.Trim()
-        $hasMuse = ($tsStatus -match "muse")
+        $hasMuse = ($tsStatus -match "\bmuse\b")
         $magicDnsOk = $false
         try {
             $resolved = [System.Net.Dns]::GetHostAddresses("gaming") | ForEach-Object { $_.IPAddressToString }
             if ($resolved -contains $tsIpTrim) { $magicDnsOk = $true }
         } catch {}
-        Write-AutoLog "PASS" ("Tailscale connected (IP={0}, magicdns_gaming_ok={1}, muse_visible={2})." -f $tsIpTrim, $magicDnsOk, $hasMuse)
+        Write-AutoLog "PASS" ("Tailscale connected (ipv4_present=True, magicdns_gaming_ok={0}, muse_visible={1})." -f $magicDnsOk, $hasMuse)
     } else {
         Write-AutoLog "WARN" "Tailscale installed but not connected/logged in."
     }
 } else {
-    # Fallback: check Tailscale inside WSL2 Ubuntu if not on Windows PATH
+    # Fallback: check Tailscale inside WSL2 Ubuntu if not on Windows PATH (never log raw IPs)
     if ($distro) {
-        $wslTs = @(Invoke-WslBash -Distro $distro -Script 'if command -v tailscale >/dev/null 2>&1; then ip=$(tailscale ip -4 2>/dev/null | head -n1); dns=$(getent hosts gaming 2>/dev/null | awk "{print \$1}" | head -n1); echo "WSL_TS_IP=${ip:-none} MAGICDNS_GAMING=${dns:-unresolved}"; else echo "WSL_TS=NOT_FOUND"; fi' -LoginShell 2>&1)
+        $wslTs = @(Invoke-WslBash -Distro $distro -Script 'if command -v tailscale >/dev/null 2>&1; then ip=$(tailscale ip -4 2>/dev/null | head -n1); dns=$(getent hosts gaming 2>/dev/null | awk "{print \$1}" | head -n1); echo "WSL_TS_IPV4=$([ -n "$ip" ] && echo present || echo none) MAGICDNS_GAMING=$([ -n "$dns" ] && echo resolved || echo unresolved)"; else echo "WSL_TS=NOT_FOUND"; fi' -LoginShell 2>&1)
         Write-AutoLog "INFO" ("Tailscale (WSL check): " + ($wslTs -join " | "))
     } else {
         Write-AutoLog "WARN" "Tailscale CLI not found on Windows PATH."

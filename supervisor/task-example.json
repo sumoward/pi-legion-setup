@@ -1,16 +1,19 @@
 {
   "id": "TASK-20261216-001",
   "title": "Add unit tests for health-check endpoint",
+  "purpose": "Add unit tests covering 200 OK and 503 degraded health-check responses",
+  "prompt": "Add comprehensive unit tests for the health-check endpoint covering both 200 OK and 503 degraded states, then run the full test suite and report results.",
   "createdBy": "Muse",
   "createdAt": "2026-12-16T09:00:00Z",
   "priority": "normal",
-  "repo": "~/repos/example-project",
+  "repo": "~/code/example-project",
   "model": "ollama/qwen3.5:9b",
   "budgetCapUsd": 0.0,
+  "timeoutSec": 1800,
   "acceptanceCriteria": [
     "All existing tests pass",
     "New unit tests cover 200 OK and 503 degraded responses",
-    "Open draft PR via gh pr create (do NOT merge)"
+    "Commit changes to branch pi/<task-id> (do NOT merge or push to main)"
   ],
   "humanApprovalRequired": [
     "merge",

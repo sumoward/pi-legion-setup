@@ -10,13 +10,19 @@ output.txt
 *.log
 quarantine/
 
+# Plugin build dependencies & runtime state
+plugins/*/node_modules/
+plugins/*/data/
+plugins/*/backups/
+
 # Secrets — NEVER commit
 .env
 .env.*
 auth.json
 *.pem
 *.key
-*secret*
-*token*
+.secrets/
+*.secret
+*.token
 id_rsa
 id_ed25519

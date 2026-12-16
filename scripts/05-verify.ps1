@@ -61,7 +61,7 @@ if (Get-Command pi -ErrorAction SilentlyContinue) {
     Record-Check -Name "Windows Pi" -Status "FAIL" -Detail "pi not found on PATH"
 }
 
-# 3. Windows models.json no-BOM check
+# 3. Windows models.json, model-fallback.json & local extensions check
 $winModels = Join-Path $env:USERPROFILE ".pi\agent\models.json"
 if (Test-Path $winModels) {
     if (Test-FileHasBom -Path $winModels) {
@@ -71,6 +71,26 @@ if (Test-Path $winModels) {
     }
 } else {
     Record-Check -Name "Windows models.json" -Status "FAIL" -Detail "Missing $winModels"
+}
+
+$winFallback = Join-Path $env:USERPROFILE ".pi\agent\model-fallback.json"
+if (Test-Path $winFallback) {
+    if (Test-FileHasBom -Path $winFallback) {
+        Record-Check -Name "Windows model-fallback.json" -Status "FAIL" -Detail "UTF-8 BOM detected!"
+    } else {
+        Record-Check -Name "Windows model-fallback.json" -Status "PASS" -Detail "Present (UTF-8 no BOM)"
+    }
+} else {
+    Record-Check -Name "Windows model-fallback.json" -Status "WARN" -Detail "Missing $winFallback (run 03/04 to deploy)"
+}
+
+$winExtDir = Join-Path $env:USERPROFILE ".pi\agent\extensions"
+$requiredExts = @("damage-control.ts", "free-mode.ts", "purpose-gate.ts", "tilldone.ts")
+$missingWinExts = @($requiredExts | Where-Object { -not (Test-Path (Join-Path $winExtDir $_)) })
+if ($missingWinExts.Count -eq 0) {
+    Record-Check -Name "Windows safety extensions" -Status "PASS" -Detail ("All 4 present in {0}" -f $winExtDir)
+} else {
+    Record-Check -Name "Windows safety extensions" -Status "WARN" -Detail ("Missing: " + ($missingWinExts -join ", "))
 }
 
 # 4. Ollama service & models
@@ -128,7 +148,14 @@ else
 fi
 echo "SWARM=$([ -x "$HOME/pi-swarm.sh" ] && echo OK || echo MISSING)"
 echo "MODELS=$([ -f "$HOME/.pi/agent/models.json" ] && echo OK || echo MISSING)"
+echo "FALLBACK=$([ -f "$HOME/.pi/agent/model-fallback.json" ] && echo OK || echo MISSING)"
 echo "RULES=$([ -f "$HOME/.pi/damage-control-rules.yaml" ] && echo OK || echo MISSING)"
+echo "CODEDIR=$([ -d "$HOME/code" ] && echo OK || echo MISSING)"
+EXT_MISSING=""
+for ext in damage-control.ts free-mode.ts purpose-gate.ts tilldone.ts; do
+  [ -f "$HOME/.pi/agent/extensions/$ext" ] || EXT_MISSING="${EXT_MISSING}${ext},"
+done
+echo "EXTENSIONS=$([ -z "$EXT_MISSING" ] && echo OK || echo "MISSING:${EXT_MISSING%,}")"
 echo "SSH=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED)"
 if curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
   echo "OLLAMA=OK(localhost)"
@@ -152,7 +179,10 @@ fi
     Record-Check -Name "WSL -> Windows Ollama" -Status ($(if ($kv["OLLAMA"] -like "OK*") { "PASS" } else { "WARN" })) -Detail ($kv["OLLAMA"])
     Record-Check -Name "WSL ~/pi-swarm.sh" -Status ($(if ($kv["SWARM"] -eq "OK") { "PASS" } else { "FAIL" })) -Detail ($kv["SWARM"])
     Record-Check -Name "WSL models.json" -Status ($(if ($kv["MODELS"] -eq "OK") { "PASS" } else { "FAIL" })) -Detail ($kv["MODELS"])
+    Record-Check -Name "WSL model-fallback.json" -Status ($(if ($kv["FALLBACK"] -eq "OK") { "PASS" } else { "WARN" })) -Detail ($kv["FALLBACK"])
     Record-Check -Name "WSL safety rules" -Status ($(if ($kv["RULES"] -eq "OK") { "PASS" } else { "WARN" })) -Detail ($kv["RULES"])
+    Record-Check -Name "WSL safety extensions" -Status ($(if ($kv["EXTENSIONS"] -eq "OK") { "PASS" } else { "WARN" })) -Detail ($kv["EXTENSIONS"])
+    Record-Check -Name "WSL ~/code workspace" -Status ($(if ($kv["CODEDIR"] -eq "OK") { "PASS" } else { "WARN" })) -Detail ($kv["CODEDIR"])
     Record-Check -Name "WSL sshd" -Status ($(if ($kv["SSH"] -eq "RUNNING") { "PASS" } else { "WARN" })) -Detail ($kv["SSH"])
 }
 

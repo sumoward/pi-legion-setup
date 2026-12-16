@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="24" fill="url(#bg)" stroke="#38bdf8" stroke-width="3"/>
+  <!-- 4-pane terminal grid accent -->
+  <rect x="24" y="24" width="36" height="24" rx="5" fill="#0ea5e9" fill-opacity="0.22" stroke="#38bdf8" stroke-width="2"/>
+  <rect x="68" y="24" width="36" height="24" rx="5" fill="#10b981" fill-opacity="0.2" stroke="#34d399" stroke-width="2"/>
+  <rect x="24" y="56" width="36" height="24" rx="5" fill="#a855f7" fill-opacity="0.2" stroke="#c084fc" stroke-width="2"/>
+  <rect x="68" y="56" width="36" height="24" rx="5" fill="#f59e0b" fill-opacity="0.18" stroke="#fbbf24" stroke-width="2"/>
+  <!-- Voice waveform bar along bottom -->
+  <g stroke="url(#accent)" stroke-width="4.5" stroke-linecap="round">
+    <line x1="34" y1="98" x2="34" y2="98"/>
+    <line x1="46" y1="93" x2="46" y2="103"/>
+    <line x1="58" y1="88" x2="58" y2="108"/>
+    <line x1="70" y1="91" x2="70" y2="105"/>
+    <line x1="82" y1="94" x2="82" y2="102"/>
+    <line x1="94" y1="98" x2="94" y2="98"/>
+  </g>
+</svg>

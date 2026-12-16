@@ -1,0 +1,98 @@
+# Troubleshooting & FAQ
+
+## 1. WSL2 Cannot Reach Windows Ollama (`http://localhost:11434` Unreachable)
+
+**Symptoms**: `~/pi-swarm.sh status` reports `Ollama : UNREACHABLE`, or `05-verify.ps1` warns on `WSL -> Windows Ollama`.
+
+**Fixes**:
+1. Confirm Windows Ollama is running (`Invoke-RestMethod http://localhost:11434/api/tags` in PowerShell). Never install a second Ollama inside WSL2.
+2. Verify `%USERPROFILE%\.wslconfig` enables mirrored networking (see `config/wslconfig.example`):
+   ```ini
+   [wsl2]
+   networkingMode=mirrored
+   ```
+   After editing `.wslconfig`, run `wsl --shutdown` in PowerShell and reopen Ubuntu.
+3. If mirrored networking cannot be used on your Windows build, set Windows User env `OLLAMA_HOST=0.0.0.0:11434`, restart Ollama, allow Private firewall TCP port `11434`, and re-run `.\scripts\03-wsl-pi-tmux-ssh.ps1` (it auto-detects the NAT gateway IP).
+
+---
+
+## 2. `MOONSHOT_API_KEY` Missing Over Tailscale SSH or `systemd`
+
+**Cause**: When entering WSL2 via `sshd` (Tailscale SSH from Muse) or a `systemd` timer (`pi-supervisor.service`), WSL does not automatically populate `WSL_INTEROP`, causing `/mnt/c/.../powershell.exe` lookups to fail silently.
+
+**Fix**:
+- `wsl/pi-swarm.sh`, `wsl/pi-github-dispatch.sh`, and `supervisor/pi-supervisor.sh` now include `ensure_wsl_interop()`, which automatically discovers live `/run/WSL/*_interop` sockets before querying Windows User env.
+- Ensure `04-tmux-launcher.ps1` has been re-run so the updated scripts are deployed to `~/`.
+- Verify in Windows PowerShell that `MOONSHOT_API_KEY` exists in User env (never print its value):
+  ```powershell
+  [bool][Environment]::GetEnvironmentVariable("MOONSHOT_API_KEY", "User")
+  ```
+
+---
+
+## 3. Kimi `429` / `UND_ERR_BODY_TIMEOUT` / Stuck Cooldown
+
+**Symptoms**: Hybrid mode (`fallback/builder`) falls back to local Qwen and stays on local Qwen for 30 minutes (`cooldownMs: 1800000`).
+
+**Fix**:
+- Inspect cooldown state inside Pi: `/fallback`
+- Reset cooldowns immediately once Moonshot recovers: `/fallback reset`
+- To stay 100% local and skip cloud timeouts entirely: toggle `/free` (or run `job-init ... free 0`).
+
+---
+
+## 4. 12 GB VRAM Swap Thrashing (`qwen3.8:27b` + `qwen3.5:9b`)
+
+**Symptoms**: Token generation drops to a crawl when `worker1` (`9b`, ~6.1 GB) and `worker2` (`27b`, ~17 GB) run simultaneously on a 12 GB RTX 5070 Ti.
+
+**Fix**:
+- In Free Mode, `job-init` automatically assigns warm `ollama/qwen3.5:9b` across all parallel panes.
+- Check active VRAM state anytime with `~/pi-swarm.sh check-vram ollama/qwen3.8:27b` or `curl -s http://localhost:11434/api/ps | jq`.
+- Queue `qwen3.8:27b` only when `9b` panes are idle (or pass `--force-27b` / `PI_FORCE_27B=1` if you intentionally accept swap latency).
+
+---
+
+## 5. `job-init` Refuses With Exit Code `3` (Uncommitted Changes in Pane)
+
+**Symptoms**: `[ERROR] Refusing to reset pane %2: uncommitted changes in /home/... Commit or stash first.`
+
+**Why**: Safety guardrail preventing a new Swarm Task from silently wiping uncommitted code in an active worker worktree.
+
+**Fix**:
+1. Inspect the worktree: `git -C <dir> status -sb`
+2. Either commit to the worker branch (`git -C <dir> add -A && git -C <dir> commit -m "wip: save work"`) or stash (`git -C <dir> stash`).
+3. Re-run `~/pi-swarm.sh job-init ...`.
+
+---
+
+## 6. Re-Running a Task ID / Stale Worktree Branch Warning
+
+**Symptoms**: `[WARN] Reusing existing worktree ... (branch 'pi/<id>' is N commit(s) behind 'main'; pass --fresh to reset if clean).`
+
+**Fix**:
+- If the previous task was already merged and you want a clean branch from current `main`: pass `--fresh` (`~/pi-swarm.sh job-init --fresh ...` or `~/pi-worktree.sh create --fresh ...`).
+- `--fresh` refuses (`exit 2`) if there are uncommitted changes or unmerged commits ahead of `main`, so unmerged work can never be lost.
+
+---
+
+## 7. `lead` Says `write`/`edit` Tool Is Unavailable or Blocked
+
+**Why**: Intentional! In Swarm Task Mode (`job-init`), `lead` launches with `--exclude-tools write,edit` and `PI_LEAD_STRICT=1` so it delegates code edits to `worker1`/`worker2` instead of hoarding implementation work solo.
+
+**Fix / Escape Hatch**:
+- Normal flow: instruct `lead` to delegate via `~/pi-swarm.sh delegate worker1 "<task>"`.
+- Temporary opt-out for a single session: `PI_LEAD_ALLOW_EDITS=1 ~/pi-swarm.sh job-init ...`.
+
+---
+
+## 8. `approve-merge` Refuses With Exit Code `4` or `5`
+
+- **Exit code `4`**: Invoked inside a Pi agent pane (`PI_ROLE` is set). Run `~/pi-swarm.sh approve-merge <task-id>` from your own WSL bash or PowerShell (`.\scripts\swarm.ps1 approve-merge <task-id>`).
+- **Exit code `5`**: Invoked without an interactive `/dev/tty` (e.g. from a non-interactive script). Attach interactively so you can type `y` to confirm the merge.
+
+---
+
+## 9. `CAPTURE STALE` or `LEAD SOLO` Banners in Pi Swarm Voice
+
+- **Red `CAPTURE STALE`**: Snapshot age exceeded `max(120s, 2 × refresh)` or WSL/SSH connection dropped. Click **Refresh Wall** (or check `wsl -d Ubuntu -e bash -lc '~/pi-swarm.sh status'`).
+- **Amber `LEAD SOLO — NOT SPREAD`**: `lead` is active/high-context while `worker1` and `worker2` are idle at `0.0%`. Switch to **Swarm Task Mode** or tell `lead` to run `~/pi-swarm.sh delegate worker1 "..."`.

@@ -20,6 +20,7 @@ on:
         default: "fallback/builder"
         options:
           - "fallback/builder"
+          - "fallback/free"
           - "ollama/qwen3.8:27b"
           - "ollama/qwen3.5:9b"
           - "moonshot/kimi-k3.1-pro"
@@ -47,14 +48,13 @@ jobs:
     name: Run on Legion WSL2 Pi Swarm
     runs-on: [self-hosted, linux, legion-wsl]
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.actor == 'sumoward' &&
       (
-        github.event_name == 'issues' &&
-        github.event.label.name == 'run-pi-swarm' &&
+        github.event_name == 'workflow_dispatch' ||
         (
-          github.actor == 'sumoward' ||
-          github.event.issue.author_association == 'OWNER' ||
-          github.event.issue.author_association == 'COLLABORATOR'
+          github.event_name == 'issues' &&
+          github.event.label.name == 'run-pi-swarm' &&
+          github.event.issue.user.login == 'sumoward'
         )
       )
     timeout-minutes: 45
@@ -96,27 +96,44 @@ jobs:
             ISSUE_NUM="$ISSUE_NUMBER"
           fi
 
+          # Strip CR/LF from single-line outputs to prevent GITHUB_OUTPUT key smuggling
+          TARGET_REPO="$(printf '%s' "$TARGET_REPO" | tr -d '\r\n')"
+          TASK_ID="$(printf '%s' "$TASK_ID" | tr -d '\r\n')"
+          MODEL="$(printf '%s' "$MODEL" | tr -d '\r\n')"
+          OPEN_DRAFT_PR="$(printf '%s' "$OPEN_DRAFT_PR" | tr -d '\r\n')"
+          ISSUE_NUM="$(printf '%s' "$ISSUE_NUM" | tr -d '\r\n')"
+          FREE_MODE="0"
+          if [[ "$MODEL" == "fallback/free" ]]; then
+            FREE_MODE="1"
+          fi
+
+          # Cryptographic random delimiter prevents GITHUB_OUTPUT injection via prompt body
+          PROMPT_DELIM="EOF_$(openssl rand -hex 16)"
           {
             echo "target_repo=${TARGET_REPO}"
             echo "task_id=${TASK_ID}"
             echo "model=${MODEL}"
+            echo "free_mode=${FREE_MODE}"
             echo "open_draft_pr=${OPEN_DRAFT_PR}"
             echo "issue_number=${ISSUE_NUM}"
-            echo "prompt<<PI_PROMPT_EOF"
+            echo "prompt<<${PROMPT_DELIM}"
             printf '%s\n' "$PROMPT"
-            echo "PI_PROMPT_EOF"
+            echo "${PROMPT_DELIM}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Execute on WSL2 Pi Swarm
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PI_GH_PAT || github.token }}
+          PI_DISPATCH_GH_TOKEN: ${{ github.token }}
+          PI_HAS_CROSS_REPO_PAT: ${{ secrets.PI_GH_PAT != '' && '1' || '0' }}
           PI_TARGET_REPO: ${{ steps.params.outputs.target_repo }}
           PI_TASK_ID: ${{ steps.params.outputs.task_id }}
           PI_MODEL: ${{ steps.params.outputs.model }}
-          PI_PROMPT: ${{ steps.params.outputs.prompt }}
+          PI_FREE_MODE: ${{ steps.params.outputs.free_mode }}
           PI_OPEN_DRAFT_PR: ${{ steps.params.outputs.open_draft_pr }}
           PI_ISSUE_NUMBER: ${{ steps.params.outputs.issue_number }}
+          PI_PROMPT: ${{ steps.params.outputs.prompt }}
         run: |
           set -euo pipefail
           "$HOME/pi-github-dispatch.sh"

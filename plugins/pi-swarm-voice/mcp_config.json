@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "pi-swarm-voice": {
+      "command": "bun",
+      "args": [
+        "${PLUGIN_ROOT}/dist/server.js",
+        "--data-dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

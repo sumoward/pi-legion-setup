@@ -126,15 +126,18 @@ if (Test-Path $wslConfig) {
     Write-CheckResult -Name ".wslconfig" -Status "INFO" -Detail "Not present (optional; see config\wslconfig.example for mirrored networking)"
 }
 
-# 6. Tailscale
+# 6. Tailscale (log boolean reachability only — never write raw Tailscale IPs or emails to output.txt)
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
     $tsLines = & tailscale status 2>&1
     if ($LASTEXITCODE -eq 0) {
-        $summary = ($tsLines | Select-Object -First 6) -join " | "
-        Write-CheckResult -Name "Tailscale" -Status "PASS" -Detail "Connected"
-        Add-Line "Tailscale: $summary"
+        $tsText = $tsLines -join "`n"
+        $hasGaming = ($tsText -match '\bgaming\b')
+        $hasMuse   = ($tsText -match '\bmuse\b')
+        Write-CheckResult -Name "Tailscale" -Status "PASS" -Detail ("Connected (gaming={0}, muse={1})" -f $hasGaming, $hasMuse)
+        Add-Line ("Tailscale: Connected (gaming={0}, muse={1})" -f $hasGaming, $hasMuse)
     } else {
         Write-CheckResult -Name "Tailscale" -Status "WARN" -Detail "Installed but not connected/logged in"
+        Add-Line "Tailscale: NOT CONNECTED"
     }
 }
 

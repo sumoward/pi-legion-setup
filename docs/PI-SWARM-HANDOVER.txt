@@ -10,18 +10,27 @@ A. WSL2 Swarm Orchestrator (wsl/pi-swarm.sh -> ~/pi-swarm.sh):
    - Immutable tmux pane tagging via @pi_role (lead|worker1|worker2|shell|ops),
      so Pi's OSC pane_title rewrites and swapped pane indices (worker2=wall.1,
      worker1=wall.2) never break routing.
-   - New subcommands:
+   - New & hardened subcommands:
      * ~/pi-swarm.sh tag-panes
-     * ~/pi-swarm.sh job-init <repo> <task-id> <free|hybrid> <budget> "<spec>"
+     * ~/pi-swarm.sh job-init [--fresh] <repo> <task-id> <free|hybrid> <budget> "<spec>"
        Creates fresh git repo (if new), pre-dispatch checkpoint tag, real git
        worktrees (wt1/wt2), v2 .swarm/<task>.json + ACTIVE pointer, must-delegate
        role prompts, and respawns existing wall panes in-place (NEVER kills tmux,
-       checks real uncommitted changes before resetting).
+       checks real uncommitted changes before resetting). Launches `lead` with
+       `--exclude-tools write,edit` + `PI_LEAD_STRICT=1` by default (opt-out:
+       `PI_LEAD_ALLOW_EDITS=1`).
      * ~/pi-swarm.sh delegate <worker1|worker2|shell> "<subtask>" [task-id]
        Atomically updates .swarm/<task>.json and sends to the resolved @pi_role pane.
      * ~/pi-swarm.sh job-done <task-id> "<merge recommendation>"
        Captures worker commit hashes, marks status='done', records merge
        recommendation with merge_approved=false (NEVER merges or pushes).
+     * ~/pi-swarm.sh approve-merge [task-id] [--cleanup]
+       HUMAN-ONLY interactive merge gate (hard-refuses if PI_ROLE is set).
+       Reviews branch logs & diffstats, prompts [y/N] on /dev/tty, merges --no-ff
+       into main, updates merge_approved=true + status='merged', and optionally
+       removes clean worktrees.
+     * ~/pi-swarm.sh check-vram <model>
+       12 GB VRAM guard warning when 27B risks thrashing warm 9B.
    - Free Mode parallel runs share warm ollama/qwen3.5:9b (~6.1 GB VRAM) across
      panes by default to prevent 12 GB GPU swap thrashing.
 
@@ -128,7 +137,11 @@ B. Single Pane Task (quick one-off command to one pane):
 Workers commit ONLY to isolated branches (pi/<task>-worker1, pi/<task>-worker2).
 main is NEVER modified automatically. To review and merge after Brian approves:
 
---- WSL Bash (Review & Merge git-summary-cli) ---
+- Recommended one-command human merge gate (refuses if PI_ROLE is set; requires /dev/tty [y/N]):
+  ~/pi-swarm.sh approve-merge git-summary-cli --cleanup
+  ~/pi-swarm.sh approve-merge swarm-test-stats --cleanup
+
+--- Or inspect & merge manually (WSL Bash) ---
 cd ~/code/git-summary-cli
 git log --oneline main..pi/git-summary-cli-worker1
 git diff --stat main...pi/git-summary-cli-worker1
@@ -170,17 +183,23 @@ git merge --no-ff pi/swarm-test-stats-worker2
 ========================================================================
 7. FILES, REPOS & BRANCHES
 ========================================================================
-- Setup repo (GitHub private: sumoward/pi-legion-setup, branch main):
-  * wsl/pi-swarm.sh                (v2 orchestrator: @pi_role, job-init, delegate, job-done)
-  * config/tmux.conf               (extended-keys on, history-limit 10000)
-  * scripts/04-tmux-launcher.ps1   (deploys WSL scripts + ~/.tmux.conf, LF no-BOM)
-  * scripts/legion-autostart.ps1   (hardened idempotent logon & recovery script)
+- Setup repo (GitHub public: sumoward/pi-legion-setup, branch main):
+  * wsl/pi-swarm.sh                   (v2 orchestrator: @pi_role, job-init w/ --exclude-tools write,edit on lead, delegate, job-done, approve-merge, check-vram)
+  * wsl/pi-worktree.sh                (git worktree + checkpoint tags + --fresh stale-branch handling)
+  * wsl/pi-github-dispatch.sh         (hardened GitHub runner bridge w/ GIT_ASKPASS & WSL interop discovery)
+  * supervisor/pi-supervisor.sh       (headless queue execution w/ budget cap, timeout, done/failed lifecycle)
+  * extensions/local-templates/*.ts   (YAML-backed damage-control.ts + shared cost ledger, free-mode.ts, purpose-gate.ts, tilldone.ts)
+  * config/tmux.conf                  (extended-keys on, history-limit 10000)
+  * plugins/pi-swarm-voice/           (version-controlled MCP App plugin + scripts/06-install-voice-plugin.ps1)
+  * scripts/swarm.ps1                 (v2 Windows dispatcher supporting job-init/dispatch/delegate/job-done/approve-merge)
+  * scripts/04-tmux-launcher.ps1      (deploys WSL scripts, ~/.tmux.conf, extensions, model-fallback.json, systemd units)
+  * scripts/legion-autostart.ps1      (hardened idempotent logon & recovery script, zero IP leaks)
+  * scripts/sync-wiki.ps1             (publishes docs/wiki/*.md cleanly to GitHub Wiki)
+  * .github/workflows/ci.yml          (ubuntu-latest CI quality, syntax, secret & Tailscale IP gate)
   * docs/REBOOT-RECOVERY-CHECKLIST.txt
   * docs/PI-SWARM-HANDOVER.txt
-- Pi Swarm Voice plugin (C:\Users\sumow\.gemini\config\plugins\pi-swarm-voice):
-  * src/server.ts, src/client.ts, build.ts, src/swarm.test.ts
-  * dist/server.js, dist/app.html  (rebuilt & verified)
-  * backups/pre-swarm-mode-*       (pre-edit backups preserved)
+- Local installed Pi Swarm Voice plugin (C:\Users\sumow\.gemini\config\plugins\pi-swarm-voice):
+  * Synced & built from plugins/pi-swarm-voice/ via scripts/06-install-voice-plugin.ps1 (data/state.json preserved)
 - WSL Repos under ~/code (ext4):
   * ~/code/git-summary-cli         main=f927c3d | pi/git-summary-cli-worker1=10e421a | pi/git-summary-cli-worker2=75861ff
   * ~/code/swarm-test-stats        main=240090c | pi/swarm-test-stats-worker1=e99c425 | pi/swarm-test-stats-worker2=b1ceec4

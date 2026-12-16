@@ -158,8 +158,8 @@ function Test-WslUbuntuInitialized {
     $user = & wsl -d $distro -- whoami 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $user) { return $false }
     $clean = (($user | Select-Object -First 1) -replace "`0", "").Trim()
-    # Uninitialized Ubuntu either fails or runs as root before user creation; accept non-empty non-error
-    return ($clean.Length -gt 0)
+    # Uninitialized Ubuntu fails or defaults to 'root' prior to user creation; require a non-root user
+    return ($clean.Length -gt 0 -and $clean -ne "root")
 }
 
 function Invoke-WslBash {

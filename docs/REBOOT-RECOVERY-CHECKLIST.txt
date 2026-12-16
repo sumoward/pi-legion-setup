@@ -1,0 +1,102 @@
+PI LEGION SWARM - AUTOSTART, RECOVERY & REBOOT CHECKLIST
+Brian Ward - Legion Pro 7 (Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming')
+No secrets in this file. All commands are exact copy-paste.
+
+========================================================================
+1. AUTOSTART ARCHITECTURE (NO ADMIN REQUIRED)
+========================================================================
+- Scheduled Task: PiLegionAutostart (triggers at Windows logon + 15s delay)
+- Script: C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1
+- Logs:   C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
+- What it starts/verifies idempotently (zero duplicate panes or windows):
+  1) Windows native Ollama (:11434) + preloads ONLY qwen3.5:9b (keep_alive=30m)
+  2) WSL2 Ubuntu ('sumow') + mirrored WSL -> Windows Ollama check
+  3) tmux session 'pi' (wall: lead/worker1/worker2/shell + ops) if absent;
+     if already running, re-sources ~/.tmux.conf and re-tags @pi_role
+  4) tmux extended-keys on + history-limit 10000 (~/.tmux.conf)
+  5) WSL sshd status + ~/.ssh/authorized_keys key count
+  6) Tailscale status + MagicDNS ('gaming') vs Tailscale IPv4 check
+  7) Stale .swarm/*.json job check (>60m running/planning warning)
+
+========================================================================
+2. REBOOT TEST CHECKLIST (RUN AFTER REBOOTING WINDOWS)
+========================================================================
+Wait ~30 seconds after logging into Windows, then run in PowerShell:
+
+--- PowerShell (Verify autostart ran and passed) ---
+Get-ScheduledTask -TaskName PiLegionAutostart | Select-Object TaskName, State
+Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
+
+--- PowerShell (Verify Ollama :11434 + 9B-only warm) ---
+Invoke-RestMethod http://localhost:11434/api/ps | ConvertTo-Json -Depth 4
+
+--- PowerShell (Verify WSL tmux pi wall+ops, @pi_role, extended-keys, NO duplicates) ---
+wsl -d Ubuntu -u sumow -e bash -lc 'tmux list-windows -t pi; tmux list-panes -s -t pi -F "#{window_name}.#{pane_index}(#{pane_id}) @pi_role=#{@pi_role} cmd=#{pane_current_command}"; tmux show-options -s extended-keys; ~/pi-swarm.sh status'
+
+Expected after reboot:
+- Exactly 2 tmux windows: wall (4 panes: lead, worker1, worker2, shell) and ops (1 pane)
+- extended-keys on
+- Ollama OK with qwen3.5:9b warm (~6.1 GB VRAM)
+- Opening Pi Swarm Voice -> Refresh Wall -> spoken "Swarm status good. 5 panes active."
+
+========================================================================
+3. SLEEP / WAKE RECOVERY (IF WSL OR OLLAMA PAUSED AFTER SLEEP)
+========================================================================
+Run the idempotent autostart script manually (safe anytime; never kills tmux):
+
+--- PowerShell ---
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1
+
+========================================================================
+4. SSH KEY AUTH & MAGICDNS vs TAILSCALE IP CHECK (FOR MUSE REMOTE ACCESS)
+========================================================================
+If MagicDNS ('gaming') ever fails to resolve from Muse, switch Pi Swarm Voice
+Connection Settings -> SSH Host from 'gaming' to the Tailscale IPv4 (100.111.205.17).
+
+--- WSL Bash (Check sshd, authorized_keys, Tailscale IP, MagicDNS) ---
+service ssh status
+grep -cE '^(ssh-|ecdsa-|sk-)' ~/.ssh/authorized_keys
+tailscale ip -4
+tailscale status
+getent hosts gaming || echo "MagicDNS unresolved - use Tailscale IPv4"
+
+--- WSL Bash (Start sshd if stopped after reboot) ---
+sudo service ssh start
+
+--- Remote Muse / Test Machine (Non-interactive key-auth SSH test) ---
+ssh -o BatchMode=yes -o ConnectTimeout=5 sumow@gaming 'tmux has-session -t pi && echo OK'
+# Fallback if MagicDNS fails:
+ssh -o BatchMode=yes -o ConnectTimeout=5 sumow@100.111.205.17 'tmux has-session -t pi && echo OK'
+
+========================================================================
+5. TMUX EXTENDED-KEYS FIX & RELOAD
+========================================================================
+Config lives in repo: config/tmux.conf -> deployed to ~/.tmux.conf by 04-tmux-launcher.ps1.
+
+--- PowerShell (Redeploy ~/.tmux.conf and reload live tmux without killing session) ---
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\04-tmux-launcher.ps1
+
+--- WSL Bash (Verify extended-keys and re-tag @pi_role on live panes) ---
+tmux source-file ~/.tmux.conf
+tmux show-options -s extended-keys
+~/pi-swarm.sh tag-panes
+
+========================================================================
+6. STALE DISPATCH REAPER & INFERENCE-FAILURE BACKOFF
+========================================================================
+- Pi Swarm Voice automatically reaps any queued/sent dispatch older than 5 minutes
+  and marks it 'failed' with an honest explanation on load/refresh.
+- Terminal Wall and Live Shells automatically pause capture while a dispatch is
+  in flight, and apply exponential backoff (2x -> 4x -> 8x) on connection/inference
+  errors, resetting immediately on recovery.
+- If a capture is older than max(120s, 2 * autoRefreshSec), Pi Swarm Voice displays
+  a red CAPTURE STALE banner and suppresses all BUSY badges until refreshed.
+
+========================================================================
+7. REINSTALL OR UNINSTALL AUTOSTART TASK
+========================================================================
+--- PowerShell (Reinstall) ---
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1
+
+--- PowerShell (Uninstall) ---
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\uninstall-autostart.ps1

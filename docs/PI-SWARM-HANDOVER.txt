@@ -1,0 +1,195 @@
+PI LEGION SWARM ORCHESTRATION - HANDOVER
+Brian Ward - 2026-12-16
+Host: Legion Pro 7 (RTX 5070 Ti 12GB, 64GB RAM, Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming', Tailscale 100.111.205.17)
+No secrets are stored in this file.
+
+========================================================================
+1. WHAT WAS BUILT (PROMPTS 1-6 COMPLETE)
+========================================================================
+A. WSL2 Swarm Orchestrator (wsl/pi-swarm.sh -> ~/pi-swarm.sh):
+   - Immutable tmux pane tagging via @pi_role (lead|worker1|worker2|shell|ops),
+     so Pi's OSC pane_title rewrites and swapped pane indices (worker2=wall.1,
+     worker1=wall.2) never break routing.
+   - New subcommands:
+     * ~/pi-swarm.sh tag-panes
+     * ~/pi-swarm.sh job-init <repo> <task-id> <free|hybrid> <budget> "<spec>"
+       Creates fresh git repo (if new), pre-dispatch checkpoint tag, real git
+       worktrees (wt1/wt2), v2 .swarm/<task>.json + ACTIVE pointer, must-delegate
+       role prompts, and respawns existing wall panes in-place (NEVER kills tmux,
+       checks real uncommitted changes before resetting).
+     * ~/pi-swarm.sh delegate <worker1|worker2|shell> "<subtask>" [task-id]
+       Atomically updates .swarm/<task>.json and sends to the resolved @pi_role pane.
+     * ~/pi-swarm.sh job-done <task-id> "<merge recommendation>"
+       Captures worker commit hashes, marks status='done', records merge
+       recommendation with merge_approved=false (NEVER merges or pushes).
+   - Free Mode parallel runs share warm ollama/qwen3.5:9b (~6.1 GB VRAM) across
+     panes by default to prevent 12 GB GPU swap thrashing.
+
+B. tmux Configuration (config/tmux.conf -> ~/.tmux.conf):
+   - Fixes Pi's extended-keys warning (extended-keys on, xterm*:extkeys).
+   - Increases scrollback to history-limit 10000, mouse on, allow-rename off.
+   - Deployed automatically by scripts/04-tmux-launcher.ps1 and reloaded on logon.
+
+C. Pi Swarm Voice MCP App (C:\Users\sumow\.gemini\config\plugins\pi-swarm-voice):
+   - New MCP tool dispatch_swarm_task + UI Mode Switcher:
+     * Single Pane (Give Pi a task) - preserved 100% intact.
+     * Swarm Task (Multi-Pane) - Option B routing:
+       - If your prompt names explicit role clauses ("Lead, ... Worker one, ...
+         Worker two, ... Shell, ..."), fans out directly to all named panes.
+       - Otherwise sends a strict MUST-DELEGATE prompt to lead.
+   - Wall Visibility & Lead-Solo Warning (5-second glance):
+     * Per-pane BUSY / IDLE / ERROR / STALE badge, live context % (e.g. 4.8%/262k),
+       parsed model/cost, inference error snippet, .swarm assignment/branch/commit,
+       and both Snapshot Age and Last Output Change age.
+     * Prominent red CAPTURE STALE banner when capture age > max(120s, 2*refresh)
+       or disconnected - NEVER shows false BUSY on stale captures.
+     * Prominent amber LEAD SOLO - NOT SPREAD banner (plus one-time spoken alert)
+       when capture is fresh and lead is working/high-context while both worker1
+       and worker2 sit at 0.0% idle with no delegated work.
+     * Active Swarm Job card with status (planning -> running -> done), cost vs
+       cap, per-worker commits/branches, and copy-paste Merge Recommendation
+       (read-only, awaiting Brian's approval).
+   - Recovery & Resilience:
+     * Auto-pauses wall & live capture while any dispatch is in-flight.
+     * Exponential backoff (2x/4x/8x) on consecutive poll/refresh failures.
+     * Stale dispatch reaper automatically marks queued/sent dispatches >5m old
+       as failed on load/refresh.
+   - Verified with 5/5 Bun unit tests + live MCP snapshot probe.
+
+D. Autostart & Recovery (scripts/legion-autostart.ps1 + docs/REBOOT-RECOVERY-CHECKLIST.txt):
+   - Idempotent logon task PiLegionAutostart (no admin): Ollama :11434 + 9B-only
+     preload, WSL2 Ubuntu, tmux pi wall+ops (re-sources ~/.tmux.conf and re-tags
+     @pi_role without duplicates), sshd + authorized_keys check, Tailscale
+     MagicDNS ('gaming') vs IPv4 (100.111.205.17) check, stale .swarm job check.
+   - Verified twice back-to-back with 0 duplicates and ExitCode=0.
+
+E. Live Parallel Verification (Prompt 5 - PASS at $0.0000 in Free Mode):
+   - New repo: ~/code/swarm-test-stats (mode=free, budget=$0, warm qwen3.5:9b).
+   - Lead (4.6% ctx), worker1 (4.8% ctx), worker2 (2.7% ctx) all ran in parallel
+     with FREE $0 badge and LEAD_SOLO=false.
+   - worker1 committed e99c425 on pi/swarm-test-stats-worker1 (stats_cli.py +
+     test_stats_cli.py, 7/7 unittest PASS).
+   - worker2 committed b1ceec4 on pi/swarm-test-stats-worker2 (README.md usage
+     examples + review checklist, disjoint from worker1).
+   - Lead verified outputs and ran ~/pi-swarm.sh job-done swarm-test-stats
+     (status=done, cost=$0.0000/$0.00, merge_approved=false).
+
+========================================================================
+2. HOW TO START A SWARM TASK vs SINGLE PANE TASK
+========================================================================
+A. Swarm Task (multi-agent parallel build + review + tests):
+   - In Pi Swarm Voice: click "Swarm Task (Multi-Pane)" in the console header.
+   - Optional: type a repo slug (e.g. my-new-cli) or leave blank to auto-derive.
+   - Dictate (Win+H) or type your spec, e.g.:
+       "Lead, plan a tiny CSV cleaner CLI. Worker one, build it in Python stdlib
+        with unit tests and commit. Worker two, review the diff and write README
+        examples and commit. Shell, run python3 -m unittest discover -v."
+   - Click "Launch Swarm Task" (or Ctrl+Enter).
+   - From WSL CLI directly:
+       ~/pi-swarm.sh job-init ~/code/my-new-cli my-new-cli free 0 "Build CSV cleaner CLI"
+
+B. Single Pane Task (quick one-off command to one pane):
+   - Keep console on "Single Pane" (default).
+   - Say or type: "worker one, run pytest" or "lead, explain stats_cli.py".
+   - Click "Dispatch". Does NOT reset worktrees or respawn other panes.
+
+========================================================================
+3. HOW TO TELL SPREAD vs SOLO vs STALE IN 5 SECONDS
+========================================================================
+- SPREAD (healthy):
+  * No red CAPTURE STALE banner, no amber LEAD SOLO banner.
+  * Active Swarm Job card shows workers delegated/running with branches.
+  * worker1 and/or worker2 show BUSY or context > 0.0% (e.g. 3.5%/262k).
+- LEAD SOLO (not spread):
+  * Amber banner "LEAD SOLO - NOT SPREAD" appears above the wall.
+  * Lead shows high context / BUSY while worker1 and worker2 are IDLE at 0.0%.
+  * Fix: click "Use Swarm Task Mode" or open Lead Live and tell lead to run
+    ~/pi-swarm.sh delegate worker1 "<task>".
+- STALE (outdated capture):
+  * Red banner "CAPTURE STALE" appears and every pane badge turns amber STALE
+    with exact age (e.g. "STALE (4m 12s)"). BUSY is never shown on stale data.
+  * Fix: click "Refresh Wall" (or check WSL/SSH connection banner).
+
+========================================================================
+4. COST & FREE MODE
+========================================================================
+- Free Mode ON (Pi Swarm Voice topbar button "Free Mode: ON ($0)" or Pi /free):
+  * Server-enforced in Pi Swarm Voice: forces mode='free', budget=$0, hides
+    Kimi/cloud models, runs local Windows Ollama Qwen only (FREE $0 badge).
+  * Parallel Free Mode shares warm qwen3.5:9b (6.1 GB VRAM) to avoid GPU swap.
+- Hybrid Mode (Free Mode OFF):
+  * Lead/reviewer use fallback/builder (Kimi K3.1 Pro -> Qwen 27B -> Qwen 9B,
+    30m cooldown on 429/quota/overload), worker1 uses local Qwen 9B.
+  * Hard $0.50/task budget cap enforced by damage-control.ts.
+
+========================================================================
+5. MERGE APPROVAL FLOW (NOTHING AUTO-MERGED OR PUSHED)
+========================================================================
+Workers commit ONLY to isolated branches (pi/<task>-worker1, pi/<task>-worker2).
+main is NEVER modified automatically. To review and merge after Brian approves:
+
+--- WSL Bash (Review & Merge git-summary-cli) ---
+cd ~/code/git-summary-cli
+git log --oneline main..pi/git-summary-cli-worker1
+git diff --stat main...pi/git-summary-cli-worker1
+git log --oneline main..pi/git-summary-cli-worker2
+git diff --stat main...pi/git-summary-cli-worker2
+# Only when Brian approves:
+git checkout main
+git merge --no-ff pi/git-summary-cli-worker1
+git merge --no-ff pi/git-summary-cli-worker2
+
+--- WSL Bash (Review & Merge swarm-test-stats) ---
+cd ~/code/swarm-test-stats
+git log --oneline main..pi/swarm-test-stats-worker1
+git diff --stat main...pi/swarm-test-stats-worker1
+git log --oneline main..pi/swarm-test-stats-worker2
+git diff --stat main...pi/swarm-test-stats-worker2
+# Only when Brian approves:
+git checkout main
+git merge --no-ff pi/swarm-test-stats-worker1
+git merge --no-ff pi/swarm-test-stats-worker2
+
+========================================================================
+6. KNOWN LIMITS
+========================================================================
+- Iframe microphone block: Sandboxed MCP plugin iframes can block Web Speech API.
+  Workaround: click the task box (or "Win+H Dictate" button) and press Win+H for
+  Windows OS voice typing.
+- Cloud inference timeouts (e.g. Moonshot UND_ERR_BODY_TIMEOUT / 429):
+  Pi's fallback chain degrades to local Qwen with a 30-min cooldown; Pi Swarm
+  Voice detects errors in pane tails, displays an ERROR badge + snippet, and
+  backs off polling automatically.
+- Point-in-time wall snapshots: The 4-pane Terminal Wall is snapshot-based
+  (auto-refreshes every 60s by default); use the "Live Shells" tab or "Open WT
+  Wall" for interactive streaming. Stale snapshots (>2x refresh or >120s) are
+  explicitly flagged STALE everywhere.
+- 12 GB VRAM limit: Do not run qwen3.8:27b simultaneously with qwen3.5:9b in
+  parallel panes; keep parallel workers on qwen3.5:9b (6.1 GB) or queue 27B.
+
+========================================================================
+7. FILES, REPOS & BRANCHES
+========================================================================
+- Setup repo (GitHub private: sumoward/pi-legion-setup, branch main):
+  * wsl/pi-swarm.sh                (v2 orchestrator: @pi_role, job-init, delegate, job-done)
+  * config/tmux.conf               (extended-keys on, history-limit 10000)
+  * scripts/04-tmux-launcher.ps1   (deploys WSL scripts + ~/.tmux.conf, LF no-BOM)
+  * scripts/legion-autostart.ps1   (hardened idempotent logon & recovery script)
+  * docs/REBOOT-RECOVERY-CHECKLIST.txt
+  * docs/PI-SWARM-HANDOVER.txt
+- Pi Swarm Voice plugin (C:\Users\sumow\.gemini\config\plugins\pi-swarm-voice):
+  * src/server.ts, src/client.ts, build.ts, src/swarm.test.ts
+  * dist/server.js, dist/app.html  (rebuilt & verified)
+  * backups/pre-swarm-mode-*       (pre-edit backups preserved)
+- WSL Repos under ~/code (ext4):
+  * ~/code/git-summary-cli         main=f927c3d | pi/git-summary-cli-worker1=10e421a | pi/git-summary-cli-worker2=75861ff
+  * ~/code/swarm-test-stats        main=240090c | pi/swarm-test-stats-worker1=e99c425 | pi/swarm-test-stats-worker2=b1ceec4
+  * ~/code/onedrive-photo-review   untouched (non-git working directory)
+
+========================================================================
+8. OUTSTANDING DECISIONS FOR BRIAN
+========================================================================
+1. Approve & merge ~/code/git-summary-cli branches (worker1 10e421a + worker2 75861ff) into main?
+2. Approve & merge (or discard) test repo ~/code/swarm-test-stats branches (worker1 e99c425 + worker2 b1ceec4)?
+3. What do you want to do with ~/code/onedrive-photo-review (initialize git repo and run as a Swarm Task, or leave as-is)?
+4. Optional next reboot: run Section 2 of docs/REBOOT-RECOVERY-CHECKLIST.txt to confirm hands-free boot recovery.

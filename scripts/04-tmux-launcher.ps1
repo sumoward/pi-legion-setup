@@ -30,18 +30,40 @@ $filesToDeploy = @(
     @{ Src = (Join-Path $RepoRoot "supervisor\pi-supervisor.sh"); Dst = "~/pi-supervisor.sh" }
 )
 
+function Convert-ToWslMountPath {
+    param([string]$WinPath)
+    $full = [System.IO.Path]::GetFullPath($WinPath)
+    if ($full -match '^([A-Za-z]):\\(.*)$') {
+        $drive = $Matches[1].ToLowerInvariant()
+        $rest  = $Matches[2] -replace '\\', '/'
+        return "/mnt/$drive/$rest"
+    }
+    throw "Cannot convert path to WSL mount path: $WinPath"
+}
+
 foreach ($item in $filesToDeploy) {
     if (-not (Test-Path $item.Src)) {
         throw "Source script not found: $($item.Src)"
     }
-    $contentLF = ([System.IO.File]::ReadAllText($item.Src)) -replace "`r`n", "`n"
-    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($contentLF))
-    $cmd = "printf '%s' '$b64' | base64 -d > $($item.Dst) && chmod +x $($item.Dst) && bash -n $($item.Dst)"
+    $wslSrc = Convert-ToWslMountPath $item.Src
+    $cmd = "tr -d '\r' < '$wslSrc' | sed '1s/^\xef\xbb\xbf//' > $($item.Dst) && chmod +x $($item.Dst) && bash -n $($item.Dst)"
     & wsl -d $distro -e bash -c $cmd
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to deploy or syntax-check $($item.Dst)"
     }
     Write-CheckResult -Name $item.Dst -Status "PASS" -Detail "Deployed (LF, no BOM, bash -n OK)"
+}
+
+# Deploy ~/.tmux.conf (fixes extended-keys warning, sets history-limit 10000, pane role border)
+$tmuxConfSrc = Join-Path $RepoRoot "config\tmux.conf"
+if (Test-Path $tmuxConfSrc) {
+    $wslTmuxSrc = Convert-ToWslMountPath $tmuxConfSrc
+    $tmuxCmd = "tr -d '\r' < '$wslTmuxSrc' | sed '1s/^\xef\xbb\xbf//' > ~/.tmux.conf && (tmux has-session -t pi 2>/dev/null && tmux source-file ~/.tmux.conf || true)"
+    & wsl -d $distro -e bash -c $tmuxCmd
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to deploy ~/.tmux.conf"
+    }
+    Write-CheckResult -Name "~/.tmux.conf" -Status "PASS" -Detail "Deployed (extended-keys on, history-limit 10000)"
 }
 
 Write-Host ""

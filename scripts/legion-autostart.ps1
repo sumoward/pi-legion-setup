@@ -144,16 +144,42 @@ else
 fi
 
 if tmux has-session -t pi 2>/dev/null; then
-  echo "TMUX_ACTION=ALREADY_RUNNING"
+  [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
+  ~/pi-swarm.sh tag-panes >/dev/null 2>&1 || true
+  echo "TMUX_ACTION=ALREADY_RUNNING (re-tagged @pi_role, sourced ~/.tmux.conf)"
 else
   ~/pi-swarm.sh start "$HOME/code" default >/dev/null
+  [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
   echo "TMUX_ACTION=STARTED"
 fi
 
-tmux list-panes -t pi:wall -F "PANE=#{pane_index}:#{pane_title}:#{pane_current_command}" 2>/dev/null || true
+echo "TMUX_EXTENDED_KEYS=$(tmux show-options -sv extended-keys 2>/dev/null || echo unset)"
+echo "TMUX_WINDOWS=$(tmux list-windows -t pi -F '#{window_name}' 2>/dev/null | paste -sd, -)"
+tmux list-panes -t pi:wall -F "PANE=#{pane_index}(#{pane_id}):@pi_role=#{@pi_role}:#{pane_current_command}" 2>/dev/null || true
 echo "SSHD=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED)"
+KEY_COUNT=0
+if [ -f "$HOME/.ssh/authorized_keys" ]; then
+  KEY_COUNT=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$HOME/.ssh/authorized_keys" 2>/dev/null || echo 0)
+fi
+echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
 echo "SUPERVISOR_TIMER=$(systemctl is-active pi-supervisor.timer 2>/dev/null || echo inactive)"
 echo "GH_RUNNER=$(systemctl is-active actions.runner.sumoward-pi-legion-setup.legion-wsl.service 2>/dev/null || echo inactive)"
+
+# Warn on any stale running/planning .swarm jobs (>60m without update)
+if [ -d "$HOME/code/.swarm" ]; then
+  NOW_S=$(date +%s)
+  for f in "$HOME/code/.swarm"/*.json; do
+    [ -s "$f" ] || continue
+    ST=$(jq -r '.status // "unknown"' "$f" 2>/dev/null || echo unknown)
+    if [ "$ST" = "running" ] || [ "$ST" = "planning" ] || [ "$ST" = "delegated" ]; then
+      MT=$(stat -c %Y "$f" 2>/dev/null || echo "$NOW_S")
+      AGE_M=$(( (NOW_S - MT) / 60 ))
+      if [ "$AGE_M" -ge 60 ]; then
+        echo "STALE_SWARM_JOB=$(basename "$f") status=$ST age=${AGE_M}m"
+      fi
+    fi
+  done
+fi
 '@
     $wslOut = @(Invoke-WslBash -Distro $distro -Script $wslBootScript -LoginShell 2>&1)
     if ($LASTEXITCODE -ne 0) {
@@ -168,19 +194,31 @@ echo "GH_RUNNER=$(systemctl is-active actions.runner.sumoward-pi-legion-setup.le
 }
 
 # -------------------------------------------------------------------------
-# 3. Tailscale Status Check (read-only)
+# 3. Tailscale Status Check: MagicDNS ('gaming') vs Tailscale IPv4
 # -------------------------------------------------------------------------
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
     $tsIp = ((& tailscale ip -4 2>$null) | Select-Object -First 1)
     $tsStatus = (& tailscale status 2>&1) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $tsIp) {
+        $tsIpTrim = $tsIp.Trim()
         $hasMuse = ($tsStatus -match "muse")
-        Write-AutoLog "PASS" ("Tailscale connected (IP={0}, muse_visible={1})." -f $tsIp.Trim(), $hasMuse)
+        $magicDnsOk = $false
+        try {
+            $resolved = [System.Net.Dns]::GetHostAddresses("gaming") | ForEach-Object { $_.IPAddressToString }
+            if ($resolved -contains $tsIpTrim) { $magicDnsOk = $true }
+        } catch {}
+        Write-AutoLog "PASS" ("Tailscale connected (IP={0}, magicdns_gaming_ok={1}, muse_visible={2})." -f $tsIpTrim, $magicDnsOk, $hasMuse)
     } else {
         Write-AutoLog "WARN" "Tailscale installed but not connected/logged in."
     }
 } else {
-    Write-AutoLog "WARN" "Tailscale CLI not found on PATH."
+    # Fallback: check Tailscale inside WSL2 Ubuntu if not on Windows PATH
+    if ($distro) {
+        $wslTs = @(Invoke-WslBash -Distro $distro -Script 'if command -v tailscale >/dev/null 2>&1; then ip=$(tailscale ip -4 2>/dev/null | head -n1); dns=$(getent hosts gaming 2>/dev/null | awk "{print \$1}" | head -n1); echo "WSL_TS_IP=${ip:-none} MAGICDNS_GAMING=${dns:-unresolved}"; else echo "WSL_TS=NOT_FOUND"; fi' -LoginShell 2>&1)
+        Write-AutoLog "INFO" ("Tailscale (WSL check): " + ($wslTs -join " | "))
+    } else {
+        Write-AutoLog "WARN" "Tailscale CLI not found on Windows PATH."
+    }
 }
 
 Write-AutoLog "INFO" "=== Pi Legion Autostart Complete (ExitCode=$exitCode) ==="

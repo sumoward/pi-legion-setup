@@ -1,0 +1,15 @@
+# X-Men Data Scraper Dependencies
+# Core dependencies (Python stdlib - no external packages needed for basic version)
+requests>=2.31.0  # HTTP requests (for scraping)
+beautifulsoup4>=4.12.0  # HTML parsing
+lxml>=5.0.0  # XML/HTML parser (faster than html.parser)
+
+# Optional: For better async scraping
+aiohttp>=3.9.0  # Async HTTP client
+asyncio>=3.4.3  # Async IO support
+
+# Documentation and testing
+black>=24.1.0  # Code formatting
+flake8>=7.0.0  # Linting
+pytest>=8.0.0  # Testing
+pytest-cov>=4.1.0  # Coverage reporting

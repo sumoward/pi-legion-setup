@@ -89,6 +89,7 @@ sequenceDiagram
 - **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy), Kimi-first failover (`fallback/builder`), and one-command local-only **Free Mode** (`/free` -> `fallback/free`).
 - **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, engine-enforced orchestrator mode on `lead` (`--exclude-tools write,edit` + `PI_LEAD_STRICT=1`; opt-out `PI_LEAD_ALLOW_EDITS=1`), real git worktrees (`~/code/.worktrees/`), pre-dispatch checkpoint tags, and atomic v2 `.swarm/<task-id>.json` state files.
 - **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) — shared into WSL2 over mirrored networking (no second Ollama install, no duplicate 17 GB downloads) with a 12 GB VRAM admission guard (`check-vram`).
+- **Local Whisper Dictation (`127.0.0.1:8765`)** — Resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
 - **Bundled Voice & Control Plugin** — Complete Antigravity MCP App in **[plugins/pi-swarm-voice/](plugins/pi-swarm-voice/)** (deployed via `scripts/06-install-voice-plugin.ps1`), plus Windows dispatcher (`scripts/swarm.ps1`), headless background queue supervisor (`supervisor/pi-supervisor.sh`), owner-gated GitHub Actions runner (`legion-wsl`), and non-admin logon autostart (`scripts/legion-autostart.ps1`).
 - **Audit-First Safety** — Self-authored, zero-dependency `damage-control.ts` (loads `config/damage-control-rules.yaml`, blocks bash secret reads & split-flag `rm -r -f`, enforces `$0.50` / `$0.00` shared task budget caps, persists `~/pi-logs/cost-ledger.jsonl`), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`), plus audited `@gotgenes/pi-permission-system` and `@erikenz/pi-model-fallback`.
 
@@ -199,7 +200,7 @@ Environment overrides supported across scripts:
 - [config/](config/) — `models.windows.json`, `models.wsl.json`, `model-fallback.json`, `model-routing.yaml`, `damage-control-rules.yaml`, `tmux.conf`, `wslconfig.example`
 - [extensions/local-templates/](extensions/local-templates/) — Self-authored, zero-dependency `damage-control.ts`, `free-mode.ts`, `purpose-gate.ts`, `tilldone.ts`
 - [.github/workflows/](.github/workflows/) — `ci.yml` (`ubuntu-latest` CI quality, syntax, secret & Tailscale IP gate) and `pi-swarm-dispatch.yml` (owner-gated `legion-wsl` dispatcher)
-- [docs/](docs/) & [docs/wiki/](docs/wiki/) — Operational guides, handover, reboot checklist, and full GitHub Wiki source
+- [docs/](docs/) & [docs/wiki/](docs/wiki/) — Operational guides (`WHISPER-DICTATION.md`, `VOICE-OPTIONS.md`), handover, reboot checklist, and full GitHub Wiki source
 - [tests/](tests/) — `Verify-Repo.ps1` & `safety-templates.test.ts`
 
 ## No Secrets Policy

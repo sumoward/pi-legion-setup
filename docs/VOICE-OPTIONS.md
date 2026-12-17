@@ -7,11 +7,12 @@ Works immediately on Windows 11 with **both** Windows Pi and Windows Terminal (a
 3. Speak your prompt naturally, then press **Enter**.
 4. **Focused-pane-only safety**: Because `Win+H` types only into the currently focused window/pane, background swarm agents in other tmux windows never accidentally receive voice input.
 
-## 2. Local Free Speech-to-Text (STT) — Phase 2 Upgrade
-With an **RTX 5070 Ti (12 GB VRAM)**, local Whisper runs near-instantly and keeps voice audio 100% private on-device:
-- **`faster-whisper` or `whisper.cpp` (CUDA)**: Use `distil-large-v3` or `medium.en` (~1.5–3 GB VRAM).
-- **Push-to-talk hotkey**: Bind a single key (e.g. F9 or Ctrl+Space) to record while held, transcribe locally, and paste into the active tmux pane (`tmux send-keys -t pi`).
-- **VRAM note**: If `qwen3.8:27b` is loaded in Ollama (~11 GB VRAM), run Whisper on CPU (`int8`, Ryzen 9 9955HX 16-core is plenty fast for short voice prompts) to avoid evicting the LLM from VRAM.
+## 2. Local Free Speech-to-Text (STT) — Implemented (`127.0.0.1:8765`)
+With an **RTX 5070 Ti (12 GB VRAM)**, our local `faster-whisper large-v3-turbo` service runs on `127.0.0.1:8765` (shared with WSL2 via mirrored localhost) paired with an AutoHotkey v2 hold-to-talk daemon (`Right Ctrl` / `F13`, `Esc` cancel):
+- **Speed & Accuracy:** `0.254 s` warm on a 10s clip (`39.4x` real-time), `5.28` corrections / 100 words (`7.8x` fewer edits than Windows built-in speech) with custom `glossary.txt` + hot-reloaded `replacements.json`.
+- **Safe Paste & Zero-Auto-Send:** Records in RAM via `winmm.dll`, strips `\r`/`\n` so it never auto-executes in `tmux` or chat composers, and preserves `ClipboardAll()`.
+- **12 GB VRAM Co-Residency (Mode A):** Shares the GPU cleanly with `ollama/qwen3.5:9b` (`10,062 / 12,227 MiB` used, `1,883 MiB` free). Before loading `qwen3.8:27b` (~11.5 GiB), free Whisper's `~1.8 GiB` via `POST http://127.0.0.1:8765/admin/unload` (and reload in `~1.7 s` via `/admin/load`).
+- **Full setup & architecture guide:** See [docs/WHISPER-DICTATION.md](WHISPER-DICTATION.md).
 
 ## 3. Spoken Summary Replies (TTS) — Strip Code First
 Never read raw diffs or code blocks aloud. Use a small post-processor before TTS:

@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
+import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
 
 type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
 type ConnectionMode = "local-wsl" | "ssh-tailscale";
@@ -271,40 +272,14 @@ function parseNatural(
   raw: string,
   override: "auto" | TargetRole
 ): { target: TargetRole; task: string; matchedPrefix: boolean } {
-  const trimmed = raw.trim();
-  const patterns: Array<{ role: TargetRole; regex: RegExp }> = [
-    {
-      role: "worker1",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:worker\s*(?:1|one)|w1)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "worker2",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:worker\s*(?:2|two)|w2)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "lead",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:lead|leader|architect|main)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "shell",
-      regex: /^(?:to\s+|hey\s+|run\s+in\s+|in\s+)?(?:shell|bash|terminal|tests?)\s*[,:\-–]?\s+(.+)$/i,
-    },
-  ];
-
-  for (const p of patterns) {
-    const m = trimmed.match(p.regex);
-    if (m && m[1]?.trim()) {
-      if (override !== "auto" && override !== p.role) {
-        return { target: override, task: trimmed, matchedPrefix: false };
-      }
-      return { target: p.role, task: m[1].trim(), matchedPrefix: true };
-    }
+  const r = parseVoiceCommand(raw, {
+    fallbackTarget: override === "auto" ? "lead" : override,
+    currentFreeMode: snap?.settings.freeMode ?? false,
+  });
+  if (override !== "auto" && r.matchedPrefix && r.kind === "dispatch" && override !== r.target) {
+    return { target: override, task: raw.trim(), matchedPrefix: false };
   }
-  return {
-    target: override === "auto" ? "lead" : override,
-    task: trimmed,
-    matchedPrefix: false,
-  };
+  return { target: r.target, task: r.task ?? "", matchedPrefix: r.matchedPrefix };
 }
 
 function hasDestructiveVerb(text: string): string | null {
@@ -1152,6 +1127,15 @@ async function refreshMicDiagnostics(): Promise<void> {
   $("diagLocale").textContent = `${SPEECH_LOCALES[localeIndex]} (fallback: en-IE -> en-GB -> en-US)`;
 }
 
+async function transcribeRecordingOrTyping(audio: Blob | null): Promise<string> {
+  const input = $("dispatchInput") as HTMLTextAreaElement;
+  const text = await transcribeOrTyping(audio, input.value);
+  if (text) { input.value = text; updateParserPreview(); }
+  else { input.focus(); showToast("Whisper unavailable — type or press Win+H to dictate"); }
+  return text;
+}
+void transcribeRecordingOrTyping;
+
 function handleVoiceButtonClick(): void {
   const input = $("dispatchInput") as HTMLTextAreaElement;
 
@@ -1407,6 +1391,33 @@ async function callDispatch(overrideInput?: string, overrideTarget?: TargetRole)
   if (!raw) {
     showToast("Type or dictate a task first", true);
     inputEl.focus();
+    return;
+  }
+
+  const voiceCmd = parseVoiceCommand(raw, {
+    currentFreeMode: snap?.settings.freeMode ?? false,
+  });
+  if (voiceCmd.kind === "stop") {
+    if (activeRecognition) { try { activeRecognition.stop(); } catch { /* ignore */ } }
+    isListening = false;
+    updateVoiceButtonMode();
+    inputEl.value = "";
+    updateParserPreview();
+    showToast("Stopped — type or dictate when ready");
+    inputEl.focus();
+    return;
+  }
+  if (voiceCmd.kind === "free-mode" && voiceCmd.freeMode !== null) {
+    const res = await app.callServerTool({
+      name: "update_settings",
+      arguments: { freeMode: voiceCmd.freeMode },
+    });
+    if (res.structuredContent) {
+      snap = res.structuredContent as unknown as SwarmSnapshot;
+      renderAll();
+    }
+    inputEl.value = "";
+    showToast(voiceCmd.freeMode ? "Free Mode ON — local Qwen only ($0)" : "Free Mode OFF");
     return;
   }
 

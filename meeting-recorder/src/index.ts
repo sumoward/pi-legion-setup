@@ -207,7 +207,7 @@ export function getConfig(): Config {
     whisperModel: "large-v3",
     diarisationEnabled: false,
     diarisationLicense: false,
-    actionItemModel: "qwen:3.5:9b",
+    actionItemModel: "qwen3.5:9b",
     wordTimestampPrecision: 2,
     outputDirectory: "./outputs",
     watchDirectories: [],

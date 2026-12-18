@@ -1,6 +1,8 @@
 /**
- * Action item extractor using pattern-based detection.
+ * Action item extractor using pattern-based detection with optional LLM enhancement.
  */
+
+const QWEN_SERVER_URL = "http://127.0.0.1:11434/v1/chat/completions";
 
 export interface Config {
   actionItemModel: string;
@@ -25,14 +27,14 @@ export class ActionItemExtractor {
   private config: Config;
   
   constructor(config?: Partial<Config>) {
-    this.config = { actionItemModel: "qwen:3.5:9b", ...config || {} };
+    this.config = { actionItemModel: "qwen3.5:9b", ...config || {} };
   }
   
   /**
    * Extract action items from transcript text using pattern-based detection
    */
   async extract(text: string): Promise<ExtractionResult> {
-    const model = this.config.actionItemModel || "qwen:3.5:9b";
+    const model = this.config.actionItemModel || "qwen3.5:9b";
     
     const actions = this.patternBasedExtraction(text);
     
@@ -130,6 +132,6 @@ export class ActionItemExtractor {
 
 export function getConfig(): Config {
   return {
-    actionItemModel: "qwen:3.5:9b",
+    actionItemModel: "qwen3.5:9b",
   };
 }

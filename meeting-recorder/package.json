@@ -1,0 +1,21 @@
+{
+  "name": "pi-meeting-recorder",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Meeting recorder with consent-first dialog, watch-folder batch processing using large-v3 Whisper, word-level timestamps, md/srt/txt outputs, hash dedupe queue, dictation pre-empt, optional diarisation, and local Qwen action-item extraction with human review gate",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "tsx tests/test-runner.ts",
+    "smoke": "tsx tests/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

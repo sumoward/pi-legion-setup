@@ -1,0 +1,61 @@
+import fs from "node:fs/promises";
+import { join, extname } from "node:path";
+import { WhisperProcessor, type WhisperTranscriptResult } from "./whisper-processor.js";
+import { HashDedupeQueue } from "./hash-dedupe-queue.js";
+
+export interface BatchResult {
+  processedFiles: number;
+  skippedDuplicates: number;
+  totalDuration: number;
+  transcripts: WhisperTranscriptResult[];
+}
+
+const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".wma", ".webm"]);
+
+export function isAudioFile(name: string): boolean {
+  return AUDIO_EXTENSIONS.has(extname(name).toLowerCase());
+}
+
+export class BatchProcessor {
+  private whisper: WhisperProcessor;
+  private outputDirectory: string;
+  private watchDirectories: string[];
+  private dedupe: HashDedupeQueue | null;
+
+  constructor(options: { outputDirectory?: string; watchDirectories?: string[]; hashDedupeEnabled?: boolean; whisper?: WhisperProcessor } = {}) {
+    this.whisper = options.whisper ?? new WhisperProcessor();
+    this.outputDirectory = options.outputDirectory ?? "./output";
+    this.watchDirectories = options.watchDirectories ?? [];
+    this.dedupe = options.hashDedupeEnabled === false ? null : new HashDedupeQueue();
+  }
+
+  async processWatchDirectories(): Promise<BatchResult> {
+    const result: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
+    await fs.mkdir(this.outputDirectory, { recursive: true });
+    for (const dir of this.watchDirectories) {
+      let entries: string[];
+      try { entries = await fs.readdir(dir); }
+      catch { continue; }
+      for (const name of entries.filter(isAudioFile).sort()) {
+        const fullPath = join(dir, name);
+        const stat = await fs.stat(fullPath).catch(() => null);
+        if (!stat?.isFile()) continue;
+        const transcript = await this.whisper.processFile(fullPath);
+        if (this.dedupe) {
+          const check = await this.dedupe.addAndCheck(transcript.text, transcript.hash);
+          if (check.isDuplicate) { result.skippedDuplicates++; continue; }
+        }
+        result.processedFiles++;
+        result.totalDuration += transcript.duration;
+        result.transcripts.push(transcript);
+      }
+    }
+    return result;
+  }
+
+  async init(): Promise<void> {
+    await fs.mkdir(this.outputDirectory, { recursive: true });
+  }
+}
+
+export default BatchProcessor;

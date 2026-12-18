@@ -1,28 +1,4 @@
-# IDE & OS
-.idea/
-.vscode/
-.DS_Store
-Thumbs.db
-
-# Runtime logs & generated reports
-logs/
-output.txt
+node_modules/
+meeting-recorder/node_modules/
+dist/
 *.log
-quarantine/
-
-# Plugin build dependencies & runtime state
-plugins/*/node_modules/
-plugins/*/data/
-plugins/*/backups/
-
-# Secrets — NEVER commit
-.env
-.env.*
-auth.json
-*.pem
-*.key
-.secrets/
-*.secret
-*.token
-id_rsa
-id_ed25519

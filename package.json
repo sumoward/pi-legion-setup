@@ -1,0 +1,19 @@
+{
+  "name": "prompt5-meeting-batch",
+  "version": "1.0.0",
+  "description": "Meeting recorder with batch transcription support",
+  "type": "module",
+  "scripts": {
+    "test": "tsx tests/test-runner.ts",
+    "build": "tsx build.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/**/*.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

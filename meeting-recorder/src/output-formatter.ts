@@ -51,28 +51,43 @@ export class OutputFormatter {
   }
   
   /**
-   * Generate SRT subtitle format
+   * Generate SRT subtitle format with proper WEBVTT structure
+   * Each subtitle block: index, timing line, text content, blank line separator
+   * Hash is computed but NOT included in SRT body (only used for filename dedup)
    */
   private static generateSRT(
     text: string,
     wordTimestamps: Array<{word: string; start: number; end: number}>
   ): string {
+    const lines: string[] = [];
     
-    const lines = ["WEBVTT"];
+    // SRT header line
+    lines.push("WEBVTT");
     
-    for (const ts of wordTimestamps) {
-      const startSeconds = Math.floor(ts.start);
-      const msStart = Math.floor((ts.start - startSeconds) * 1000).toString().padStart(2, "0");
-      const endSeconds = Math.floor(ts.end);
-      const msEnd = Math.floor((ts.end - endSeconds) * 1000).toString().padStart(2, "0");
+    if (wordTimestamps.length === 0) {
+      // No timestamps: create single subtitle block covering full text with default timing
+      lines.push("1"); // Index
+      lines.push("00:00:00,000 --> 00:00:10,000"); // Default timing (10 seconds)
+      lines.push(text); // Full text content
+      lines.push(""); // Blank line separator
+    } else {
+      let index = 1;
       
-      lines.push(`${startSeconds}:${msStart} --> ${endSeconds}:${msEnd}`);
-      lines.push(ts.word);
+      for (const ts of wordTimestamps) {
+        const startSeconds = Math.floor(ts.start);
+        const msStart = Math.floor((ts.start - startSeconds) * 1000).toString().padStart(2, "0");
+        const endSeconds = Math.floor(ts.end);
+        const msEnd = Math.floor((ts.end - endSeconds) * 1000).toString().padStart(2, "0");
+        
+        lines.push(index.toString()); // Index
+        lines.push(`${startSeconds}:${msStart} --> ${endSeconds}:${msEnd}`); // Timing line
+        lines.push(ts.word); // Text content for this word
+        index++;
+      }
+      
+      // Add blank line after last block per SRT standard
+      lines.push("");
     }
-    
-    // Add summary header
-    const hash = crypto.createHash("md5").update(text).digest("hex").slice(0, 8);
-    lines.unshift(`# Meeting Transcript (${hash})\n`);
     
     return lines.join("\n");
   }

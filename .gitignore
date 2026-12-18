@@ -1,12 +1,1 @@
-# Dependencies
-node_modules/
-package-lock.json
-
-# Build artifacts
-meeting-recorder/dist/
-meeting-recorder/tests-out/
-*.tmp
-*.clean
-
-# Test output
-meeting-recorder/output-formatter-end.tmp
+*.log

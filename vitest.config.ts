@@ -7,5 +7,6 @@ export default defineConfig({
     include: ["meeting-recorder/tests/**/*.test.ts"],
     isolate: false,
     deps: { inline: ["vitest"] },
+    setupFiles: ["meeting-recorder/tests/test-setup.ts"],
   },
 });

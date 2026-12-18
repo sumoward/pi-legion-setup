@@ -25,7 +25,7 @@ describe("Smoke Test - Live Whisper Server", () => {
     const startTime = Date.now();
     
     try {
-      const result: WhisperTranscriptResult = await whisper.processFile(join(__dirname, "test-audio.wav"));
+      const result: WhisperTranscriptResult = await whisper.processFile("test-audio.wav");
       
       const elapsedMs = Date.now() - startTime;
       
@@ -72,7 +72,7 @@ describe("Smoke Test - Live Whisper Server", () => {
     const startTime = Date.now();
     
     try {
-      const result: WhisperTranscriptResult = await whisper.processFile(join(__dirname, "test-audio.wav"));
+      const result: WhisperTranscriptResult = await whisper.processFile("test-audio.wav");
       
       if (result.wordTimestamps) {
         expect(Array.isArray(result.wordTimestamps)).toBe(true);
@@ -101,7 +101,7 @@ describe("Smoke Test - Live Whisper Server", () => {
     const start = Date.now();
     
     try {
-      const result: WhisperTranscriptResult = await whisper.processFile(join(__dirname, "test-audio.wav"));
+      const result: WhisperTranscriptResult = await whisper.processFile("test-audio.wav");
       
       const elapsedMs = Date.now() - start;
       
@@ -142,7 +142,7 @@ describe("Smoke Test - Live Whisper Server", () => {
     const startTime = Date.now();
     
     try {
-      const result: WhisperTranscriptResult = await whisper.processFile(join(__dirname, "test-audio.wav"));
+      const result: WhisperTranscriptResult = await whisper.processFile("test-audio.wav");
       
       expect(result.hash).toBeDefined();
       expect(typeof result.hash).toBe("string");

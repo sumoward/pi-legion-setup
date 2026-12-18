@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import ActionItemExtractor, { type ExtractionResult } from "../src/action-item-extractor.js";
+import { ActionItemExtractor, type ExtractionResult, getConfig } from "../src/action-item-extractor.js";
 import WhisperProcessor from "../src/whisper-processor.js";
 
 describe("Index Integration", () => {
@@ -8,16 +8,16 @@ describe("Index Integration", () => {
 
   it("should import action item extractor correctly", () => {
     expect(ActionItemExtractor).toBeDefined();
+    expect(extractor instanceof ActionItemExtractor).toBe(true);
   });
 
   it("should have config with expected properties", async () => {
-    const configModule = await import("../src/config.js");
-    const config = configModule.getConfig();
+    const config = getConfig();
     expect(config).toHaveProperty("actionItemModel");
   });
 
   it("should extract actions from sample text", async () => {
-    const result: ExtractionResult = await extractor.extract("TODO: Review the report");
+    const result: ExtractionResult = await extractor.extract("TODO: Review the meeting notes for Q1");
     expect(result.actions).toHaveLength(1);
     expect(result.modelUsed).toBe("pattern-based");
   });

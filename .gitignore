@@ -1,28 +1,12 @@
-# IDE & OS
-.idea/
-.vscode/
-.DS_Store
-Thumbs.db
+# Dependencies
+node_modules/
+package-lock.json
 
-# Runtime logs & generated reports
-logs/
-output.txt
-*.log
-quarantine/
+# Build artifacts
+meeting-recorder/dist/
+meeting-recorder/tests-out/
+*.tmp
+*.clean
 
-# Plugin build dependencies & runtime state
-plugins/*/node_modules/
-plugins/*/data/
-plugins/*/backups/
-
-# Secrets — NEVER commit
-.env
-.env.*
-auth.json
-*.pem
-*.key
-.secrets/
-*.secret
-*.token
-id_rsa
-id_ed25519
+# Test output
+meeting-recorder/output-formatter-end.tmp

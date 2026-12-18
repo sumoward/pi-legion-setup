@@ -1,17 +1,19 @@
-import { ActionItemExtractor, ExtractionResult, type Config } from "./action-item-extractor.js";
+import { ActionItemExtractor, ExtractionResult, ExtractedAction } from "./action-item-extractor.js";
 import { WhisperProcessor, WhisperTranscriptResult } from "./whisper-processor.js";
 import { ConsentDialog } from "./consent-dialog.js";
-import { OutputFormatter } from "./output-formatter.js";
+import { OutputFormatter, FormatterResult } from "./output-formatter.js";
 import { BatchProcessor, BatchResult } from "./batch-processor.js";
 import { HashDedupeQueue } from "./hash-dedupe-queue.js";
-import { existsSync, readdir, stat } from "fs";
+import { existsSync, readdir, stat as fsStat } from "fs";
 import { join } from "path";
+import { defaultConfig as DEFAULT_CONFIG, Config } from "./config.js";
 
 /**
  * Main entry point for the meeting recorder system
  */
-export function runConsentFlow(): Config {
-  const config = getConfig();
+
+export function runConsentFlow(): Partial<Config> {
+  const config: Partial<Config> = getConfig();
   
   console.log("\n=== Meeting Recorder - Consent Flow ===");
   console.log(`Whisper model: ${config.whisperModel}`);
@@ -45,18 +47,23 @@ export function processTranscriptForOutput(
     throw new Error("No transcript provided");
   }
   
-  return outputFormatter.formatMarkdown(transcript.text).then((outputPath) => {
-    console.log(`Markdown saved to: ${outputPath}`);
-    return outputPath;
-  });
+  // generateAll is a static method that returns FormatterResult synchronously
+  const result: FormatterResult = OutputFormatter.generateAll(
+    transcript.text,
+    `./${join(filePath.split("/").pop() || "output")}.md`,
+    []
+  );
+  
+  console.log(`Markdown saved to: ${result.markdown}`);
+  return Promise.resolve(result.markdown);
 }
 
 export function processTranscriptForDiarisation(
-  transcript: WhisperTranscriptResult
-): Promise<{ hasError?: boolean; errorMessage?: string; requiresHumanReview?: boolean }> {
+  transcript: WhisperTranscriptResult | null
+): Promise<ExtractionResult> {
   
   if (!transcript) {
-    return Promise.resolve({});
+    return Promise.resolve({ actions: [], summary: "No text for diarisation", modelUsed: "", reviewRequired: true });
   }
   
   // Simple diarisation guard - check for speaker references in text
@@ -65,20 +72,22 @@ export function processTranscriptForDiarisation(
   
   if (match) {
     console.log("Diarisation: Speaker references detected");
-    return {
-      hasError: true,
-      errorMessage: "Multi-speaker content detected",
-      requiresHumanReview: true,
-    };
+    return Promise.resolve({
+      actions: [],
+      summary: "Multi-speaker content detected",
+      modelUsed: "",
+      reviewRequired: true,
+    });
   }
   
-  return Promise.resolve({});
+  // Return empty extraction result for single-speaker content
+  return Promise.resolve({ actions: [], summary: "Single-speaker content", modelUsed: "", reviewRequired: true });
 }
 
-export function extractActionItems(
+export async function extractActionItems(
   text: string,
   actionItemExtractor: ActionItemExtractor
-): ExtractionResult {
+): Promise<ExtractionResult> {
   
   if (!actionItemExtractor) {
     throw new Error("Action item extractor not provided");
@@ -98,12 +107,13 @@ export interface BatchProcessOptions {
 
 export class MeetingRecorderSystem {
   
-  private config: Config;
+  private config: Partial<Config>;
   private whisper: WhisperProcessor;
   private actionItemExtractor: ActionItemExtractor;
   private consentDialog: ConsentDialog;
   private outputFormatter: OutputFormatter;
   private hashDedupeQueue: HashDedupeQueue | null;
+  private watchDirectories: string[] = [];
   
   constructor(options?: Partial<BatchProcessOptions>) {
     this.config = getConfig();
@@ -114,15 +124,16 @@ export class MeetingRecorderSystem {
     this.hashDedupeQueue = null;
     
     if (options && options.watchDirectories) {
-      this.config.watchDirectories = options.watchDirectories || [];
+      this.watchDirectories = options.watchDirectories || [];
     }
   }
   
   async init(): Promise<void> {
     console.log("Initializing Meeting Recorder System...");
     
-    // Initialize hash dedupe queue if enabled
-    if ((this.config as any).hashDedupeEnabled) {
+    // Initialize hash dedupe queue if enabled (use process env for simplicity)
+    const hashEnabled = process.env.MEETING_HASH_DEDUPE_ENABLED === "true";
+    if (hashEnabled) {
       this.hashDedupeQueue = new HashDedupeQueue(1000);
     }
     
@@ -133,15 +144,20 @@ export class MeetingRecorderSystem {
     const results: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
     
     console.log(`Processing watch directories:`);
-    for (const dir of (this.config as any).watchDirectories || []) {
+    for (const dir of this.watchDirectories) {
       console.log(`  - ${dir}`);
     }
     
-    for (const dir of (this.config as any).watchDirectories || []) {
+    if (!this.hashDedupeQueue) {
+      console.log("Hash deduplication disabled in current run.");
+    }
+
+    for (const dir of this.watchDirectories) {
       if (!existsSync(dir)) continue;
       
       const entries = await this.readDirectoryEntries(dir);
-      const audioFiles = entries.filter((e: any) => e && this.isAudioFile(e));
+      // Filter to only include valid audio files (non-null entries)
+      const audioFiles = entries.filter((e): e is NonNullable<typeof e> => !!e);
       
       console.log(`\nFound ${audioFiles.length} audio files in ${dir}:`);
       
@@ -170,8 +186,8 @@ export class MeetingRecorderSystem {
     // In actual implementation, would await transcription first
   }
 
-  private async readDirectoryEntries(dir: string): Promise<Array<{name: string; stats?: ReturnType<typeof stat>} | null>> {
-    const entries: Array<{name: string; stats?: ReturnType<typeof stat>} | null> = [];
+  private async readDirectoryEntries(dir: string): Promise<Array<{name: string; stats?: any}>> {
+    const entries: Array<{name: string; stats?: any}> = [];
     
     return new Promise((resolve) => {
       readdir(dir, (error, filenames) => {
@@ -181,11 +197,14 @@ export class MeetingRecorderSystem {
         }
         
         for (const file of filenames) {
-          stat(join(dir, file), (err, stats) => {
+          fsStat(join(dir, file), (err, stats) => {
             if (!err) entries.push({ name: file, stats });
             
             if (entries.length === filenames.length) {
-              resolve(entries.filter((e: any): e is NonNullable<typeof e> => !!e));
+              resolve(entries);
+            } else {
+              // Wait for more stats to complete before resolving
+              setTimeout(() => this.readDirectoryEntries(dir).then(resolve), 50);
             }
           });
         }
@@ -193,7 +212,7 @@ export class MeetingRecorderSystem {
     });
   }
 
-  private isAudioFile(entry: {name: string; stats?: ReturnType<typeof stat>} | null): boolean {
+  private isAudioFile(entry: {name: string; stats?: any}): boolean {
     if (!entry) return false;
     
     const name = entry.name.toLowerCase();
@@ -201,25 +220,17 @@ export class MeetingRecorderSystem {
     
     if (name.endsWith(".mkv") || name.endsWith(".avi")) return false;
     
-    return validExtensions.some(ext => name.endsWith(ext)) || 
+    // Check file extension first, then fallback to stats check
+    const ext = name.slice((name.lastIndexOf(".") - 1 >>> 0) + 2);
+    return validExtensions.includes("." + ext) || 
            name.startsWith("audio") || 
-           entry.stats?.size < 10 * 1024 * 1024;
+           entry.stats?.size && entry.stats.size < 10 * 1024 * 1024;
   }
 
 }
 
-export function getConfig(): Config {
-  const config: Config = {
-    whisperModel: "large-v3",
-    diarisationEnabled: false,
-    diarisationLicense: false,
-    actionItemModel: "qwen3.5:9b",
-    wordTimestampPrecision: 2,
-    outputDirectory: "./outputs",
-    watchDirectories: [],
-    hashDedupeEnabled: false,
-    dictationPreemptMode: false,
-  };
+export function getConfig(): Partial<Config> {
+  const config: Partial<Config> = DEFAULT_CONFIG;
   
   if (process.env.MEETING_WHISPER_MODEL) {
     config.whisperModel = process.env.MEETING_WHISPER_MODEL as string;
@@ -231,3 +242,5 @@ export function getConfig(): Config {
   
   return config;
 }
+
+export default MeetingRecorderSystem;

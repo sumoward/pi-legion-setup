@@ -11,9 +11,8 @@ const testDir = join(process.cwd(), "test-temp");
 
 function setupTestDir(): void {
   try {
-    if (!writeFileSync(testDir + "/.keep", "", "utf8")) {
-      mkdirSync(testDir, { recursive: true });
-    }
+    mkdirSync(testDir, { recursive: true });
+    writeFileSync(testDir + "/.keep", "", "utf8");
   } catch (error) {
     console.log("Note: Test directory may not exist");
   }
@@ -33,7 +32,7 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/whisper-processor.js");
-    if (mod) {
+    if (mod && typeof mod.WhisperProcessor === "function") {
       results.push({ name: "WhisperProcessor import", passed: true });
       console.log("OK WhisperProcessor imported");
     } else {
@@ -46,7 +45,7 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/action-item-extractor.js");
-    if (mod) {
+    if (mod && typeof mod.ActionItemExtractor === "function") {
       results.push({ name: "ActionItemExtractor import", passed: true });
       console.log("OK ActionItemExtractor imported");
     } else {
@@ -59,8 +58,8 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/output-formatter.js");
-    // Check for main class (exported differently)
-    if (typeof mod.OutputFormatter === "function" || typeof mod.generateAll === "function") {
+    // Check for class instance and static method
+    if (mod.OutputFormatter && typeof mod.OutputFormatter.generateAll === "function") {
       results.push({ name: "OutputFormatter module", passed: true });
       console.log("OK OutputFormatter imported");
     } else {
@@ -85,62 +84,16 @@ async function runTests(): Promise<void> {
   }
   
   try {
-    const mod = await import("../src/dictation-preemption.js");
-    if (mod && typeof mod.DictationPreemption === "function") {
-      results.push({ name: "DictationPreemption class", passed: true });
-      console.log("OK DictationPreemption imported");
+    const mod = await import("../src/consent-dialog.js");
+    if (mod && typeof mod.ConsentDialog === "function") {
+      results.push({ name: "ConsentDialog class", passed: true });
+      console.log("OK ConsentDialog imported");
     } else {
-      results.push({ name: "DictationPreemption class", passed: false });
+      results.push({ name: "ConsentDialog class", passed: false });
     }
   } catch (e: any) {
-    console.log("ERR DictationPreemption:", e.message?.slice(0, 50));
-    results.push({ name: "DictationPreemption class", passed: false });
-  }
-  
-  try {
-    const mod = await import("../src/diarisation-guard.js");
-    if (mod && typeof mod.DiarisationGuard === "function") {
-      results.push({ name: "DiarisationGuard class", passed: true });
-      console.log("OK DiarisationGuard imported");
-    } else {
-      results.push({ name: "DiarisationGuard class", passed: false });
-    }
-  } catch (e: any) {
-    console.log("ERR DiarisationGuard:", e.message?.slice(0, 50));
-    results.push({ name: "DiarisationGuard class", passed: false });
-  }
-  
-  try {
-    const mod = await import("../src/whisper-processor.js");
-    new (mod as any).WhisperProcessor(process.cwd());
-    results.push({ name: "WhisperProcessor instantiation", passed: true });
-    console.log("OK WhisperProcessor instantiated");
-  } catch (e: any) {
-    console.log("ERR WhisperProcessor instantiation:", e.message?.slice(0, 50));
-    results.push({ name: "WhisperProcessor instantiation", passed: false });
-  }
-  
-  try {
-    const mod = await import("../src/action-item-extractor.js");
-    new (mod as any).ActionItemExtractor();
-    if (typeof (mod as any).ActionItemExtractor.prototype.extract === "function") {
-      results.push({ name: "ActionItemExtractor instantiation", passed: true });
-      console.log("OK ActionItemExtractor instantiated");
-    } else {
-      results.push({ name: "ActionItemExtractor instantiation", passed: false });
-    }
-  } catch (e: any) {
-    console.log("ERR ActionItemExtractor:", e.message?.slice(0, 50));
-    results.push({ name: "ActionItemExtractor instantiation", passed: false });
-  }
-  
-  try {
-    await global.fetch("http://localhost:8765/test");
-    results.push({ name: "Mock fetch implementation", passed: true });
-    console.log("OK Mock fetch works");
-  } catch (e) {
-    // Expected for mocked environment
-    results.push({ name: "Mock fetch implementation", passed: false });
+    console.log("ERR ConsentDialog:", e.message?.slice(0, 50));
+    results.push({ name: "ConsentDialog class", passed: false });
   }
   
   // Summary

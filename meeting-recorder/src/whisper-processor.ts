@@ -183,16 +183,17 @@ export class WhisperProcessor {
           res.on("end", () => {
             try {
               const parsed = JSON.parse(data);
+              const statusCode = res.statusCode || 0;
               resolve({
-                ok: res.statusCode >= 200 && res.statusCode < 300,
-                status: res.statusCode,
+                ok: statusCode >= 200 && statusCode < 300,
+                status: statusCode,
                 json: async () => parsed,
                 text: async () => data,
               });
             } catch (parseErr) {
               resolve({
                 ok: false,
-                status: res.statusCode || 500,
+                status: (res.statusCode || 500),
                 json: async () => ({ error: String(parseErr) }),
                 text: async () => data,
               });
@@ -201,7 +202,7 @@ export class WhisperProcessor {
         });
 
         req.on("error", (err) => {
-          clearTimeout(requestTimeoutId);
+          if (requestTimeoutId != null) clearTimeout(requestTimeoutId);
           reject(new Error(`HTTP connection failed: ${String(err).slice(0, 50)}`));
         });
 
@@ -215,7 +216,7 @@ export class WhisperProcessor {
         req.write(body);
         req.end();
       } catch (err) {
-        clearTimeout(requestTimeoutId);
+        if (requestTimeoutId != null) clearTimeout(requestTimeoutId);
         reject(err);
       }
     });

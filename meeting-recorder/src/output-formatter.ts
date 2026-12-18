@@ -1,16 +1,6 @@
 import { basename, join } from "path";
 import crypto from "crypto";
 import fs from "fs/promises";
-import path from "path";
-
-/**
- * Output formatter for generating md/srt/txt outputs.
- */
-export interface OutputOptions {
-  outputPath: string;
-  content: string;
-  fileName?: string;
-}
 
 export interface FormatterResult {
   markdown: string;
@@ -23,37 +13,26 @@ export interface FormatterResult {
  */
 export class OutputFormatter {
   
-  /**
-   * Generate all output formats from transcript
-   */
   static generateAll(
     transcriptContent: string,
     outputPath: string,
     wordTimestamps?: Array<{word: string; start: number; end: number}>
   ): FormatterResult {
     
-    // Create SRT content
     const srtContent = OutputFormatter.generateSRT(transcriptContent, wordTimestamps || []);
-    
-    // Create Markdown content
     const mdContent = OutputFormatter.generateMarkdown(
       transcriptContent,
       outputPath,
       wordTimestamps || []
     );
-    
-    // Create plain text content
     const txtContent = OutputFormatter.generateText(transcriptContent);
     
-    return {
-      markdown: mdContent,
-      srt: srtContent,
-      text: txtContent,
-    };
+    return { markdown: mdContent, srt: srtContent, text: txtContent };
   }
 
   /**
-   * Generate SRT subtitle format with proper WEBVTT structure
+   * Generate SRT subtitle format (NOT WEBVTT)
+   * Format: index number, timing line, text, blank line per block
    */
   static generateSRT(
     text: string,
@@ -61,15 +40,13 @@ export class OutputFormatter {
   ): string {
     const lines: string[] = [];
     
-    // SRT header line
-    lines.push("WEBVTT");
+    // NO WEBVTT header - SRT uses numbered blocks only
     
     if (wordTimestamps.length === 0) {
-      // No timestamps: create single subtitle block covering full text with default timing
-      lines.push("1"); // Index
-      lines.push("00:00:00,000 --> 00:00:10,000"); // Default timing (10 seconds)
-      lines.push(text); // Full text content
-      lines.push(""); // Blank line separator
+      // No timestamps: single subtitle block covering full text with default timing
+      lines.push("1");                    // Index number
+      lines.push("00:00:00,000 --> 00:00:10,000"); // Default timing
+      lines.push(text);                  // Full text content
     } else {
       let index = 1;
       
@@ -79,31 +56,24 @@ export class OutputFormatter {
         const endSeconds = Math.floor(ts.end);
         const msEnd = Math.floor((ts.end - endSeconds) * 1000).toString().padStart(3, "0");
         
-        lines.push(index.toString()); // Index
-        lines.push(`${startSeconds}:${msStart.padStart(2, '0')} --> ${endSeconds}:${msEnd.padStart(2, '0')}`); // Timing line
-        lines.push(ts.word); // Text content for this word
+        lines.push(index.toString());     // Index number (required by SRT)
+        lines.push(`${startSeconds}:${msStart.padStart(2, '0')} --> ${endSeconds}:${msEnd.padStart(2, '0')}`);
+        lines.push(ts.word);              // Text content for this word/time block
         index++;
       }
-      
-      // Add blank line after last block per SRT standard
-      lines.push("");
     }
+    
+    // Add blank line separator after last block (SRT standard)
+    lines.push("");
     
     return lines.join("\n");
   }
 
-  /**
-   * Generate plain text format (words on separate lines)
-   */
   static generateText(text: string): string {
     const normalized = text.replace(/\s+/g, " ").trim();
-    // Words on separate lines for cleaner reading
     return normalized.split(" ").map(w => w).join("\n");
   }
 
-  /**
-   * Generate Markdown format with header and content
-   */
   static generateMarkdown(text: string, outputDir: string, wordTimestamps?: Array<{word: string; start: number; end: number}>): string {
     const hash = crypto.createHash("md5").update(text).digest("hex").slice(0, 8);
     const tsCount = wordTimestamps?.length || 0;
@@ -111,20 +81,9 @@ export class OutputFormatter {
     return `# Transcript Metadata\n\n- **Hash**: ${hash}\n- **Word Count**: ${tsCount} words\n\n${text}`;
   }
 
-  /**
-   * Save outputs to filesystem
-   */
   static async saveOutputs(results: FormatterResult, outputPath: string): Promise<void> {
-    const existsSync = (fs as any).existsSync || (() => false);
-    
     // Ensure directory exists
-    try {
-      if (!existsSync(outputPath)) {
-        await fs.mkdir(outputPath, { recursive: true });
-      }
-    } catch {
-      // Ignore filesystem errors
-    }
+    await fs.mkdir(outputPath, { recursive: true });
     
     // SRT output
     if (results.srt) {
@@ -146,5 +105,3 @@ export class OutputFormatter {
   }
 
 }
-
-export type { FormatterResult };

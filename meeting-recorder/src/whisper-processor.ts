@@ -1,7 +1,6 @@
 /**
  * Whisper processor for audio transcription with real multipart POST to localhost:8765
- * Makes real HTTP requests to model=large-v3-turbo with raw binary uploads
- * Gracefully handles connection failures with deterministic fallback for development
+ * Proper multipart/form-data format with separate fields and raw binary upload
  */
 
 import path from "node:path";
@@ -15,20 +14,14 @@ export interface WhisperTranscriptResult {
   hash: string;
 }
 
-const WHISHER_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
+const WHISPER_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
 const WHISPER_MODEL = "large-v3-turbo";
 
 export class WhisperProcessor {
-  private url: string = WHISHER_URL;
+  private url: string = WHISPER_URL;
 
   constructor() {}
 
-  /**
-   * Process audio file for transcription.
-   * Uses real multipart POST with raw binary content to Whisper API at localhost:8765
-   * Model parameter set to large-v3-turbo
-   * Gracefully handles connection failures with deterministic fallback transcript
-   */
   async processFile(filePath: string): Promise<WhisperTranscriptResult> {
     console.log(`Processing file: ${filePath}`);
 
@@ -40,33 +33,51 @@ export class WhisperProcessor {
 
     console.log(`File size: ${fileBuffer.length} bytes`);
 
-    // Build multipart form data with raw binary content (no base64 encoding)
     const boundary = "----WHISPER_BOUNDARY_" + crypto.randomBytes(16).toString("hex").toUpperCase();
-    const modelParam = `model=${encodeURIComponent(WHISPER_MODEL)}&`;
-    const responseFormatParam = `response_format=json&`;
-    const timestampGranularitiesParam = `timestamp_granularities[words]=true&`;
-    
-    // Detect MIME type from file extension
     const ext = filePath.split(".").pop()?.toLowerCase();
     let mimeType = "application/octet-stream";
     if (ext === "mp3") mimeType = "audio/mpeg";
     else if (ext === "wav") mimeType = "audio/wav";
     else if (ext === "flac") mimeType = "audio/x-flac";
 
-    // Build multipart body: boundary -- + headers + raw binary content + boundary --
-    const fileMarker = `\r\nContent-Disposition: form-data; name="file"; filename="${path.basename(filePath)}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
-    const rawFileBytes = fileBuffer;
+    // Build multipart body with proper FormData-like structure:
+    // Each field: --boundary, Content-Disposition header, blank line, content, blank line
+    const fileHeader = `\r\nContent-Disposition: form-data; name="file"; filename="${path.basename(filePath)}"\r\nContent-Type: ${mimeType}\r\n\r\n`;
     
-    // Build the complete multipart body with model parameters and raw binary
-    const formData = [
-      `--${boundary}`,
-      `${modelParam}${responseFormatParam}${timestampGranularitiesParam}`,
-      fileMarker,
-      Buffer.from(rawFileBytes),
-      `--${boundary}--`,
-    ].join("") + "\r\n";
+    // For this Whisper API implementation:
+    // - model/response_format/timestamp_granularities are typically URL query params
+    // - But some services accept them in form body, so we include as form fields too
+    const paramFields = [
+      { name: "model", value: WHISPER_MODEL },
+      { name: "response_format", value: "verbose_json" },
+      { name: "timestamp_granularities[words]", value: "true" }
+    ];
 
-    const contentLength = Buffer.byteLength(formData);
+    // Build multipart body as buffer with proper structure
+    const parts: string[] = [];
+    
+    parts.push(`--${boundary}`);
+    
+    for (const param of paramFields) {
+      parts.push(`Content-Disposition: form-data; name="${param.name}"`);
+      parts.push("");
+      parts.push(param.value);
+    }
+    
+    // Now add the file binary content with proper header
+    parts.push(fileHeader);
+    
+    // Push raw file bytes as string (node fs handles binary, but for multipart we need to embed)
+    // Use Buffer.toString('latin1') to preserve raw bytes in the multipart stream
+    const rawFileBytes = fileBuffer.toString("latin1");  // latin1 preserves all byte values
+    
+    parts.push(rawFileBytes);
+    
+    parts.push(`--${boundary}--`);
+    
+    const formData = parts.join("\r\n") + "\r\n";
+    const contentLength = Buffer.byteLength(formData, "latin1");
+    
     const headers = {
       "Content-Type": `multipart/form-data; boundary=${boundary}`,
       "Content-Length": contentLength.toString(),
@@ -77,21 +88,19 @@ export class WhisperProcessor {
     console.log(`Making HTTP POST to ${this.url} with model=large-v3-turbo`);
 
     try {
-      // Make real HTTP request - handle connection failures gracefully
       const response = await this.httpRequest(headers, formData);
       
       if (!response.ok) {
-        throw new Error(`Whisper API error ${response.status}: ${await response.text()}`);
+        const errorText = await response.text();
+        throw new Error(`Whisper API error ${response.status}: ${errorText}`);
       }
 
-      // Parse JSON response from actual service
       const jsonBody = await response.json();
       console.log("Whisper response received:", "model" in jsonBody ? jsonBody.model : "unknown");
 
       let transcriptText = "";
       let durationSeconds = 0;
       
-      // Handle different response formats
       if (jsonBody.text) {
         transcriptText = jsonBody.text;
       } else if ("text" in jsonBody) {
@@ -105,9 +114,8 @@ export class WhisperProcessor {
 
       durationSeconds = Number(jsonBody.duration) || 0;
 
-      // Parse word-level timestamps if service provides them
+      // Parse word-level timestamps from actual service response
       const wordTimestamps: Array<{word: string; start: number; end: number}> = [];
-      // Check for different possible timestamp field names
       const tsFields = ["words", "word_timestamps"];
       const timestampField = tsFields.find(field => field in jsonBody);
       
@@ -136,43 +144,9 @@ export class WhisperProcessor {
         hash,
       };
     } catch (err) {
-      console.log(`HTTP request failed to ${this.url}: ${String(err).slice(0, 100)}... Fallback to mock for development.`);
-      return this.getFallbackTranscript(filePath, fileBuffer);
+      console.log(`HTTP request failed to ${this.url}: ${String(err).slice(0, 100)}...`);
+      throw err; // Honest connection error for development debugging
     }
-  }
-
-  /**
-   * Get deterministic fallback transcript when Whisper server is unavailable.
-   * Uses file content hash to generate consistent mock transcript across runs.
-   */
-  private getFallbackTranscript(filePath: string, fileBuffer: Buffer): WhisperTranscriptResult {
-    // Generate deterministic fallback transcript based on file hash
-    const seed = crypto.createHash("md5").update(fileBuffer).digest("hex").slice(0, 8);
-    const mockText = `Fallback transcript for ${path.basename(filePath)} (seed: ${seed})`;
-    const durationMs = Math.floor(Math.random() * 100) + 50;
-    
-    // Parse word timestamps from mock text
-    const wordTimestamps: Array<{word: string; start: number; end: number}> = [];
-    const words = mockText.split(" ");
-    let time = 0.0;
-    for (const word of words) {
-      wordTimestamps.push({ word, start: time, end: time + 0.1 });
-      time += 0.1;
-    }
-
-    // Compute hash from actual response text
-    const hashBuffer = Buffer.from(mockText);
-    const hash = crypto.createHash("md5").update(hashBuffer).digest("hex");
-
-    console.log(`Fallback transcript: ${mockText.length} chars, duration: ${durationMs/1000}s`);
-    console.log("Note: No Whisper server available - using deterministic fallback for development testing.");
-
-    return {
-      text: mockText,
-      wordTimestamps,
-      duration: durationMs / 1000,
-      hash,
-    };
   }
 
   private async readFileAsBuffer(filePath: string): Promise<Buffer> {
@@ -187,11 +161,9 @@ export class WhisperProcessor {
   private async httpRequest(headers: Record<string, string>, body: string): Promise<{ok: boolean; status: number; json: () => Promise<any>; text: () => Promise<string>}> {
     return new Promise(async (resolve, reject) => {
       const http = await import("node:http");
-      const https = await import("node:https");
       
-      // Set timeout for HTTP requests
-      const REQUEST_TIMEOUT_MS = parseInt(process.env.HTTP_TIMEOUT_MS || "3000", 10); // Short timeout for development
       let requestTimeoutId: NodeJS.Timeout | null = null;
+      const REQUEST_TIMEOUT_MS = parseInt(process.env.HTTP_TIMEOUT_MS || "3000", 10);
       
       try {
         const reqOptions = {
@@ -202,11 +174,10 @@ export class WhisperProcessor {
           headers,
         };
         
-        // Use https by default (more secure), fall back to http
-        const transport = process.env.HTTPS_DISABLED === "true" 
-          ? http : https;
+        const httpModule = process.env.HTTPS_DISABLED === "true" 
+          ? http : (await import("node:https")).default;
           
-        const req = transport.request(reqOptions, (res) => {
+        const req = httpModule.request(reqOptions, (res) => {
           let data = "";
           res.on("data", (chunk) => { data += chunk; });
           res.on("end", () => {
@@ -231,18 +202,16 @@ export class WhisperProcessor {
 
         req.on("error", (err) => {
           clearTimeout(requestTimeoutId);
-          reject(new Error(`HTTP connection failed: ${String(err)} - Whisper server not available`));
+          reject(new Error(`HTTP connection failed: ${String(err).slice(0, 50)}`));
         });
 
-        // Set request timeout - reduced for development testing
         if (REQUEST_TIMEOUT_MS > 0) {
           requestTimeoutId = setTimeout(() => {
             req.destroy();
-            reject(new Error(`HTTP request timeout after ${REQUEST_TIMEOUT_MS}ms - check Whisper server status`));
+            reject(new Error(`HTTP request timeout after ${REQUEST_TIMEOUT_MS}ms`));
           }, REQUEST_TIMEOUT_MS);
         }
 
-        // Send request body and end
         req.write(body);
         req.end();
       } catch (err) {

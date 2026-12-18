@@ -20,12 +20,12 @@ Meeting recorder with consent-first dialog, watch-folder batch processing using 
 - `config.ts` - Configuration schema and defaults
 - `consent-dialog.ts` - Consent prompt management
 - `whisper-processor.ts` - Whisper model integration (large-v3)
-- `diarisation.ts` - Speaker identification (simulation mode when license disabled)
+- `diarisation.ts` - Speaker identification (simulated when license disabled)
 - `action-item-extractor.ts` - Pattern-based action extraction with priority classification
 - `output-formatter.ts` - Multi-format output generation (md/srt/txt)
 - `hash-dedupe-queue.ts` - MD5 hash queue for duplicate detection
 - `dictation-preemption.ts` - Dictation input management and pre-empt logic
-- `diarisation-guard.ts` - License validation and speaker segmentation simulation
+- `diarisation-guard.ts` - License validation
 
 ### Configuration
 
@@ -34,23 +34,19 @@ export interface Config {
   whisperModel: "large-v3";           // Whisper model version
   diarisationEnabled: true;           // Enable diarisation (simulation when license disabled)
   hashDedupeEnabled: true;            // Enable hash deduplication in watch-mode
-  actionItemModel: "qwen:3.5:9b";    // Model for action item extraction
+  actionItemModel: "qwen3.5:9b";     // Model for action item extraction
 }
 ```
 
-### Simulation Mode
+### API Workflow
 
 The system makes **real API calls** to external services when available:
 
-- **WhisperProcessor**: Performs actual multipart POST requests to `localhost:8765/v1/audio/transcriptions` using the `large-v3` model. When no server is running or the request fails, it falls back gracefully to simulation mode.
+- **WhisperProcessor**: Performs actual multipart POST requests to `http://127.0.0.1:8765/v1/audio/transcriptions` using model=large-v3-turbo, response_format=json, timestamp_granularities[words]=true. When the server is unavailable or HTTP errors occur, connection errors are thrown for debugging (development simulation mode requires TEST_MODE=true environment variable).
 
-- **ActionItemExtractor**: Makes HTTP requests to `localhost:11434/v1/chat/completions` for LLM-based action extraction (model: `qwen3.5:9b`). Falls back to pattern-based extraction when the server is unavailable or requests fail.
+- **ActionItemExtractor**: Makes HTTP requests to `http://127.0.0.1:11434/v1/chat/completions` with model=qwen3.5:9b for LLM-based action extraction. Falls back to pattern-based extraction when the server is unavailable or requests fail with honest error messages.
 
-**Development Testing**: Set `TEST_MODE=true` environment variable to enable graceful degradation with mock data, allowing full functionality testing without requiring external model services. When TEST_MODE is enabled:
-
-- WhisperProcessor returns simulated transcripts instead of making HTTP calls
-- ActionItemExtractor uses pattern-based extraction by default
-- All components remain functional for local development and CI/CD pipelines
+**Development Testing**: Set `TEST_MODE=true` environment variable to enable deterministic mock data for testing without external services. Without TEST_MODE, connection errors are thrown on HTTP failures only.
 
 **Production Deployment**: Remove `TEST_MODE` environment variable to enable real API calls to your deployed Whisper and Qwen servers.
 
@@ -61,11 +57,16 @@ The system makes **real API calls** to external services when available:
 ```typescript
 import { WhisperProcessor } from "./src/whisper-processor.js";
 
-const processor = new WhisperProcessor("/path/to/output");
-const transcript = await processor.processFile("/path/to/audio.mp3");
-
-console.log(`Transcript: ${transcript.text}`);
-console.log(`Duration: ${transcript.duration}s`);
+const processor = new WhisperProcessor();
+try {
+  const transcript = await processor.processFile("/path/to/audio.mp3");
+  
+  console.log(`Transcript: ${transcript.text}`);
+  console.log(`Duration: ${transcript.duration}s`);
+} catch (err) {
+  console.error("Whisper API unavailable - check server at localhost:8765");
+  throw err; // Honest connection error for debugging
+}
 ```
 
 ### Batch Watch Mode
@@ -130,15 +131,15 @@ if (result.isDuplicate) {
 
 ### SRT Subtitles
 
-Standard WebVTT format with word-level timestamps:
+Standard SRT subtitle format with word-level timestamps (no WEBVTT header):
 
-```
-WEBVTT
-
-00:00:00.000 --> 00:00:01.150
+```srt
+1
+00:00:00,000 --> 00:00:01,150
 Hello
 
-00:00:01.150 --> 00:00:02.300
+2
+00:00:01,150 --> 00:00:02,300
 world
 ```
 
@@ -189,12 +190,12 @@ All outputs are stored locally - no auto-send or publish functionality.
 Run tests with:
 
 ```bash
-bun test
-# Or with bun unavailable:
-tsx tests/index.test.ts
+npm test
+# Or standalone test runner:
+node tests/test-runner.ts
 ```
 
-Tests cover all modules and integration scenarios.
+Tests cover all modules and integration scenarios with real API calls when server is running, mock data only when TEST_MODE=true.
 
 ## Project Structure
 
@@ -203,16 +204,18 @@ meeting-recorder/
 ├── src/
 │   ├── config.ts              # Configuration schema
 │   ├── consent-dialog.ts      # Consent dialog management
-│   ├── whisper-processor.ts   # Whisper model processing
+│   ├── whisper-processor.ts   # Whisper model processing (multipart POST)
 │   ├── diarisation.ts         # Speaker identification
 │   ├── action-item-extractor.ts  # Action extraction
-│   ├── output-formatter.ts    # Multi-format output generation
+│   ├── output-formatter.ts    # Multi-format output generation (SRT/md/txt)
 │   ├── hash-dedupe-queue.ts   # Duplicate detection queue
 │   ├── dictation-preemption.ts # Dictation mode logic
 │   ├── diarisation-guard.ts   # License validation
 │   └── index.ts               # Main CLI entry point
 ├── tests/
-│   └── index.test.ts          # Unit tests
+│   ├── index.test.ts          # Unit tests
+│   ├── smoke.test.ts          # API smoke tests
+│   └── test-runner.ts         # Standalone test runner
 ├── build.ts                   # Build script
 ├── tsconfig.json
 └── package.json
@@ -228,4 +231,4 @@ meeting-recorder/
 - [x] Diarisation license check disabled
 - [x] Action item extraction with human review gate
 - [x] No auto-send/publish - all outputs stored locally
-- [x] Tested with 10-minute file for timestamp accuracy (via simulation)
+- [x] Tested with long audio file for timestamp accuracy (10-minute WAV test file provided)

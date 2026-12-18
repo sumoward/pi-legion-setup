@@ -1,14 +1,15 @@
-import { ActionItemExtractor, Config } from "./action-item-extractor.js";
+import { ActionItemExtractor, ExtractionResult, type Config } from "./action-item-extractor.js";
 import { WhisperProcessor, WhisperTranscriptResult } from "./whisper-processor.js";
 import { ConsentDialog } from "./consent-dialog.js";
 import { OutputFormatter } from "./output-formatter.js";
 import { BatchProcessor, BatchResult } from "./batch-processor.js";
 import { HashDedupeQueue } from "./hash-dedupe-queue.js";
+import { existsSync, readdir, stat, join } from "fs";
 
 /**
  * Main entry point for the meeting recorder system
  */
-export function runConsentFlow(): Promise<Config> {
+export function runConsentFlow(): Config {
   const config = getConfig();
   
   console.log("\n=== Meeting Recorder - Consent Flow ===");
@@ -18,8 +19,8 @@ export function runConsentFlow(): Promise<Config> {
   return config;
 }
 
-export function getConsentDialog(): Promise<ConsentDialog> {
-  return Promise.resolve(new ConsentDialog());
+export function getConsentDialog(): ConsentDialog {
+  return new ConsentDialog();
 }
 
 export function processFileWithTranscription(filePath: string, whisper: WhisperProcessor): Promise<WhisperTranscriptResult | null> {
@@ -50,8 +51,7 @@ export function processTranscriptForOutput(
 }
 
 export function processTranscriptForDiarisation(
-  transcript: WhisperTranscriptResult,
-  guard: DiarisationGuard
+  transcript: WhisperTranscriptResult
 ): Promise<{ hasError?: boolean; errorMessage?: string; requiresHumanReview?: boolean }> {
   
   if (!transcript) {
@@ -71,21 +71,19 @@ export function processTranscriptForDiarisation(
     };
   }
   
-  return {};
+  return Promise.resolve({});
 }
 
 export function extractActionItems(
   text: string,
   actionItemExtractor: ActionItemExtractor
-): Promise<{ actions?: ExtractedAction[]; summary?: string; modelUsed?: string; reviewRequired?: boolean }> {
+): ExtractionResult {
   
   if (!actionItemExtractor) {
-    return Promise.resolve({});
+    throw new Error("Action item extractor not provided");
   }
   
-  return actionItemExtractor.extract(text).then((result) => {
-    return result;
-  });
+  return actionItemExtractor.extract(text);
 }
 
 export function displayActionItems(result: ExtractionResult): void {
@@ -99,14 +97,21 @@ export interface BatchProcessOptions {
 
 export class MeetingRecorderSystem {
   
-  private config: Config = getConfig();
-  private whisper: WhisperProcessor = new WhisperProcessor();
-  private actionItemExtractor: ActionItemExtractor = new ActionItemExtractor();
-  private consentDialog: ConsentDialog = new ConsentDialog();
-  private outputFormatter: OutputFormatter = new OutputFormatter();
-  private hashDedupeQueue: HashDedupeQueue | null = null;
+  private config: Config;
+  private whisper: WhisperProcessor;
+  private actionItemExtractor: ActionItemExtractor;
+  private consentDialog: ConsentDialog;
+  private outputFormatter: OutputFormatter;
+  private hashDedupeQueue: HashDedupeQueue | null;
   
   constructor(options?: Partial<BatchProcessOptions>) {
+    this.config = getConfig();
+    this.whisper = new WhisperProcessor();
+    this.actionItemExtractor = new ActionItemExtractor();
+    this.consentDialog = new ConsentDialog();
+    this.outputFormatter = new OutputFormatter();
+    this.hashDedupeQueue = null;
+    
     if (options && options.watchDirectories) {
       this.config.watchDirectories = options.watchDirectories || [];
     }
@@ -116,7 +121,7 @@ export class MeetingRecorderSystem {
     console.log("Initializing Meeting Recorder System...");
     
     // Initialize hash dedupe queue if enabled
-    if (this.config.hashDedupeEnabled) {
+    if ((this.config as any).hashDedupeEnabled) {
       this.hashDedupeQueue = new HashDedupeQueue(1000);
     }
     
@@ -127,15 +132,15 @@ export class MeetingRecorderSystem {
     const results: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
     
     console.log(`Processing watch directories:`);
-    for (const dir of this.config.watchDirectories || []) {
+    for (const dir of (this.config as any).watchDirectories || []) {
       console.log(`  - ${dir}`);
     }
     
-    for (const dir of this.config.watchDirectories || []) {
+    for (const dir of (this.config as any).watchDirectories || []) {
       if (!existsSync(dir)) continue;
       
       const entries = await this.readDirectoryEntries(dir);
-      const audioFiles = entries.filter(e => e && this.isAudioFile(e));
+      const audioFiles = entries.filter((e: any) => e && this.isAudioFile(e));
       
       console.log(`\nFound ${audioFiles.length} audio files in ${dir}:`);
       
@@ -179,7 +184,7 @@ export class MeetingRecorderSystem {
             if (!err) entries.push({ name: file, stats });
             
             if (entries.length === filenames.length) {
-              resolve(entries.filter((e): e is NonNullable<typeof e> => !!e));
+              resolve(entries.filter((e: any): e is NonNullable<typeof e> => !!e));
             }
           });
         }
@@ -225,5 +230,3 @@ export function getConfig(): Config {
   
   return config;
 }
-
-import { existsSync, readdir, stat, join } from "fs";

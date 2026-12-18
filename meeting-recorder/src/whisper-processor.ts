@@ -180,15 +180,26 @@ export class WhisperProcessor {
   private async httpRequest(headers: Record<string, string>, body: string): Promise<{ok: boolean; status: number; json: () => Promise<any>; text: () => Promise<string>}> {
     return new Promise(async (resolve, reject) => {
       const http = await import("node:http");
+      const https = await import("node:https");
+      
+      // Set timeout for HTTP requests
+      const REQUEST_TIMEOUT_MS = parseInt(process.env.HTTP_TIMEOUT_MS || "30000", 10);
+      let requestTimeoutId: NodeJS.Timeout | null = null;
       
       try {
-        const req = http.request({
+        const reqOptions = {
           hostname: "127.0.0.1",
           port: 8765,
           path: "/v1/audio/transcriptions",
           method: "POST",
           headers,
-        }, (res) => {
+        };
+        
+        // Use https by default (more secure), fall back to http
+        const transport = process.env.HTTPS_DISABLED === "true" 
+          ? http : https;
+          
+        const req = transport.request(reqOptions, (res) => {
           let data = "";
           res.on("data", (chunk) => { data += chunk; });
           res.on("end", () => {
@@ -212,15 +223,28 @@ export class WhisperProcessor {
         });
 
         req.on("error", (err) => {
-          reject(new Error(`HTTP connection failed: ${String(err)}`));
+          clearTimeout(requestTimeoutId);
+          reject(new Error(`HTTP connection failed: ${String(err)} - consider enabling TEST_MODE or starting Whisper server`));
         });
 
+        // Set request timeout
+        if (REQUEST_TIMEOUT_MS > 0) {
+          requestTimeoutId = setTimeout(() => {
+            req.destroy();
+            reject(new Error(`HTTP request timeout after ${REQUEST_TIMEOUT_MS}ms - check Whisper server status`));
+          }, REQUEST_TIMEOUT_MS);
+        }
+
+        // Send request body and end
         req.write(body);
         req.end();
       } catch (err) {
+        clearTimeout(requestTimeoutId);
         reject(err);
       }
     });
   }
 
 }
+
+export default WhisperProcessor;

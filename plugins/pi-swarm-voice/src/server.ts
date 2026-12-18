@@ -10,6 +10,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import { parseVoiceCommand } from "./voice.ts";
+export { parseVoiceCommand, postAudioToTranscription } from "./voice.ts";
 
 const APP_URI = "ui://pi-swarm-voice/app.html";
 const RESOURCE_MIME = "text/html;profile=mcp-app";
@@ -338,38 +340,8 @@ export function parseNaturalDispatch(
   rawInput: string,
   fallbackTarget: TargetRole = "lead"
 ): { target: TargetRole; task: string; matchedPrefix: boolean } {
-  const trimmed = rawInput.trim();
-  if (!trimmed) {
-    return { target: fallbackTarget, task: "", matchedPrefix: false };
-  }
-
-  const patterns: Array<{ role: TargetRole; regex: RegExp }> = [
-    {
-      role: "worker1",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:worker\s*(?:1|one)|w1)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "worker2",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:worker\s*(?:2|two)|w2)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "lead",
-      regex: /^(?:to\s+|hey\s+|tell\s+|ask\s+)?(?:lead|leader|architect|main)\s*[,:\-–]?\s+(.+)$/i,
-    },
-    {
-      role: "shell",
-      regex: /^(?:to\s+|hey\s+|run\s+in\s+|in\s+)?(?:shell|bash|terminal|tests?)\s*[,:\-–]?\s+(.+)$/i,
-    },
-  ];
-
-  for (const p of patterns) {
-    const m = trimmed.match(p.regex);
-    if (m && m[1]?.trim()) {
-      return { target: p.role, task: m[1].trim(), matchedPrefix: true };
-    }
-  }
-
-  return { target: fallbackTarget, task: trimmed, matchedPrefix: false };
+  const r = parseVoiceCommand(rawInput, { fallbackTarget });
+  return { target: r.target, task: r.task ?? "", matchedPrefix: r.matchedPrefix };
 }
 
 function buildManualFallbacks(

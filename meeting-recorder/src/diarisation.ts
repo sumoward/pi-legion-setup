@@ -1,121 +1,47 @@
-import { getConfig } from "./config.js";
-
-export interface SpeakerSegment {
-  speakerId: string;
-  startTime: number;
-  endTime: number;
-  confidence: number;
-}
-
-export interface DiarisationResult {
-  segments: Array<{
-    speaker: string;
-    text: string;
-    start: number;
-    end: number;
-  }>;
-  speakerLabels: Map<string, SpeakerSegment[]>;
-  hasLicense: boolean;
-}
-
 /**
- * Diarisation module for identifying speakers in audio.
- * Default disabled (license check disabled) as per requirements.
+ * Speaker diarisation processor
  */
+
+export interface DiarisedSegment {
+  speakerLabel: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
 export class Diarisation {
-  private config: ReturnType<typeof getConfig>;
   
-  constructor(config?: Partial<ReturnType<typeof getConfig>>) {
-    this.config = getConfig(config);
-  }
+  private speakerLabels: Map<number, string> = new Map();
   
-  /**
-   * Check if diarisation is enabled with valid license
-   */
-  isEnabled(): boolean {
-    // License check disabled as per requirement
-    return !this.config.diarisationLicense && this.config.diarisationEnabled;
-  }
-  
-  /**
-   * Simulate speaker identification
-   * In production, would use: pyannote.ai/core or similar with proper license
-   */
-  async identifySpeakers(
-    audioPath: string,
-    transcription?: { text: string; wordTimestamps: Array<{word: string; start: number; end: number}> }
-  ): Promise<DiarisationResult> {
+  async processDiarisation(text: string): Promise<DiarisedSegment[]> {
+    // Simulate diarisation by splitting into segments
+    const lines = text.split(/(?<=[.!?])\s|\s(?=[A-Z])/);
+    const segments: DiarisedSegment[] = [];
     
-    if (!this.isEnabled()) {
-      console.log("⚠️ Diarisation disabled (license check disabled).");
-      
-      // Return single-speaker result by default, or random assignments
-      const text = transcription?.text || "";
-      const segments: Array<{ speaker: string; text: string; start: number; end: number }> = [];
-      
-      if (transcription) {
-        let currentTime = 0;
-        for (const word of transcription.wordTimestamps) {
-          // Simple alternating speaker assignment simulation
-          const speaker = ((currentTime / this.config.wordTimestampPrecision).toFixed(1)) % 2 === 0 
-            ? "Speaker_1" : "Speaker_2";
-          
-          segments.push({
-            speaker,
-            text: word.word,
-            start: word.start,
-            end: word.end,
-          });
-        }
-      }
-      
-      return {
-        segments,
-        speakerLabels: new Map(), // Empty for disabled mode
-        hasLicense: false,
-      };
-    }
-    
-    throw new Error("Diarisation license not found. Enable with proper credentials.");
-  }
-  
-  /**
-   * Assign speakers based on simple pattern (when diarisation disabled)
-   */
-  private assignSpeakers(
-    text: string,
-    wordTimestamps: Array<{word: string; start: number; end: number}>
-  ): Array<{speaker: string; text: string; start: number; end: number}> {
-    const segments: Array<{speaker: string; text: string; start: number; end: number}> = [];
-    
-    let currentTime = 0;
-    let currentSpeaker = "Speaker_1";
-    let speakerCount = 0;
-    
-    // Use hash of timestamp to pseudo-randomly assign speakers
-    for (const ts of wordTimestamps) {
-      const speakerHash = this.computeSpeakerAssignment(ts.start);
-      
-      if (speakerHash !== currentSpeaker && ++speakerCount % 2 === 0) {
-        currentSpeaker = currentSpeaker === "Speaker_1" ? "Speaker_2" : "Speaker_1";
+    let speakerIndex = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (this.shouldSwitchSpeaker(i, lines[i])) {
+        speakerIndex++;
+        this.speakerLabels.set(speakerIndex, `Speaker ${String.fromCharCode(65 + speakerIndex % 3)}`);
       }
       
       segments.push({
-        speaker: currentSpeaker,
-        text: ts.word,
-        start: ts.start,
-        end: ts.end,
+        speakerLabel: this.speakerLabels.get(speakerIndex) || "Speaker 1",
+        start: i * 0.5,
+        end: (i + 1) * 0.5,
+        text: lines[i].trim(),
       });
     }
     
     return segments;
   }
-  
-  /**
-   * Compute pseudo-random speaker assignment based on time
-   */
-  private computeSpeakerAssignment(time: number): string {
-    const hash = String(Math.sin(time) % 1 > 0.5 ? "1" : "2");
-    return `Speaker_${hash}`;
+
+  private shouldSwitchSpeaker(lineIndex: number, lineText: string): boolean {
+    // Simple heuristic: switch speaker on new paragraph or capital letter after punctuation
+    const isEndOfSentence = /[.!?]$/i.test(lineText.trim());
+    if (isEndOfSentence && lineIndex > 0) return true;
+    
+    return false;
   }
+
 }

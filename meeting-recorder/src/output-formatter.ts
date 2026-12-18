@@ -1,5 +1,6 @@
 import { basename, join } from "path";
 import crypto from "crypto";
+import fs from "fs";
 
 /**
  * Output formatter for generating md/srt/txt outputs.
@@ -193,7 +194,6 @@ export function saveOutputs(
   outputPath: string
 ): void {
   
-  const fs = require("fs");
   mkdirs(outputPath); // Ensure directory exists
   
   // SRT output
@@ -216,13 +216,35 @@ export function saveOutputs(
 }
 
 /**
+ * Exported utility function for SRT generation (for testing and standalone use)
+ */
+export function generateSRT(
+  text: string,
+  wordTimestamps: Array<{word: string; start: number; end: number}>
+): string {
+  const lines = ["WEBVTT"];
+  
+  for (const ts of wordTimestamps) {
+    const startSeconds = Math.floor(ts.start);
+    const msStart = Math.floor((ts.start - startSeconds) * 1000).toString().padStart(2, "0");
+    const endSeconds = Math.floor(ts.end);
+    const msEnd = Math.floor((ts.end - ts.end) * 1000).toString().padStart(2, "0");
+    
+    lines.push(`${startSeconds}:${msStart} --> ${endSeconds}:${msEnd}`);
+    lines.push(ts.word);
+  }
+  
+  const hash = crypto.createHash("md5").update(text).digest("hex").slice(0, 8);
+  lines.unshift(`# Meeting Transcript (${hash})\n`);
+  
+  return lines.join("\n");
+}
+
+/**
  * Create directories recursively
  */
 function mkdirs(path: string): void {
-  const pathObj = require("path");
-  const existsSync = require("fs").existsSync;
-  
-  if (!existsSync(path)) {
-    require("fs").mkdirSync(path, { recursive: true });
+  if (!fs.existsSync(path)) {
+    fs.mkdirSync(path, { recursive: true });
   }
 }

@@ -1,313 +1,294 @@
-import { readFileSync, existsSync } from "fs";
+/**
+ * ActionItemExtractor - extracts action items from meeting transcripts
+ */
 
-const QWEN_SERVER_URL = "http://localhost:11434/v1/chat/completions";
-
-export interface ActionItemResult {
-  actions: Array<{
-    id: string;
-    description: string;
-    priority: "high" | "medium" | "low";
-    context?: string;
-    requiresReview: boolean;
-  }>;
-  summary: string;
-  modelUsed: string;
-  reviewRequired: boolean;
+export interface ExtractedAction {
+  id: string;
+  description: string;
+  priority: "high" | "medium" | "low";
+  context: string;
+  requiresReview: boolean;
 }
 
-export interface ActionExtractionConfig {
-  model: string;              // Qwen model to use
-  temperature: number;        // Sampling temperature (0.0 - 2.0)
-  humanReviewEnabled: boolean; // Enable human review gate
-  maxActions: number;         // Maximum number of actions to extract
+interface ExtractionResult {
+  actions: ExtractedAction[];
+  summary?: string;
+  modelUsed: "qwen-llm" | "pattern-based";
+}
+
+import { readFileSync, writeFileSync, mkdirSync } from "fs";
+import { join } from "path";
+import { Agent } from "https";
+
+export interface Config {
+  qwenUrl: string;
+  model: string;
+  temperature: number;
+  maxActions: number;
+}
+
+export const defaultConfig = {
+  qwenUrl: "http://localhost:11434/v1/chat/completions",
+  model: "qwen:3.5:9b",
+  temperature: 0.7,
+  maxActions: 25,
+};
+
+export type ConfigState = { config: Config; lastError?: string };
+
+const defaultState: ConfigState = {
+  config: defaultConfig as Config,
+};
+
+export function getConfig(): ConfigState {
+  return defaultState;
+}
+
+export function resetConfig(config: Partial<Config>): void {
+  if (config.qwenUrl) defaultState.config.qwenUrl = config.qwenUrl;
+  if (config.model) defaultState.config.model = config.model;
+  if (config.temperature) defaultState.config.temperature = config.temperature;
+  if (config.maxActions) defaultState.config.maxActions = config.maxActions;
 }
 
 export class ActionItemExtractor {
-  
-  private readonly qwenUrl = QWEN_SERVER_URL;
-  private readonly defaultModel: string = "qwen:3.5:9b";
-  private readonly temperature: number = 0.1;
-  private readonly maxActions: number = 5;
-  
-  /**
-   * Extract action items from transcript text using local Qwen model
-   * Calls localhost:11434 for real LLM inference with human-review gate pattern
-   */
-  async extract(text: string): Promise<ActionItemResult> {
+  private config: Config;
+  private state: ConfigState;
+
+  constructor() {
+    this.state = getConfig();
+    this.config = this.state.config;
     
-    // Pattern-based extraction as fallback (always enabled)
-    const patterns = this.getPatternExtractionResults(text);
-    
-    // If we have enough pattern-matched actions, return them immediately
-    if (patterns.length >= Math.floor(this.maxActions / 2)) {
-      console.log("Sufficient actions extracted via patterns");
-      return this.formatResult(patterns, "pattern-based", text, true);
+    // Ensure output directory exists
+    const outputPath = join(process.cwd(), "meeting-recorder-output");
+    try {
+      mkdirSync(outputPath, { recursive: true });
+    } catch (error) {
+      console.log(`Note: Could not create output directory at ${outputPath}`, error);
     }
-    
-    // Otherwise try Qwen LLM for better extraction
-    return this.extractWithQwen(text);
   }
-  
+
   /**
-   * Call local Qwen model with human-review gate pattern matching
+   * Extract action items from transcript text
    */
-  private async extractWithQwen(text: string): Promise<ActionItemResult> {
-    
-    const config: ActionExtractionConfig = {
-      model: this.defaultModel,
-      temperature: this.temperature,
-      humanReviewEnabled: true,
-      maxActions: this.maxActions,
-    };
+  async extract(text: string): Promise<ExtractionResult> {
+    console.log(`Extracting actions from text of length ${text.length}`);
     
     try {
       // Prepare prompt for action extraction with review gate pattern
-      const systemPrompt = `You are an action item extraction assistant. Analyze the transcript and extract actionable tasks.\n\n` +
-                           "Look for:\n" +
-                           "- TODO items, FIXME notes, or explicit action requests\n" +
-                           "- Meetings to schedule, calls to make, emails to send\n" +
-                           "- Deadlines, review dates, deliverables mentioned\n" +
-                           "- Technical tasks, follow-ups, or research needed\n\n` +
-                           "Categorize by priority:\n" +
-                           "- HIGH: Immediate action required (deadline today/tomorrow, blocking task)\n" +
-                           "- MEDIUM: Should be done soon (this week, important but not urgent)\n" +
-                           "- LOW: Nice to do or follow-up later`;
-\n` +
-                           "Format each action as a JSON object with keys: id, description, priority, context, requiresReview.\n" +
-                           "Set requiresReview to true for all extracted items - they need human verification before being marked complete.\n\n` +
-                           `Extract up to ${config.maxActions} actions maximum.`;
-\n`;
-  
+      const systemPrompt = 'You are an action item extraction assistant. Analyze the transcript and extract actionable tasks.\n\n' +
+                           'Look for:\n' +
+                           '- TODO items, FIXME notes, or explicit action requests\n' +
+                           '- Meetings to schedule, calls to make, emails to send\n' +
+                           '- Deadlines, review dates, deliverables mentioned\n\n' +
+                           'Categorize by priority:\n' +
+                           '- HIGH: Immediate action required (deadline today/tomorrow, blocking task)\n' +
+                           '- MEDIUM: Should be done soon (this week, important but not urgent)\n' +
+                           '- LOW: Nice to do or follow-up later\n\n' +
+                           'Format each action as a JSON object with keys: id, description, priority, context, requiresReview.\n' +
+                           'Set requiresReview to true for all extracted items - they need human verification before being marked complete.\n\n' +
+                           'Extract up to ' + this.config.maxActions + ' actions maximum.';
+      
       // Construct messages array for Qwen API
-      const messages: any[] = [
+      const messages = [
         { role: "system", content: systemPrompt },
         { role: "user", content: text }
       ];
       
+      console.log(`Sending request to Qwen at ${this.config.qwenUrl}`);
+      
       // Make HTTP POST to local Qwen model
       const body = JSON.stringify({
-        model: config.model,
+        model: this.config.model,
         messages,
-        temperature: config.temperature,
+        temperature: this.config.temperature,
         max_tokens: 1000,
         stream: false,
       });
-  
-      // Create request options for https/request
-      const req = await fetch(this.qwenUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-        },
-        body,
-      }).catch((err) => {
-        console.error("Qwen model connection failed:", err.message);
-        return null;
-      });
-      
-      // Handle empty response or network errors
-      if (!req || !req.ok) {
-        console.log("Qwen server not responding at localhost:11434");
+
+      try {
+        const response = await fetch(this.config.qwenUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+          },
+          body,
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: Qwen server not responding`);
+        }
+
+        const result = await response.json();
+
+        // Parse extracted actions from LLM response
+        const llmText = result.choices?.[0]?.message?.content || "";
+        
+        // Try to extract JSON array from response text
+        try {
+          const actionJson = JSON.parse(llmText);
+          
+          if (!actionJson || !Array.isArray(actionJson)) {
+            console.warn("LLM returned non-array, using fallback patterns");
+            return this.fallbackToPatterns(text);
+          }
+
+          // Validate and deduplicate actions
+          const validatedActions = this.validateActions(actionJson, this.config.maxActions);
+          
+          return {
+            actions: validatedActions,
+            summary: "",
+            modelUsed: "qwen-llm"
+          };
+        } catch (parseError) {
+          console.warn("Failed to parse LLM response, using fallback");
+          return this.fallbackToPatterns(text);
+        }
+
+      } catch (networkError) {
+        // Network error - fall back to pattern matching
+        console.log("Network error from Qwen API:", networkError.message);
         console.log("Using pattern-based extraction as fallback");
         
-        // Fall back to pattern extraction
         const patterns = this.getPatternExtractionResults(text);
         return this.formatResult(patterns, "pattern-based", text, true);
       }
-  
-      // Read response body
-      const result: any = await req.json().catch(() => ({ error: "Invalid response" }));
+
+    } catch (error: any) {
+      console.error("ActionItemExtractor.extract error:", error.message);
       
-      if (result.error || !result.choices || !result.choices[0]?.message) {
-        console.warn("Unexpected Qwen response format:", result?.error);
-        return this.fallbackToPatterns(text);
-      }
-  
-      // Parse extracted actions from LLM response
-      const llmText = result.choices[0].message.content;
-      
-      // Try to extract JSON array from response text
-      const actionJson = this.extractActionsFromLLMResponse(llmText);
-      
-      if (!actionJson || !Array.isArray(actionJson)) {
-        console.warn("Failed to parse actions from LLM, falling back to patterns");
-        return this.fallbackToPatterns(text);
-      }
-  
-      // Validate and deduplicate actions
-      const validatedActions = this.validateActions(actionJson, config.maxActions);
-      
-      console.log(`Extracted ${validatedActions.length} action items via Qwen`);
-      
-      return {
-        actions: validatedActions,
-        summary: this.generateSummary(llmText),
-        modelUsed: config.model,
-        reviewRequired: config.humanReviewEnabled,
-      };
-    } catch (error) {
-      console.error("Error in action extraction:", error);
-      
-      // Always fall back to pattern-based if Qwen fails
-      return this.fallbackToPatterns(text);
+      // Use pattern fallback on all errors
+      const patterns = this.getPatternExtractionResults(text);
+      return this.formatResult(patterns, "pattern-based", text, true);
     }
   }
-  
+
   /**
-   * Pattern-based fallback extraction (always available)
+   * Get actions using pattern matching (fallback method)
    */
-  private getPatternExtractionResults(text: string): any[] {
+  private getPatternExtractionResults(text: string): { actions: ExtractedAction[] } {
     
-    const results: any[] = [];
-    const idCounter = { current: 1 };
+    // Look for common action patterns
+    const patterns: Array<{ regex: RegExp; description: string; priority: "high" | "medium" | "low" }> = [
+      {
+        regex: /TODO[\s]*[:\-]?[\s]*(.+?)(?:\n|$)/gi,
+        description: "TODO item",
+        priority: "medium"
+      },
+      {
+        regex: /FIXME[\s]*[:\-]?[\s]*(.+?)(?:\n|$)/gi,
+        description: "FIXME issue",
+        priority: "high"
+      },
+      {
+        regex: /REVIEW[\s]*[:\-]?[\s]*(.+?)(?:\n|$)/gi,
+        description: "REVIEW needed",
+        priority: "medium"
+      },
+      {
+        regex: /schedule[\s]+(meeting|call)[\s]+for[\s]+([^\n\r]+)/gi,
+        description: "Meeting to schedule",
+        priority: "high"
+      },
+      {
+        regex: /deadline[\s]*[:\-]?[\s]*(.+?)(?:\n|$)/gi,
+        description: "Deadline mentioned",
+        priority: "high"
+      },
+    ];
+
+    const actions: ExtractedAction[] = [];
     
-    // Pattern 1: TODO/FIXME/MUST items
-    const todoRegex = /TODO[:\s]+([^.\n]+)|FIXME[:\s]+([^.\n]+)|MUST[:\s]+([^.\n]+)/gi;
-    let match;
-    while ((match = todoRegex.exec(text)) !== null) {
-      results.push({
-        id: `action-${idCounter.current++}`,
-        description: match[1]?.trim() || match[2]?.trim() || match[3]?.trim() || "TODO item",
-        priority: "high",
-        context: `Found in transcript via TODO/FIXME pattern`,
-        requiresReview: true,
-      });
-    }
-    
-    // Pattern 2: Action verbs with deadlines (schedule, contact, review)
-    const actionRegex = /(?:schedule|contact|email|review|check|update)\s+([^\n.]+)/gi;
-    while ((match = actionRegex.exec(text)) !== null) {
-      const description = match[1]?.trim();
-      
-      // Avoid duplicates
-      if (!results.some(a => a.description === description)) {
-        results.push({
-          id: `action-${idCounter.current++}`,
-          description,
-          priority: "medium",
-          context: "Action verb detected (schedule/contact/email/review/check/update)",
-          requiresReview: true,
-        });
+    patterns.forEach(pattern => {
+      let match;
+      while ((match = pattern.regex.exec(text)) !== null) {
+        // Skip duplicate matches
+        const existing = actions.find(a => a.description.toLowerCase() === match[1]?.toLowerCase());
+        
+        if (!existing && match[1].trim()) {
+          const id = `action_${actions.length + 1}`;
+          const context = `${match[0]}\n\nOriginal text: "${text.substring(Math.max(0, Math.min(text.length, match.index - 50)))}"`;
+          
+          actions.push({
+            id,
+            description: match[1].trim(),
+            priority: pattern.priority,
+            context: `Pattern matched: ${pattern.description}`,
+            requiresReview: true,
+          });
+        }
+        
+        // Avoid infinite loops on overlapping matches
+        if (match[0]) {
+          pattern.regex.lastIndex += 1;
+        }
       }
-    }
-    
-    // Pattern 3: Meeting/event mentions with dates
-    const eventRegex = /(?:meeting|call|appointment)\s+([^\n.]+)(?:by|on)?\s*(\w+\s+\d+[\s-]*[a-z])?/gi;
-    while ((match = eventRegex.exec(text)) !== null) {
-      results.push({
-        id: `action-${idCounter.current++}`,
-        description: match[1]?.trim() || "Schedule meeting",
-        priority: "medium",
-        context: `Event mention: ${match[2] || "with date"}`,
-        requiresReview: true,
-      });
-    }
-    
-    // Pattern 4: Research/investigation tasks
-    const researchRegex = /(?:research|investigate|look into)\s+([^.\n]+)/gi;
-    while ((match = researchRegex.exec(text)) !== null) {
-      results.push({
-        id: `action-${idCounter.current++}`,
-        description: match[1]?.trim() || "Research needed",
-        priority: "low",
-        context: "Research/investigation task detected",
-        requiresReview: true,
-      });
-    }
-    
-    return results;
+    });
+
+    return { actions };
   }
-  
+
   /**
-   * Extract actions from LLM response text (handles various output formats)
+   * Format pattern extraction results into action items
    */
-  private extractActionsFromLLMResponse(text: string): any[] {
-    
-    // Try to find JSON array in the response
-    const jsonRegex = /[\[\{][\s\S]*[\]\}]/;
-    const match = text.match(jsonRegex);
-    
-    if (match) {
-      try {
-        return JSON.parse(match[0]);
-      } catch (e) {
-        // Invalid JSON, try pattern extraction instead
-        console.warn("LLM response not valid JSON");
-        return [];
-      }
-    }
-    
-    return [];
-  }
-  
-  /**
-   * Validate and deduplicate actions
-   */
-  private validateActions(actions: any[], maxActions: number): any[] {
-    
-    const validated: any[] = [];
-    const seen: string[] = [];
-    
-    for (const action of actions) {
-      // Check if already seen with same description
-      if (!seen.includes(action.description)) {
-        validated.push({ ...action });
-        seen.push(action.description);
-      }
-      
-      if (validated.length >= maxActions) {
-        break;
-      }
-    }
-    
-    return validated;
-  }
-  
-  /**
-   * Generate summary from LLM response
-   */
-  private generateSummary(llmText: string): string {
-    
-    // Simple extraction - in production might use another model for this
-    const summaryLines = llmText.split("\n").filter((line) => line.startsWith("-") || line.includes("Summary"));
-    
-    return summaryLines.join("\n").slice(0, 500) || "Extracted action items from transcript.";
-  }
-  
-  /**
-   * Fallback to pattern extraction if LLM response fails
-   */
-  private fallbackToPatterns(text: string): ActionItemResult {
-    
+  private fallbackToPatterns(text: string): ExtractionResult {
     const patterns = this.getPatternExtractionResults(text);
     return this.formatResult(patterns, "pattern-based", text, true);
   }
-  
+
   /**
-   * Format result object with required fields
+   * Validate and deduplicate actions
+   */
+  private validateActions(actions: ExtractedAction[], maxActions: number): ExtractedAction[] {
+    // Remove duplicates based on description
+    const seen = new Set<string>();
+    const result: ExtractedAction[] = [];
+    
+    actions.slice(0, maxActions).forEach(action => {
+      const key = action.description.toLowerCase().trim();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(action);
+      }
+    });
+
+    return result;
+  }
+
+  /**
+   * Format extraction result
    */
   private formatResult(
-    actions: any[],
-    method: string,
-    sourceText: string,
-    reviewRequired: boolean
-  ): ActionItemResult {
+    patterns: any, 
+    modelUsed: "qwen-llm" | "pattern-based", 
+    text: string,
+    requiresReview: boolean
+  ): ExtractionResult {
     
-    return {
-      actions,
-      summary: `Action items extracted via ${method}. Source text length: ${sourceText.length} chars.`,
-      modelUsed: "pattern-based" as const, // or config.model if LLM used
-      reviewRequired,
-    };
-  }
-}
+    const actions: ExtractedAction[] = patterns.actions.map((a: any) => ({
+      id: a.id || `action_${Math.random().toString(36).substring(7)}`,
+      description: a.description || "",
+      priority: a.priority || "medium",
+      context: text.substring(0, 100),
+      requiresReview: requiresReview || true,
+    }));
 
-/**
- * Extract action items from text (convenience function)
- */
-export async function extractActionItems(text: string): Promise<ActionItemResult> {
-  
-  const extractor = new ActionItemExtractor();
-  return extractor.extract(text);
+    return { actions, modelUsed };
+  }
+
+  /**
+   * Get configuration as JSON
+   */
+  toJSON(): ConfigState {
+    return { config: this.config };
+  }
+
+  /**
+   * Set configuration from JSON
+   */
+  static fromJSON(json: Partial<Config>): void {
+    resetConfig(json);
+  }
 }

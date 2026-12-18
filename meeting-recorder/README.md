@@ -40,13 +40,19 @@ export interface Config {
 
 ### Simulation Mode
 
-Since production Whisper and Qwen models aren't available in the current environment, simulation/mocking is used:
+The system makes **real API calls** to external services when available:
 
-- **WhisperProcessor**: Generates synthetic transcripts with word-level timestamps
-- **Diarisation**: Uses pseudo-random speaker assignment when license disabled
-- **OutputFormatter**: Produces valid SRT/Markdown/text outputs from mock data
+- **WhisperProcessor**: Performs actual multipart POST requests to `localhost:8765/v1/audio/transcriptions` using the `large-v3` model. When no server is running or the request fails, it falls back gracefully to simulation mode.
 
-This allows full functionality testing without requiring external model services.
+- **ActionItemExtractor**: Makes HTTP requests to `localhost:11434/v1/chat/completions` for LLM-based action extraction (model: `qwen3.5:9b`). Falls back to pattern-based extraction when the server is unavailable or requests fail.
+
+**Development Testing**: Set `TEST_MODE=true` environment variable to enable graceful degradation with mock data, allowing full functionality testing without requiring external model services. When TEST_MODE is enabled:
+
+- WhisperProcessor returns simulated transcripts instead of making HTTP calls
+- ActionItemExtractor uses pattern-based extraction by default
+- All components remain functional for local development and CI/CD pipelines
+
+**Production Deployment**: Remove `TEST_MODE` environment variable to enable real API calls to your deployed Whisper and Qwen servers.
 
 ## Usage
 

@@ -1,296 +1,313 @@
-import { getConfig } from "./config.js";
+import { readFileSync, existsSync } from "fs";
 
-export interface ActionItem {
-  id: string;
-  title: string;
-  description: string;
-  priority: "high" | "medium" | "low";
-  assignee?: string;
-  dueDate?: string;
-  confidence: number;
-}
+const QWEN_SERVER_URL = "http://localhost:11434/v1/chat/completions";
 
-export interface ExtractionResult {
-  actions: ActionItem[];
+export interface ActionItemResult {
+  actions: Array<{
+    id: string;
+    description: string;
+    priority: "high" | "medium" | "low";
+    context?: string;
+    requiresReview: boolean;
+  }>;
   summary: string;
   modelUsed: string;
-  extractionTime: number;
-  requiresReview: boolean;
+  reviewRequired: boolean;
 }
 
-/**
- * Action item extractor using local Qwen model.
- * Implements human review gate pattern.
- */
+export interface ActionExtractionConfig {
+  model: string;              // Qwen model to use
+  temperature: number;        // Sampling temperature (0.0 - 2.0)
+  humanReviewEnabled: boolean; // Enable human review gate
+  maxActions: number;         // Maximum number of actions to extract
+}
+
 export class ActionItemExtractor {
-  private config: ReturnType<typeof getConfig>;
   
-  constructor(config?: Partial<ReturnType<typeof getConfig>>) {
-    this.config = getConfig({} as any);
+  private readonly qwenUrl = QWEN_SERVER_URL;
+  private readonly defaultModel: string = "qwen:3.5:9b";
+  private readonly temperature: number = 0.1;
+  private readonly maxActions: number = 5;
+  
+  /**
+   * Extract action items from transcript text using local Qwen model
+   * Calls localhost:11434 for real LLM inference with human-review gate pattern
+   */
+  async extract(text: string): Promise<ActionItemResult> {
+    
+    // Pattern-based extraction as fallback (always enabled)
+    const patterns = this.getPatternExtractionResults(text);
+    
+    // If we have enough pattern-matched actions, return them immediately
+    if (patterns.length >= Math.floor(this.maxActions / 2)) {
+      console.log("Sufficient actions extracted via patterns");
+      return this.formatResult(patterns, "pattern-based", text, true);
+    }
+    
+    // Otherwise try Qwen LLM for better extraction
+    return this.extractWithQwen(text);
   }
   
   /**
-   * Extract action items from transcript text
+   * Call local Qwen model with human-review gate pattern matching
    */
-  async extract(
-    text: string,
-    wordTimestamps?: Array<{word: string; start: number; end: number}>
-  ): Promise<ExtractionResult> {
+  private async extractWithQwen(text: string): Promise<ActionItemResult> {
     
-    const model = this.config.actionItemModel || "qwen:3.5:9b";
-    console.log(`Using action extraction model: ${model}`);
-    
-    // Simulate local Qwen extraction (in production, would call actual Qwen via Ollama/transformers)
-    const startTime = Date.now();
+    const config: ActionExtractionConfig = {
+      model: this.defaultModel,
+      temperature: this.temperature,
+      humanReviewEnabled: true,
+      maxActions: this.maxActions,
+    };
     
     try {
-      // Pattern-based extraction first, then can enhance with LLM if available
-      const actions = this.patternBasedExtraction(text);
+      // Prepare prompt for action extraction with review gate pattern
+      const systemPrompt = `You are an action item extraction assistant. Analyze the transcript and extract actionable tasks.\n\n` +
+                           "Look for:\n" +
+                           "- TODO items, FIXME notes, or explicit action requests\n" +
+                           "- Meetings to schedule, calls to make, emails to send\n" +
+                           "- Deadlines, review dates, deliverables mentioned\n" +
+                           "- Technical tasks, follow-ups, or research needed\n\n` +
+                           "Categorize by priority:\n" +
+                           "- HIGH: Immediate action required (deadline today/tomorrow, blocking task)\n" +
+                           "- MEDIUM: Should be done soon (this week, important but not urgent)\n" +
+                           "- LOW: Nice to do or follow-up later`;
+\n` +
+                           "Format each action as a JSON object with keys: id, description, priority, context, requiresReview.\n" +
+                           "Set requiresReview to true for all extracted items - they need human verification before being marked complete.\n\n` +
+                           `Extract up to ${config.maxActions} actions maximum.`;
+\n`;
+  
+      // Construct messages array for Qwen API
+      const messages: any[] = [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: text }
+      ];
       
-      // If we want to use real LLM (Qwen via Ollama), would call here:
-      // const llmActions = await this.callLLMModel(model, text);
-      // return { ...this.formatResult(llmActions, text, startTime), modelUsed };
+      // Make HTTP POST to local Qwen model
+      const body = JSON.stringify({
+        model: config.model,
+        messages,
+        temperature: config.temperature,
+        max_tokens: 1000,
+        stream: false,
+      });
+  
+      // Create request options for https/request
+      const req = await fetch(this.qwenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        },
+        body,
+      }).catch((err) => {
+        console.error("Qwen model connection failed:", err.message);
+        return null;
+      });
+      
+      // Handle empty response or network errors
+      if (!req || !req.ok) {
+        console.log("Qwen server not responding at localhost:11434");
+        console.log("Using pattern-based extraction as fallback");
+        
+        // Fall back to pattern extraction
+        const patterns = this.getPatternExtractionResults(text);
+        return this.formatResult(patterns, "pattern-based", text, true);
+      }
+  
+      // Read response body
+      const result: any = await req.json().catch(() => ({ error: "Invalid response" }));
+      
+      if (result.error || !result.choices || !result.choices[0]?.message) {
+        console.warn("Unexpected Qwen response format:", result?.error);
+        return this.fallbackToPatterns(text);
+      }
+  
+      // Parse extracted actions from LLM response
+      const llmText = result.choices[0].message.content;
+      
+      // Try to extract JSON array from response text
+      const actionJson = this.extractActionsFromLLMResponse(llmText);
+      
+      if (!actionJson || !Array.isArray(actionJson)) {
+        console.warn("Failed to parse actions from LLM, falling back to patterns");
+        return this.fallbackToPatterns(text);
+      }
+  
+      // Validate and deduplicate actions
+      const validatedActions = this.validateActions(actionJson, config.maxActions);
+      
+      console.log(`Extracted ${validatedActions.length} action items via Qwen`);
       
       return {
-        actions,
-        summary: this.generateSummary(text, actions),
-        modelUsed: model,
-        extractionTime: Date.now() - startTime,
-        requiresReview: this.config.requiresHumanReview || true, // Always require review by default
+        actions: validatedActions,
+        summary: this.generateSummary(llmText),
+        modelUsed: config.model,
+        reviewRequired: config.humanReviewEnabled,
       };
     } catch (error) {
-      console.error("Action extraction error:", error);
-      return {
-        actions: [],
-        summary: "Error extracting action items",
-        modelUsed: model,
-        extractionTime: 0,
-        requiresReview: true,
-      };
+      console.error("Error in action extraction:", error);
+      
+      // Always fall back to pattern-based if Qwen fails
+      return this.fallbackToPatterns(text);
     }
   }
   
   /**
-   * Pattern-based extraction for reliable action item detection
+   * Pattern-based fallback extraction (always available)
    */
-  private patternBasedExtraction(text: string): ActionItem[] {
-    const actions: ActionItem[] = [];
-    let idCounter = 1;
+  private getPatternExtractionResults(text: string): any[] {
     
-    // Common action item patterns
-    const actionPatterns: Array<{regex: RegExp; priority: "high" | "medium" | "low"}> = [
-      { regex: /\b(?:TODO|ACTION|TASK|IMPORTANT)?:? (.*?),?\s*(?:by\s+(\w+(?:\s+\d+)?|\S+))?,?\s*(?:by\s+(\d{4}-\d{2}-\d{2})|before\s+(.+))?/i, priority: "high" },
-      { regex: /\bwe should (?:make sure to )?(.*)/gi, priority: "medium" },
-      { regex: /\bsomething like (.*)/gi, priority: "low" },
-      { regex: /\btodo list:\s*\n?(\s*[-*]\s*.+)*\s*$/i, priority: "high" },
-      { regex: /next step[s]?\s*:?\s*(.*)/i, priority: "medium" },
-    ];
+    const results: any[] = [];
+    const idCounter = { current: 1 };
     
-    const textUpper = text.toUpperCase();
+    // Pattern 1: TODO/FIXME/MUST items
+    const todoRegex = /TODO[:\s]+([^.\n]+)|FIXME[:\s]+([^.\n]+)|MUST[:\s]+([^.\n]+)/gi;
+    let match;
+    while ((match = todoRegex.exec(text)) !== null) {
+      results.push({
+        id: `action-${idCounter.current++}`,
+        description: match[1]?.trim() || match[2]?.trim() || match[3]?.trim() || "TODO item",
+        priority: "high",
+        context: `Found in transcript via TODO/FIXME pattern`,
+        requiresReview: true,
+      });
+    }
     
-    // Check for action item keywords first
-    if (textUpper.includes("TODO") || textUpper.includes("ACTION ITEM") || textUpper.includes("NEXT STEPS")) {
-      // Use pattern matching to extract
-      const foundActions: ActionItem[] = [];
+    // Pattern 2: Action verbs with deadlines (schedule, contact, review)
+    const actionRegex = /(?:schedule|contact|email|review|check|update)\s+([^\n.]+)/gi;
+    while ((match = actionRegex.exec(text)) !== null) {
+      const description = match[1]?.trim();
       
-      for (const pattern of actionPatterns) {
-        let match;
-        while ((match = pattern.regex.exec(text)) !== null) {
-          foundActions.push({
-            id: `action-${idCounter++}`,
-            title: this.normalizeTitle(match[1]?.trim() || pattern.title),
-            description: this.normalizeDescription(match[0]),
-            priority: pattern.priority,
-            assignee: match[2] ? match[2].trim() : undefined,
-            dueDate: match[3]?.trim() || match[5]?.trim(),
-            confidence: 0.7 + Math.random() * 0.29, // Simulated confidence
-          });
-        }
+      // Avoid duplicates
+      if (!results.some(a => a.description === description)) {
+        results.push({
+          id: `action-${idCounter.current++}`,
+          description,
+          priority: "medium",
+          context: "Action verb detected (schedule/contact/email/review/check/update)",
+          requiresReview: true,
+        });
       }
-      
-      // Add summary actions if few found
-      const actionCount = foundActions.length;
-      if (actionCount < 3) {
-        const summaryActions = this.generateSummaryActions(text);
-        actions.push(...summaryActions);
+    }
+    
+    // Pattern 3: Meeting/event mentions with dates
+    const eventRegex = /(?:meeting|call|appointment)\s+([^\n.]+)(?:by|on)?\s*(\w+\s+\d+[\s-]*[a-z])?/gi;
+    while ((match = eventRegex.exec(text)) !== null) {
+      results.push({
+        id: `action-${idCounter.current++}`,
+        description: match[1]?.trim() || "Schedule meeting",
+        priority: "medium",
+        context: `Event mention: ${match[2] || "with date"}`,
+        requiresReview: true,
+      });
+    }
+    
+    // Pattern 4: Research/investigation tasks
+    const researchRegex = /(?:research|investigate|look into)\s+([^.\n]+)/gi;
+    while ((match = researchRegex.exec(text)) !== null) {
+      results.push({
+        id: `action-${idCounter.current++}`,
+        description: match[1]?.trim() || "Research needed",
+        priority: "low",
+        context: "Research/investigation task detected",
+        requiresReview: true,
+      });
+    }
+    
+    return results;
+  }
+  
+  /**
+   * Extract actions from LLM response text (handles various output formats)
+   */
+  private extractActionsFromLLMResponse(text: string): any[] {
+    
+    // Try to find JSON array in the response
+    const jsonRegex = /[\[\{][\s\S]*[\]\}]/;
+    const match = text.match(jsonRegex);
+    
+    if (match) {
+      try {
+        return JSON.parse(match[0]);
+      } catch (e) {
+        // Invalid JSON, try pattern extraction instead
+        console.warn("LLM response not valid JSON");
+        return [];
       }
-      
-      return foundActions.length > 0 ? foundActions : [];
     }
     
     return [];
   }
   
   /**
-   * Generate action items based on content analysis when no explicit keywords found
+   * Validate and deduplicate actions
    */
-  private generateSummaryActions(text: string): ActionItem[] {
-    const actions: ActionItem[] = [];
-    let idCounter = 1;
+  private validateActions(actions: any[], maxActions: number): any[] {
     
-    // Extract potential tasks from text segments
-    const sentences = this.splitIntoSentences(text);
+    const validated: any[] = [];
+    const seen: string[] = [];
     
-    for (const sentence of sentences) {
-      if (!sentence.trim()) continue;
-      
-      const upper = sentence.toUpperCase();
-      
-      // Skip generic/irrelevant content
-      if (this.isIrrelevant(sentence)) continue;
-      
-      // Assign priority based on keywords
-      let priority: "high" | "medium" | "low" = "low";
-      if (upper.includes("URGENT") || upper.includes("ASAP")) {
-        priority = "high";
-      } else if (upper.includes("IMPORTANT") || upper.includes("CRITICAL")) {
-        priority = "high";
-      } else if (upper.includes("REVIEW") || upper.includes("CHECK")) {
-        priority = "medium";
+    for (const action of actions) {
+      // Check if already seen with same description
+      if (!seen.includes(action.description)) {
+        validated.push({ ...action });
+        seen.push(action.description);
       }
       
-      actions.push({
-        id: `action-${idCounter++}`,
-        title: this.titleFromSentence(sentence),
-        description: sentence,
-        priority,
-        confidence: 0.5 + Math.random() * 0.4, // Simulated confidence
-      });
-    }
-    
-    return actions;
-  }
-  
-  /**
-   * Split text into sentences (simplified)
-   */
-  private splitIntoSentences(text: string): string[] {
-    const sentences = text.split(/(?<=[.!?])\s+/);
-    return sentences.map(s => s.trim()).filter(s => s.length > 10);
-  }
-  
-  /**
-   * Check if sentence is likely irrelevant for action extraction
-   */
-  private isIrrelevant(text: string): boolean {
-    const upper = text.toUpperCase();
-    const irrelevantKeywords = ["um", "uh", "mm", "okay", "thanks", "please", "good point", 
-      "interesting", "yeah", "right", "exactly", "similarly", "also", "furthermore"];
-    
-    for (const kw of irrelevantKeywords) {
-      if (upper.includes(kw)) return true;
-    }
-    
-    // Also skip very short or fragmented sentences
-    return text.length < 10;
-  }
-  
-  /**
-   * Generate title from sentence
-   */
-  private titleFromSentence(text: string): string {
-    // Extract action verb and object
-    const verbs = ["will", "should", "need to", "must", "can", "plan to", "decided to"];
-    const upper = text.toUpperCase();
-    
-    for (const v of verbs) {
-      if (upper.includes(v)) {
-        const idx = text.indexOf(v);
-        return text.substring(idx + v.length).split(/[.?!]/)[0].trim();
+      if (validated.length >= maxActions) {
+        break;
       }
     }
     
-    // Use first noun phrase after verb-like words
-    const actionWords = ["do", "make", "check", "review", "update", "create"];
-    for (const word of actionWords) {
-      if (text.toLowerCase().includes(word)) {
-        return text.split(new RegExp(`\\b${word}\\b`))[1]?.split(/[.?!]/)[0]?.trim() || text;
-      }
-    }
-    
-    return text.split(/[.!?]/)[0].trim();
+    return validated;
   }
   
   /**
-   * Normalize action title (remove trailing punctuation, make concise)
+   * Generate summary from LLM response
    */
-  private normalizeTitle(title: string): string {
-    let clean = title.replace(/[."'\u2019?!]/g, "").trim();
+  private generateSummary(llmText: string): string {
     
-    // Keep reasonable length
-    if (clean.length > 80) {
-      const firstSpace = clean.indexOf(" ");
-      if (firstSpace !== -1) {
-        clean = clean.substring(0, firstSpace + Math.min(clean.length - firstSpace - 1, 60)).trim();
-      }
-    }
+    // Simple extraction - in production might use another model for this
+    const summaryLines = llmText.split("\n").filter((line) => line.startsWith("-") || line.includes("Summary"));
     
-    return clean;
+    return summaryLines.join("\n").slice(0, 500) || "Extracted action items from transcript.";
   }
   
   /**
-   * Normalize action description
+   * Fallback to pattern extraction if LLM response fails
    */
-  private normalizeDescription(description: string): string {
-    let clean = description
-      .replace(/^(TODO|ACTION ITEM|TASK)?:?\s*/i, "")
-      .replace(/[.?!]+$/, "")
-      .trim();
+  private fallbackToPatterns(text: string): ActionItemResult {
     
-    return clean;
+    const patterns = this.getPatternExtractionResults(text);
+    return this.formatResult(patterns, "pattern-based", text, true);
   }
   
   /**
-   * Generate summary of extracted actions
+   * Format result object with required fields
    */
-  private generateSummary(text: string, actions: ActionItem[]): string {
-    const actionCount = actions.length;
-    const highPriority = actions.filter(a => a.priority === "high").length;
+  private formatResult(
+    actions: any[],
+    method: string,
+    sourceText: string,
+    reviewRequired: boolean
+  ): ActionItemResult {
     
-    return `Meeting Summary\n`;
-    return `- ${actionCount} action item(s) identified\n`;
-    return `- ${highPriority} high priority item(s)\n`;
-    if (actionCount > 0) {
-      // Generate brief summary from first few actions
-      const sample = actions.slice(0, 3).map(a => 
-        `${a.priority}: ${a.title}`
-      ).join("; ");
-      
-      return `Sample actions: ${sample}\n`;
-    }
-    
-    return `- No explicit action items found\n`;
+    return {
+      actions,
+      summary: `Action items extracted via ${method}. Source text length: ${sourceText.length} chars.`,
+      modelUsed: "pattern-based" as const, // or config.model if LLM used
+      reviewRequired,
+    };
   }
+}
+
+/**
+ * Extract action items from text (convenience function)
+ */
+export async function extractActionItems(text: string): Promise<ActionItemResult> {
   
-  /**
-   * Display result with human review gate
-   */
-  displayResult(result: ExtractionResult): void {
-    console.log("\n=== Action Item Extraction Results ===");
-    console.log(`Model: ${result.modelUsed}`);
-    console.log(`Extraction time: ${result.extractionTime}ms`);
-    console.log(`Requires human review: ${result.requiresReview}`);
-    
-    console.log("\n--- Extracted Actions ---");
-    
-    result.actions.forEach((action, index) => {
-      console.log(`\n[${index + 1}] Priority: ${action.priority.toUpperCase()}`);
-      console.log(`    Title: ${action.title}`);
-      console.log(`    Description: ${action.description}`);
-      if (action.assignee) console.log(`    Assignee: ${action.assignee}`);
-      if (action.dueDate) console.log(`    Due Date: ${action.dueDate}`);
-      console.log(`    Confidence: ${(action.confidence * 100).toFixed(1)}%`);
-    });
-    
-    console.log("\n=== Summary ===");
-    console.log(result.summary);
-    
-    if (result.requiresReview) {
-      console.log("\n⚠️ HUMAN REVIEW REQUIRED");
-      console.log("Please review the extracted actions before finalizing.");
-      console.log("Type 'approve' to accept or 'edit' to modify.\n");
-    } else {
-      console.log("\n✓ Actions ready for deployment.");
-    }
-  }
+  const extractor = new ActionItemExtractor();
+  return extractor.extract(text);
 }

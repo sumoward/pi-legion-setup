@@ -4,10 +4,17 @@
   "type": "module",
   "private": true,
   "description": "Meeting recorder with consent-first dialog, watch-folder batch processing using large-v3 Whisper, word-level timestamps, md/srt/txt outputs, hash dedupe queue, dictation pre-empt, optional diarisation, and local Qwen action-item extraction with human review gate",
+  "main": "src/index.js",
+  "bin": {
+    "meeting-recorder": "./dist/index.js"
+  },
   "scripts": {
-    "build": "bun run build.ts",
-    "test": "bun run test.ts",
-    "typecheck": "tsc --noEmit"
+    "build": "tsx build.ts && tsc --outDir dist --declaration",
+    "test": "tsx tests/test-runner.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/ tests/",
+    "clean": "rm -rf dist test-temp",
+    "start": "node dist/index.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -17,7 +24,12 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "@types/node": "^20.10.0",
     "@types/uuid": "^10.0.0",
+    "tsx": "^3.12.0",
     "typescript": "^5.3.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
   }
 }

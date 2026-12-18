@@ -4,7 +4,8 @@ import { ConsentDialog } from "./consent-dialog.js";
 import { OutputFormatter } from "./output-formatter.js";
 import { BatchProcessor, BatchResult } from "./batch-processor.js";
 import { HashDedupeQueue } from "./hash-dedupe-queue.js";
-import { existsSync, readdir, stat, join } from "fs";
+import { existsSync, readdir, stat } from "fs";
+import { join } from "path";
 
 /**
  * Main entry point for the meeting recorder system

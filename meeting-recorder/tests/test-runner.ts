@@ -1,13 +1,13 @@
 #!/usr/bin/env tsx
-/** Test runner for meeting-recorder plugin */
+/** Test runner for meeting-recorder plugin - standalone test script */
 
 import { writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 
 const testDir = join(process.cwd(), "test-temp");
 
-// Mock fetch
-global.fetch = async () => ({ ok: false, status: 404 });
+// Mock fetch for standalone tests
+(global as any).fetch = async (_url: string) => ({ ok: false, status: 404 });
 
 function setupTestDir(): void {
   try {
@@ -59,20 +59,21 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/output-formatter.js");
-    if (mod && mod.generateSRT) {
-      results.push({ name: "OutputFormatter.generateSRT", passed: true });
+    // Check for main class (exported differently)
+    if (typeof mod.OutputFormatter === "function" || typeof mod.generateAll === "function") {
+      results.push({ name: "OutputFormatter module", passed: true });
       console.log("OK OutputFormatter imported");
     } else {
-      results.push({ name: "OutputFormatter.generateSRT", passed: false });
+      results.push({ name: "OutputFormatter module", passed: false });
     }
   } catch (e: any) {
     console.log("ERR OutputFormatter:", e.message?.slice(0, 50));
-    results.push({ name: "OutputFormatter.generateSRT", passed: false });
+    results.push({ name: "OutputFormatter module", passed: false });
   }
   
   try {
     const mod = await import("../src/hash-dedupe-queue.js");
-    if (mod && mod.HashDedupeQueue) {
+    if (mod && typeof mod.HashDedupeQueue === "function") {
       results.push({ name: "HashDedupeQueue class", passed: true });
       console.log("OK HashDedupeQueue imported");
     } else {
@@ -85,7 +86,7 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/dictation-preemption.js");
-    if (mod && mod.DictationPreemption) {
+    if (mod && typeof mod.DictationPreemption === "function") {
       results.push({ name: "DictationPreemption class", passed: true });
       console.log("OK DictationPreemption imported");
     } else {
@@ -98,7 +99,7 @@ async function runTests(): Promise<void> {
   
   try {
     const mod = await import("../src/diarisation-guard.js");
-    if (mod && mod.DiarisationGuard) {
+    if (mod && typeof mod.DiarisationGuard === "function") {
       results.push({ name: "DiarisationGuard class", passed: true });
       console.log("OK DiarisationGuard imported");
     } else {
@@ -138,6 +139,7 @@ async function runTests(): Promise<void> {
     results.push({ name: "Mock fetch implementation", passed: true });
     console.log("OK Mock fetch works");
   } catch (e) {
+    // Expected for mocked environment
     results.push({ name: "Mock fetch implementation", passed: false });
   }
   

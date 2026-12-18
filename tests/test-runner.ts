@@ -1,20 +1,27 @@
 /**
- * Test runner using tsx and vitest
+ * Test runner - simple script to run vitest directly with tsx for compilation
  */
 
 import { execSync } from "child_process";
+import path from "path";
+import process from "process";
+
+const cwd = process.cwd();
+const meetingRecorderPath = path.join(cwd, "meeting-recorder");
+const vitestScript = path.join(cwd, "node_modules/.bin/vitest");
 
 console.log("Running test suite...\n");
 
 try {
-  // Run action-item-extractor tests specifically
-  execSync("tsx ../../node_modules/vitest/bin/vitest run meeting-recorder/tests/action-item-extractor.test.ts --reporter=verbose", { 
+  // Run vitest directly with tsx for compilation support
+  execSync(`tsx node_modules/.bin/vitest run --reporter=verbose`, { 
     stdio: "inherit",
-    cwd: process.cwd()
+    cwd,
+    env: { ...process.env, NODE_OPTIONS: "--no-warnings" },
   });
 } catch (error) {
-  console.error("Tests failed:", error);
+  console.error("\nTests failed:", String(error));
   process.exit(1);
 }
 
-console.log("\nAll tests passed!");
+console.log("\n✓ All tests passed!");

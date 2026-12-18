@@ -1,107 +1,60 @@
-import { basename, join } from "path";
-import crypto from "crypto";
-import fs from "fs/promises";
+import { basename, join } from "node:path";
+import fs from "node:fs/promises";
+import type { WordTimestamp } from "./whisper-processor.js";
 
-export interface FormatterResult {
-  markdown: string;
-  srt: string;
-  text: string;
+export interface FormatterResult { markdown: string; srt: string; text: string }
+
+function srtTime(seconds: number): string {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const s = Math.floor((ms % 60_000) / 1000);
+  const r = ms % 1000;
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(h)}:${p(m)}:${p(s)},${p(r, 3)}`;
 }
 
-/**
- * Format transcript into multiple output formats.
- */
 export class OutputFormatter {
-  
-  static generateAll(
-    transcriptContent: string,
-    outputPath: string,
-    wordTimestamps?: Array<{word: string; start: number; end: number}>
-  ): FormatterResult {
-    
-    const srtContent = OutputFormatter.generateSRT(transcriptContent, wordTimestamps || []);
-    const mdContent = OutputFormatter.generateMarkdown(
-      transcriptContent,
-      outputPath,
-      wordTimestamps || []
-    );
-    const txtContent = OutputFormatter.generateText(transcriptContent);
-    
-    return { markdown: mdContent, srt: srtContent, text: txtContent };
+  static generateAll(text: string, _outputPath: string, wordTimestamps: WordTimestamp[] = []): FormatterResult {
+    return {
+      markdown: OutputFormatter.generateMarkdown(text, wordTimestamps),
+      srt: OutputFormatter.generateSRT(text, wordTimestamps),
+      text: OutputFormatter.generateText(text),
+    };
   }
 
-  /**
-   * Generate SRT subtitle format (NOT WEBVTT)
-   * Format: index number, timing line, text, blank line per block
-   */
-  static generateSRT(
-    text: string,
-    wordTimestamps: Array<{word: string; start: number; end: number}>
-  ): string {
-    const lines: string[] = [];
-    
-    // NO WEBVTT header - SRT uses numbered blocks only
-    
+  /** Proper SRT: numbered cues, HH:MM:SS,mmm --> HH:MM:SS,mmm, blank line between. No WEBVTT header. */
+  static generateSRT(text: string, wordTimestamps: WordTimestamp[] = []): string {
     if (wordTimestamps.length === 0) {
-      // No timestamps: single subtitle block covering full text with default timing
-      lines.push("1");                    // Index number
-      lines.push("00:00:00,000 --> 00:00:10,000"); // Default timing
-      lines.push(text);                  // Full text content
-    } else {
-      let index = 1;
-      
-      for (const ts of wordTimestamps) {
-        const startSeconds = Math.floor(ts.start);
-        const msStart = Math.floor((ts.start - startSeconds) * 1000).toString().padStart(3, "0");
-        const endSeconds = Math.floor(ts.end);
-        const msEnd = Math.floor((ts.end - endSeconds) * 1000).toString().padStart(3, "0");
-        
-        lines.push(index.toString());     // Index number (required by SRT)
-        lines.push(`${startSeconds}:${msStart.padStart(2, '0')} --> ${endSeconds}:${msEnd.padStart(2, '0')}`);
-        lines.push(ts.word);              // Text content for this word/time block
-        index++;
-      }
+      return text.trim() ? `1\n00:00:00,000 --> 00:00:10,000\n${text.trim()}\n` : "";
     }
-    
-    // Add blank line separator after last block (SRT standard)
-    lines.push("");
-    
-    return lines.join("\n");
+    const cues: string[] = [];
+    const perCue = 7;
+    for (let i = 0; i < wordTimestamps.length; i += perCue) {
+      const group = wordTimestamps.slice(i, i + perCue);
+      const start = group[0].start;
+      const end = Math.max(group[group.length - 1].end, start + 0.1);
+      cues.push(`${cues.length + 1}\n${srtTime(start)} --> ${srtTime(end)}\n${group.map((w) => w.word.trim()).join(" ")}`);
+    }
+    return cues.join("\n\n") + "\n";
   }
 
   static generateText(text: string): string {
-    const normalized = text.replace(/\s+/g, " ").trim();
-    return normalized.split(" ").map(w => w).join("\n");
+    return text.replace(/\s+/g, " ").trim() + "\n";
   }
 
-  static generateMarkdown(text: string, outputDir: string, wordTimestamps?: Array<{word: string; start: number; end: number}>): string {
-    const hash = crypto.createHash("md5").update(text).digest("hex").slice(0, 8);
-    const tsCount = wordTimestamps?.length || 0;
-    
-    return `# Transcript Metadata\n\n- **Hash**: ${hash}\n- **Word Count**: ${tsCount} words\n\n${text}`;
+  static generateMarkdown(text: string, wordTimestamps: WordTimestamp[] = []): string {
+    const lines = wordTimestamps.length
+      ? wordTimestamps.map((w) => `- [${w.start.toFixed(2)}s–${w.end.toFixed(2)}s] ${w.word.trim()}`).join("\n")
+      : "(no word timestamps)";
+    return `# Transcript\n\n${text.trim()}\n\n## Word timestamps\n\n${lines}\n`;
   }
 
   static async saveOutputs(results: FormatterResult, outputPath: string): Promise<void> {
-    // Ensure directory exists
     await fs.mkdir(outputPath, { recursive: true });
-    
-    // SRT output
-    if (results.srt) {
-      const srtFilename = basename(outputPath).replace(/\.(mp3|wav|m4a)/i, ".srt");
-      await fs.writeFile(join(outputPath, srtFilename), results.srt + "\n");
-    }
-    
-    // Markdown output
-    if (results.markdown) {
-      const mdFilename = basename(outputPath).replace(/\.(mp3|wav|m4a)/i, ".md");
-      await fs.writeFile(join(outputPath, mdFilename), `# ${basename(outputPath)}\n\n${results.markdown}`);
-    }
-    
-    // Text output
-    if (results.text) {
-      const txtFilename = basename(outputPath).replace(/\.(mp3|wav|m4a)/i, ".txt");
-      await fs.writeFile(join(outputPath, txtFilename), results.text + "\n");
-    }
+    const base = basename(outputPath).replace(/\.[^.]+$/, "") || "transcript";
+    await fs.writeFile(join(outputPath, `${base}.srt`), results.srt);
+    await fs.writeFile(join(outputPath, `${base}.md`), results.markdown);
+    await fs.writeFile(join(outputPath, `${base}.txt`), results.text);
   }
-
 }

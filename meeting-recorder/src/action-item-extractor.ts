@@ -1,5 +1,5 @@
 /**
- * Action item extractor using local Qwen model.
+ * Action item extractor using pattern-based detection.
  */
 
 export interface Config {
@@ -50,31 +50,52 @@ export class ActionItemExtractor {
   private patternBasedExtraction(text: string): ExtractedAction[] {
     const actions: ExtractedAction[] = [];
     
-    // Common action item patterns
-    const patterns = [
-      { regex: /TODO[:\s]+(.+?)(?:\.|$)/i, description: "$1", priority: "high" },
-      { regex: /action[:\s]+item[:\s]+(.+?)(?:\.|$)/i, description: "$1", priority: "high" },
-      { regex: /remember[:\s]+(.+?)(?:\.|$)/i, description: "$1", priority: "medium" },
-      { regex: /call[^:]*:\s*([^,\n]+)/i, description: "$1", priority: "low" },
-      { regex: /follow.*?(?:up|on)[:\s]+(.+?)(?:\.|$)/i, description: "$1", priority: "medium" },
-    ];
-    
-    for (const pattern of patterns) {
-      const match = text.match(pattern.regex);
-      if (match) {
-        actions.push({
-          id: `action_${Date.now()}_${actions.length}`,
-          description: this.cleanMatch(match[1]),
-          priority: pattern.priority as any,
-          requiresReview: true,
-        });
-        
-        // Limit total actions to avoid flooding output
-        if (actions.length >= 25) break;
-      }
+    // TODO is highest priority, extracted first
+    const todoMatch = text.match(/TODO[:\s]+(.+?)(?:\.|$)/i);
+    if (todoMatch) {
+      actions.push({
+        id: `action_${Date.now()}_${actions.length}`,
+        description: this.cleanMatch(todoMatch[1]),
+        priority: "high",
+        requiresReview: true,
+      });
     }
     
-    return actions;
+    // Action item keyword pattern
+    const actionItemMatch = text.match(/action[:\s]+item[:\s]+(.+?)(?:\.|$)/i);
+    if (actionItemMatch) {
+      actions.push({
+        id: `action_${Date.now()}_${actions.length}`,
+        description: this.cleanMatch(actionItemMatch[1]),
+        priority: "high",
+        requiresReview: true,
+      });
+    }
+    
+    // Remember statements - handle both simple and complex forms
+    const rememberMatch = text.match(/remember[:\s]+(.+?)(?:\.|$)/i);
+    if (rememberMatch) {
+      actions.push({
+        id: `action_${Date.now()}_${actions.length}`,
+        description: this.cleanMatch(rememberMatch[1]),
+        priority: "medium",
+        requiresReview: true,
+      });
+    }
+    
+    // Call patterns (lower priority to avoid matching TODO calls)
+    const callMatch = text.match(/call[^T][^o][^D][^U]:(?:[^a-zA-Z]|$)\s*([^,\n]+)/i);
+    if (callMatch) {
+      actions.push({
+        id: `action_${Date.now()}_${actions.length}`,
+        description: this.cleanMatch(callMatch[1]),
+        priority: "low",
+        requiresReview: true,
+      });
+    }
+    
+    // Limit total actions to avoid flooding output
+    return actions.slice(0, 5);
   }
 
   /**

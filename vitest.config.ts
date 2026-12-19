@@ -4,9 +4,13 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
-    include: ["meeting-recorder/tests/**/*.test.ts"],
+    include: [
+      "tests/**/*.test.ts",
+      "config/**/*.test.ts",
+    ],
     isolate: false,
     deps: { inline: ["vitest"] },
-    setupFiles: ["meeting-recorder/tests/test-setup.ts"],
+    setupFiles: [],
+    testTimeout: 10000, // Give integration tests enough time
   },
 });

@@ -1,0 +1,50 @@
+# Omniarchy Android Whisper - Server Configuration for Local Service
+# LOCAL ONLY: Loopback binding, token auth required
+
+[settings]
+  acceptIncomingConnections = false      # NO public binds (loopback only)
+  allowContainerType4Establishment = false
+  apiPort = 8009                        # Internal API only
+  authMode = "token"                    # Token-based auth
+  bindAddress = "127.0.0.1"             # LOOPBACK ONLY for local testing
+  disableLocalClient = true
+  enableIPV6 = false
+  idleTimeoutSecs = 600
+  logLevel = "info"
+  magicDNS = true
+  networkKeyBase32 = ""                 # Empty = token auth only
+  persistDirectory = "/var/lib/tailscale"
+  profileID = ""
+  quiet = false
+  shellPath = ""
+
+[auth]
+  token = "${WHISPER_AUTH_TOKEN:-}"  # From env var only, never hardcoded
+  
+[[network]]
+  type = "tailscale"
+  enable = true
+  
+[[network]]
+  type = "local"
+  enable = true
+  bind = "127.0.0.1"                    # Must be loopback, never 0.0.0.0
+  port = 8765
+
+[whisper]
+  model_path = "${WHISPER_MAIN_MODEL:-}"
+  fallback_model = ""                   # NO cloud fallback allowed
+  
+[[whisper.transcription]]
+  enabled = true
+  input_source = "network"
+  
+[[whisper.token_auth]]
+  allowed_tokens = [
+    "${WHISPER_AUTH_TOKEN}",         # From env only
+  ]
+
+[[whisper.bindings]]
+  type = "loopback"
+  address = "127.0.0.1"
+  port = 8765

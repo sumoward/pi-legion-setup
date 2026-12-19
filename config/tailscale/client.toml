@@ -1,0 +1,27 @@
+# Omniarchy Android Whisper - Tailscale Client Configuration
+# LOCAL ONLY: No public IPs, token auth required
+
+[settings]
+  acceptIncomingConnections = false      # NO public binds
+  allowContainerType4Establishment = false
+  apiPort = 8009                        # Internal API only
+  authMode = "token"                    # Token-based auth (secure)
+  bindAddress = "127.0.0.1"             # LOOPBACK ONLY for local
+  disableLocalClient = false
+  enableIPV6 = false
+  idleTimeoutSecs = 600
+  logLevel = "info"
+  magicDNS = true
+  networkKeyBase32 = "${TAILSCALE_NETWORK_KEY:-}"
+  osRelease = ""
+  persistDirectory = "/var/lib/tailscale"
+  profileID = ""
+  quiet = false
+  shellPath = ""
+  tailnet = "omarchy"
+  useGoEnv = false
+
+[[auth]]
+  key = "${TAILSCALE_TOKEN:-}"           # MUST be set from env, never hardcoded
+  mode = "push"                         # Push state via Tailscale control plane
+  replaceKey = true

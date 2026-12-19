@@ -1,0 +1,44 @@
+# Record-to-Legion Configuration for Android S24 Ultra FUTO
+# Records audio -> processes with Legion Whisper (token-authenticated)
+# No secrets committed; TOKEN env var only
+
+version: 1.0.0
+
+recording_settings:
+  format: flac | opus
+  sample_rate: 48000
+  channels: 2
+  bitrate: 320kbps
+  max_duration_minutes: 999
+
+token_auth:
+  enabled: true
+  env_var: TOKEN
+  refresh_interval_hours: 24
+  validate_on_start: true
+
+legion_integration:
+  primary_endpoint: "${LLM_ENDPOINT:-http://127.0.0.1:11434}"
+  whisper_endpoint: "${WHISPER_FALLBACK_URL:-http://127.0.0.1:8765}"
+  timeout_ms: 60000
+  retry_attempts: 3
+
+android_config:
+  autostart_service: true
+  storage_path: /sdcard/Download/prompt6/recording
+  cache_dir: /sdcard/Download/prompt6/cache
+  notification_channel: "Prompt6 Recording"
+  permission_groups:
+    - RECORD_AUDIO
+    - READ_MEDIA_AUDIO
+    - INTERNET
+
+security:
+  no_secrets_in_code: true
+  env_only_token: true
+  deny_commit_patterns:
+    - ".env*"
+    - "*key*"
+    - "*secret*"
+    - "*.pem"
+    - "*.p12"

@@ -1,0 +1,18 @@
+{
+  "name": "Android S24 Ultra Whisper (Prompt 6)",
+  "description": "Two honest options: (1) offline on-phone speech-to-text with FUTO Voice Input + small.en model, no network; (2) record on phone, transcribe on the Legion Whisper service over Tailscale through the token-authenticated proxy. Whisper is speech-to-text; qwen/Ollama LLMs are not involved in transcription.",
+  "platform": "android-s24-ultra",
+  "offline": {
+    "app": "FUTO Voice Input (Play Store / F-Droid)",
+    "model": "small.en (downloaded inside the app)",
+    "network_required": false,
+    "status": "unverified on Brian's device - see docs/BRIAN-DEVICE-STEPS.txt"
+  },
+  "legion": {
+    "endpoint": "http://<legion-tailscale-ip>:8766/v1/audio/transcriptions",
+    "auth": "Authorization: Bearer $WHISPER_AUTH_TOKEN (env only, never committed)",
+    "upstream_model": "faster-whisper large-v3-turbo on Legion, loopback :8765",
+    "network": "Tailscale only; proxy refuses non-loopback/non-Tailscale clients and binds",
+    "status": "proxy verified by tests; phone-to-Legion path unverified until Brian runs the device steps"
+  }
+}

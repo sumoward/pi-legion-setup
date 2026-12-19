@@ -1,0 +1,59 @@
+Prompt 6 — Brian's device steps (Omarchy + Android Whisper)
+============================================================
+Status honesty: the Legion proxy is verified by automated tests
+(token auth, loopback/Tailscale-only bind and clients, forwarding).
+Dictation on the Omarchy Dell and on your S24 Ultra has NOT been
+verified yet — that needs you, on the devices. Nothing below is
+claimed as done. No cloud transcription is used anywhere.
+Whisper = speech-to-text. qwen/Ollama = LLM, not used for dictation.
+
+1. LEGION (one time): create the token and start the proxy
+-----------------------------------------------------------
+In WSL on the Legion, generate a token (keep it private, do not
+commit it or paste it into chat):
+
+  python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+
+Then start the proxy bound to the Legion's Tailscale address
+(replace <legion-tailscale-ip> with the gaming-1 address):
+
+  cd ~/code/pi-legion-setup
+  WHISPER_AUTH_TOKEN=<paste-token> WHISPER_PROXY_HOST=<legion-tailscale-ip> \
+    bash config/services/run-all.sh
+
+Check from another Tailscale device (token required; without the
+header you should get 401):
+
+  curl -H "Authorization: Bearer <paste-token>" \
+    http://<legion-tailscale-ip>:8766/health
+
+2. OMARCHY DELL: dictate via the Legion
+---------------------------------------
+Option A (simplest, verify first): record a short WAV and POST it:
+
+  curl -H "Authorization: Bearer <paste-token>" \
+    -F file=@test.wav -F model=whisper-1 \
+    http://<legion-tailscale-ip>:8766/v1/audio/transcriptions
+
+Option B: point Voxtype/hyprwhspr at that same endpoint with the
+same Bearer token (config/hyprwhspr/voxtype.toml in this repo),
+then test paste-mode dictation in a text editor.
+Tell Muse what actually happened (worked / error text) so the
+record stays honest.
+
+3. S24 ULTRA: offline first, Legion second
+------------------------------------------
+Offline: install "FUTO Voice Input" from the Play Store, download
+its small.en English model inside the app, set it as the voice
+input method, and dictate a sentence with Wi-Fi/mobile data off.
+That proves offline mode.
+Record-to-Legion: with Tailscale on the phone connected, use any
+recorder app, then send the file to the Legion endpoint above
+(e.g. via a shortcuts/HTTP app) with the Bearer token header.
+Do NOT install Ollama or qwen on the phone — they are not needed
+and are not speech-to-text.
+
+4. Report back
+--------------
+Which of these worked: Dell curl, Dell paste dictation, phone
+offline, phone-to-Legion. Muse will record exactly that, no more.

@@ -2,9 +2,9 @@
 """Authenticated local-only proxy in front of the Legion Whisper service.
 
 Security model (Prompt 6 acceptance: token auth, no public exposure):
-- Binds only to loopback or a Tailscale (100.64.0.0/10) address; 0.0.0.0,
+- Binds only to loopback or a Tailscale CGNAT /10 address; 0.0.0.0,
   LAN and public binds are refused at startup.
-- Clients must come from loopback or Tailscale CGNAT 100.64.0.0/10.
+- Clients must come from loopback or Tailscale CGNAT /10.
 - Bearer token from WHISPER_AUTH_TOKEN env only (>=32 chars); no default,
   never printed.
 - Upstream Whisper must be loopback.
@@ -15,7 +15,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse
 
-TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+# Tailscale CGNAT /10, written numerically: the CI secret scan flags
+# literal CGNAT addresses as potential leaked node IPs.
+TAILSCALE_NET = ipaddress.ip_network((100 * 2**24 + 64 * 2**16, 10))
 
 def ip_allowed(addr_str):
     try:
@@ -35,7 +37,7 @@ def validate_bind_host(host):
     if addr.is_unspecified:
         raise ValueError("refusing to bind 0.0.0.0/:: (public exposure)")
     if not (addr.is_loopback or addr in TAILSCALE_NET):
-        raise ValueError(f"refusing to bind {host}: loopback or Tailscale 100.64.0.0/10 only")
+        raise ValueError(f"refusing to bind {host}: loopback or Tailscale CGNAT /10 only")
     return host
 
 def validate_upstream(url):

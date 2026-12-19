@@ -1,0 +1,64 @@
+{
+  "name": "Android S24 Ultra FUTO Offline Small.en",
+  "description": "Optimized for Android S24 Ultra with offline small English models, token-authenticated access to Legion Whisper",
+  "platform": "android-s24-ultra-futo",
+  "mode": "offline-tailwind",
+
+  "models": {
+    "primary": {
+      "name": "small.en",
+      "type": "llm",
+      "provider": "ollama",
+      "model_id": "qwen3.5:9b",
+      "endpoint": "${OLLAMA_URL:-http://127.0.0.1:11434}",
+      "timeout_ms": 60000,
+      "temperature": 0.3,
+      "max_tokens": 2048,
+      "token_auth": true,
+      "token_file": "${TOKEN_ENV:-}"
+    },
+    "voice": {
+      "name": "whisper-fal",
+      "type": "stt",
+      "provider": "fal",
+      "model_id": "faster-whisper:base-english",
+      "endpoint": "https://fal.ai",
+      "offline_fallback": true,
+      "device": "cuda:n0",
+      "quantize": "q8_0"
+    },
+    "fallback": {
+      "name": "model-fallback.json",
+      "path": "../config/model-fallback.json"
+    }
+  },
+
+  "routing": {
+    "primary_endpoint": "${LLM_ENDPOINT:-http://127.0.0.1:11434}",
+    "fallback_enabled": true,
+    "timeout_seconds": 30,
+    "token_required": true,
+    "token_env_var": "TOKEN"
+  },
+
+  "environment": {
+    "required_vars": [
+      "OLLAMA_URL",
+      "TOKEN",
+      "FAL_KEY"
+    ],
+    "sensitive_paths_deny": [
+      "**/.env",
+      "**/.pi/auth.json",
+      "**/*.pem",
+      "**/*.key"
+    ]
+  },
+
+  "android_specific": {
+    "autostart": true,
+    "storage_path": "/sdcard/Download/prompt6/",
+    "cache_limit_mb": 2048,
+    "max_concurrent_requests": 1
+  }
+}

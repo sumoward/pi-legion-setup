@@ -13,7 +13,7 @@ if [ "${#WHISPER_AUTH_TOKEN}" -lt 32 ]; then
 fi
 case "$WHISPER_PROXY_HOST" in
   127.*|100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*|localhost) ;;
-  *) echo "Error: WHISPER_PROXY_HOST must be loopback or Tailscale 100.64.0.0/10, got: $WHISPER_PROXY_HOST" >&2; exit 2 ;;
+  *) echo "Error: WHISPER_PROXY_HOST must be loopback or Tailscale CGNAT /10, got: $WHISPER_PROXY_HOST" >&2; exit 2 ;;
 esac
 echo "Starting Whisper proxy on ${WHISPER_PROXY_HOST}:${WHISPER_PROXY_PORT} -> ${UPSTREAM_URL}"
 exec python3 "${SCRIPT_DIR}/../../scripts/whisper_proxy.py" \

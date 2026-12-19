@@ -9,11 +9,10 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/**/*.ts"
   },
-  "dependencies": {},
   "devDependencies": {
-    "@types/node": "^22.10.5",
+    "@types/node": "^22.20.8",
     "tsx": "^4.19.3",
     "typescript": "^5.7.2",
-    "vitest": "^3.0.5"
+    "vitest": "^3.2.7"
   }
 }

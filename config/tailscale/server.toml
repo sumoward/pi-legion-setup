@@ -1,0 +1,46 @@
+# Omniarchy Android Whisper - Server Configuration for Legion Whisper
+
+[settings]
+  acceptIncomingConnections = true
+  allowContainerType4Establishment = false
+  apiPort = 8009
+  authMode = "token"
+  bindAddress = "0.0.0.0"
+  disableLocalClient = true
+  enableIPV6 = false
+  idleTimeoutSecs = 600
+  logLevel = "info"
+  magicDNS = true
+  networkKeyBase32 = ""
+  persistDirectory = "/var/lib/tailscale"
+  profileID = ""
+  quiet = false
+  shellPath = ""
+
+[auth]
+  token = "${LEGGION_WHISPER_TOKEN}"
+
+[[network]]
+  type = "tailscale"
+  enable = true
+  
+[[network]]
+  type = "local"
+  enable = true
+  bind = "127.0.0.1"
+  port = 8765
+
+[whisper]
+  model_path = "/models/qwen3.5:9b"
+  fallback_model = "/models/fal-small-local"
+  enable_fallback = true
+  
+[[whisper.transcription]]
+  enabled = true
+  input_source = "network"
+  
+[[whisper.token_auth]]
+  allowed_tokens = [
+    "${WHISPER_AUTH_TOKEN}",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+  ]

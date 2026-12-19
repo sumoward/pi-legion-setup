@@ -1,0 +1,27 @@
+# Omniarchy Android Whisper - Tailscale Client Configuration
+# Copy-paste this to your device for quick setup
+
+[settings]
+  acceptIncomingConnections = true
+  allowContainerType4Establishment = false
+  apiPort = 8009
+  authMode = "token"
+  bindAddress = "0.0.0.0"
+  disableLocalClient = false
+  enableIPV6 = false
+  idleTimeoutSecs = 600
+  logLevel = "info"
+  magicDNS = true
+  networkKeyBase32 = ""
+  osRelease = ""
+  persistDirectory = "/var/lib/tailscale"
+  profileID = ""
+  quiet = false
+  shellPath = ""
+  tailnet = "omarchy"
+  useGoEnv = false
+
+[[auth]]
+  key = "${TAILSCALE_TOKEN}"
+  mode = "push"
+  replaceKey = true

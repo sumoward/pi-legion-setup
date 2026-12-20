@@ -61,6 +61,17 @@ foreach ($item in $filesToDeploy) {
     Write-CheckResult -Name $item.Dst -Status "PASS" -Detail "Deployed (LF, no BOM, bash -n OK)"
 }
 
+$localFiles = @("wsl/pi_local.py", "supervisor/pi_supervisor.py", "config/models.basalt.example.json")
+foreach ($file in $localFiles) {
+    $src = Convert-ToWslMountPath (Join-Path $RepoRoot $file)
+    $directory = $file.Split('/')[0]
+    $target = "~/.local/share/pi-swarm/$file"
+    & wsl -d $distro -e bash -c "mkdir -p ~/.local/share/pi-swarm/$directory && install -m 0644 '$src' $target"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to deploy $target"
+    }
+}
+
 # 2. Deploy ~/.tmux.conf (fixes extended-keys warning, sets history-limit 10000, pane role border)
 $tmuxConfSrc = Join-Path $RepoRoot "config\tmux.conf"
 if (Test-Path $tmuxConfSrc) {

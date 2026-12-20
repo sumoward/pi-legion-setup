@@ -12,21 +12,26 @@ export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 TARGET_REPO="${PI_TARGET_REPO:-${GITHUB_REPOSITORY:-}}"
 RAW_TASK_ID="${PI_TASK_ID:-dispatch-$(date +%Y%m%d-%H%M%S)}"
-MODEL="${PI_MODEL:-fallback/builder}"
+PROFILE="${PI_LOCAL_PROFILE:-basalt}"
+LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_local.py}"
+if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
+  LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
+fi
 PROMPT="${PI_PROMPT:-}"
 OPEN_DRAFT_PR="${PI_OPEN_DRAFT_PR:-true}"
 ISSUE_NUMBER="${PI_ISSUE_NUMBER:-}"
 DISPATCH_REPO="${GITHUB_REPOSITORY:-$TARGET_REPO}"
 CODE_DIR="${PI_CODE_DIR:-$HOME/code}"
-FREE_MODE="${PI_FREE_MODE:-0}"
-
-if [[ "$MODEL" == "fallback/free" ]]; then
-  FREE_MODE="1"
+case "${PI_MODEL:-}" in
+  ""|fallback/free) ;;
+  basalt/qwen4|ollama/qwen3.5:9b) PROFILE="${PI_MODEL%%/*}" ;;
+  *) echo "Held: use PI_LOCAL_PROFILE=basalt or ollama; no model fallback." >&2; exit 69 ;;
+esac
+if [[ "$PROFILE" != basalt && "$PROFILE" != ollama ]] || [[ ! -f "$LOCAL_RUNNER" ]]; then
+  echo "Held: an explicit basalt or ollama profile and installed local runner are required." >&2
+  exit 69
 fi
-if [[ "$FREE_MODE" == "1" || "${PI_BUDGET_CAP_USD:-}" =~ ^0+(\.0+)?$ ]]; then
-  unset MOONSHOT_API_KEY MISTRAL_API_KEY
-  FREE_MODE=1
-fi
+MODEL="local/$PROFILE"
 
 if [[ -z "$TARGET_REPO" || ! "$TARGET_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "[ERROR] Invalid or missing PI_TARGET_REPO: '$TARGET_REPO' (expected owner/repo)." >&2
@@ -44,37 +49,11 @@ if [[ "$TARGET_REPO" != "$DISPATCH_REPO" && "$OPEN_DRAFT_PR" == "true" && "${PI_
   exit 1
 fi
 
-# Discover active WSL interop socket when running under systemd or SSH where WSL_INTEROP is unset
-ensure_wsl_interop() {
-  if [[ -n "${WSL_INTEROP:-}" && -S "${WSL_INTEROP}" ]]; then
-    return 0
-  fi
-  local sock
-  for sock in /run/WSL/*_interop; do
-    if [[ -S "$sock" ]]; then
-      export WSL_INTEROP="$sock"
-      return 0
-    fi
-  done
-  return 1
-}
-
 sanitize_id() {
   echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//'
 }
 
-# Pull MOONSHOT_API_KEY dynamically from Windows User env into memory (never stored on disk in WSL)
-if [[ "$FREE_MODE" != "1" && "$MODEL" != ollama/* ]] && [[ -z "${MOONSHOT_API_KEY:-}" ]] && [[ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]]; then
-  ensure_wsl_interop || true
-  WIN_KEY="$(/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('MOONSHOT_API_KEY','User')" 2>/dev/null | tr -d '\r\n' || true)"
-  if [[ -n "$WIN_KEY" ]]; then
-    export MOONSHOT_API_KEY="$WIN_KEY"
-    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-      echo "::add-mask::$MOONSHOT_API_KEY"
-    fi
-  fi
-  unset WIN_KEY
-fi
+python3 "$LOCAL_RUNNER" "$PROFILE" --check
 
 TASK_ID="$(sanitize_id "$RAW_TASK_ID")"
 if [[ -z "$TASK_ID" ]]; then
@@ -99,8 +78,8 @@ LOG_FILE="$LOG_DIR/gh-${TASK_ID}-$(date +%Y%m%d-%H%M%S).log"
 ASKPASS_FILE=""
 COMMENT_FILE=""
 cleanup_temp_files() {
-  [[ -n "$ASKPASS_FILE" ]] && rm -f "$ASKPASS_FILE"
-  [[ -n "$COMMENT_FILE" ]] && rm -f "$COMMENT_FILE"
+  if [[ -n "$ASKPASS_FILE" ]]; then rm -f "$ASKPASS_FILE"; fi
+  if [[ -n "$COMMENT_FILE" ]]; then rm -f "$COMMENT_FILE"; fi
 }
 trap cleanup_temp_files EXIT
 
@@ -156,7 +135,7 @@ setup_transient_git_auth
 echo "=== Pi Legion GitHub Runner Dispatch ==="
 echo "Target Repo : $TARGET_REPO"
 echo "Task ID     : $TASK_ID"
-echo "Model       : $MODEL (free_mode=$FREE_MODE)"
+echo "Model       : $MODEL"
 echo "Work Dir    : $REPO_DIR"
 echo "Log File    : $LOG_FILE"
 
@@ -181,23 +160,17 @@ if [[ -z "$BASE_BRANCH" ]]; then
 fi
 
 # Create isolated git worktree + branch pi/<task-id>
-WT_DIR="$("$HOME/pi-worktree.sh" create "$REPO_DIR" "$TASK_ID" "origin/$BASE_BRANCH")"
+WT_DIR="$("${PI_WORKTREE_HELPER:-$HOME/pi-worktree.sh}" create "$REPO_DIR" "$TASK_ID" "origin/$BASE_BRANCH")"
 BRANCH="pi/$TASK_ID"
 echo "[DISPATCH] Worktree ready: $WT_DIR (branch: $BRANCH, base: $BASE_BRANCH)"
 
-# Run Pi headlessly inside the isolated worktree (damage-control.ts + free-mode.ts active)
+# Host Git operations are separate from the isolated Pi process.
 echo "[DISPATCH] Running Pi ($MODEL)..."
 PI_EXIT=0
 (
   cd "$WT_DIR"
-  export PI_TASK_ID="$TASK_ID"
-  export PI_PURPOSE="GitHub dispatch: $TASK_ID"
-  if [[ "$FREE_MODE" == "1" ]]; then
-    export PI_FREE_MODE=1
-    export PI_BUDGET_CAP_USD=0
-    unset MOONSHOT_API_KEY MISTRAL_API_KEY
-  fi
-  pi --model "$MODEL" --no-session -p "$PROMPT" < /dev/null
+  unset MOONSHOT_API_KEY MISTRAL_API_KEY GH_TOKEN PI_DISPATCH_GH_TOKEN GIT_ASKPASS
+  printf '%s\n' "$PROMPT" | python3 "$LOCAL_RUNNER" "$PROFILE" --headless
 ) > "$LOG_FILE" 2>&1 || PI_EXIT=$?
 
 scrub_secrets_in_file "$LOG_FILE"
@@ -212,7 +185,9 @@ COMMIT_MSG="pi(${TASK_ID}): automated task via Legion WSL2 Pi Swarm"
 
 # Check for file changes in the isolated worktree
 CHANGES="$(git -C "$WT_DIR" status --porcelain)"
-if [[ -n "$CHANGES" ]]; then
+if [[ "$PI_EXIT" != 0 ]]; then
+  echo "[DISPATCH] Held or failed; preserving $WT_DIR and $LOG_FILE without committing or publishing."
+elif [[ -n "$CHANGES" ]]; then
   echo "[DISPATCH] Changes detected in worktree; committing to branch $BRANCH..."
   git -C "$WT_DIR" add -A
   git -C "$WT_DIR" commit -m "$COMMIT_MSG"

@@ -17,6 +17,9 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {"basalt": (8080, "qwen4"), "ollama": (11434, "qwen3.5:9b")}
+PROFILE_UNAVAILABLE = 69
+TRANSIENT_TRANSPORT = 75
+VERIFY_FAILED = 65
 
 
 class LocalRelay(ThreadingUnixStreamServer):
@@ -81,7 +84,39 @@ def select_model(profile):
     return {"providers": {profile: provider}}
 
 
-def relay(port, model, *, basalt=False):
+def profile_json(port, path):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f"{path} returned HTTP {response.status}")
+        payload = json.loads(response.read(2**20))
+        if not isinstance(payload, dict):
+            raise ValueError(f"{path} must return a JSON object")
+        return payload
+    finally:
+        conn.close()
+
+
+def verify_profile(profile):
+    port, model = PROFILES[profile]
+    if profile == "basalt":
+        rows = profile_json(port, "/v1/models").get("data")
+        ready = profile_json(port, "/health").get("loaded") is True
+        ready = ready and isinstance(rows, list) and len(rows) == 1 and (
+            isinstance(rows[0], dict) and rows[0].get("id") == model)
+    else:
+        rows = profile_json(port, "/api/ps").get("models")
+        ready = isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+        if ready:
+            vram = rows[0].get("size_vram")
+            ready = rows[0].get("name") == model and type(vram) is int and vram > 0
+    if not ready:
+        raise ValueError(f"expected only resident {profile}/{model}")
+
+
+def relay(port, model, connection_refused=None, connected=None, *, basalt=False):
     headers = {"Content-Type": "application/json"}
     if basalt:
         headers.update({"X-Session-Affinity": uuid4().hex, "X-Session-Conversations": "1"})
@@ -109,6 +144,14 @@ def relay(port, model, *, basalt=False):
                 return
             upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
             try:
+                try:
+                    upstream.connect()
+                except ConnectionRefusedError:
+                    if connection_refused is not None:
+                        connection_refused.set()
+                    raise
+                if connected is not None:
+                    connected.set()
                 upstream.request("POST", "/v1/chat/completions", json.dumps(payload), headers)
                 response = upstream.getresponse()
             except (OSError, http.client.HTTPException):
@@ -152,13 +195,22 @@ def linked_git_mount(workspace):
     return ["--ro-bind", str(source), str(common)]
 
 
-def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=()):
+def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=(),
+            *, system_prompt=None, lead_strict=False, prompt=None, verify=None):
     port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
           "--model", model, "--models", f"{profile}/{model}"]
     if smoke:
         pi += ["--mode", "json", "Use the bash tool to run printf 'PI_LOCAL_TOOL_OK\\n' and report its result."]
+    if system_prompt is not None:
+        pi += ["--append-system-prompt", "/home/pi/role.txt"]
+    if lead_strict:
+        pi += ["--tools", "read,bash,grep,find,ls"]
+    if prompt is not None:
+        pi += ["--mode", "json", "--print", f"Task instructions:\n{prompt}"]
+    if verify:
+        pi = ["/usr/bin/bash", "-c", "if \"$@\"; then exit 0; else exit 65; fi", "verify", *verify]
     return [
         bwrap, "--unshare-all", "--disable-userns", "--cap-drop", "ALL", "--new-session",
         "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
@@ -167,10 +219,11 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
         "--ro-bind-try", "/lib64", "/lib64", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
         "--tmpfs", "/tmp", "--dir", "/home/pi", "--dir", "/home/pi/agent",
         "--ro-bind", str(config), "/home/pi/agent/models.json",
+        *(["--ro-bind", str(system_prompt), "/home/pi/role.txt"] if system_prompt else []),
         "--ro-bind", str(package), "/pi-package", "--ro-bind", str(node), "/pi-node/node",
         "--ro-bind", str(bridge), "/bridge",
         *git_mount,
-        "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
+        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
         "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),
         "--setenv", "LANG", "C.UTF-8", "--setenv", "PI_OFFLINE", "1",
@@ -178,16 +231,21 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
     ]
 
 
-def launch(profile, smoke):
-    port, model = target(profile)
+def local_dependencies():
     bwrap = shutil.which("bwrap", path="/usr/bin")
     socat = shutil.which("socat", path="/usr/bin")
     node = shutil.which("node")
     package = Path.home() / ".npm-global/lib/node_modules/@earendil-works/pi-coding-agent"
-    workspace = Path.cwd()
     if not all((bwrap, socat, node)) or not (package / "dist/cli.js").is_file():
         raise ValueError("install WSL bwrap, socat, Node and Pi under ~/.npm-global first")
-    resolved = [workspace, Path(node).resolve(), package.resolve()]
+    return bwrap, Path(node).resolve(), package.resolve()
+
+
+def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None, verify=None):
+    port, model = target(profile)
+    bwrap, node, package = local_dependencies()
+    workspace = Path.cwd()
+    resolved = [workspace, node, package]
     if any(p == Path("/mnt") or p.is_relative_to("/mnt") for p in resolved):
         raise ValueError("use native WSL paths for the workspace, Node and Pi")
     if workspace in {Path("/"), Path.home(), Path("/home"), Path("/run"), Path("/tmp")}:
@@ -200,13 +258,30 @@ def launch(profile, smoke):
         sock = bridge / "backend.sock"
         config = root / "models.json"
         config.write_text(json.dumps(select_model(profile)), encoding="utf-8")
-        with LocalRelay(str(sock), relay(port, model, basalt=profile == "basalt")) as server:
+        prompt_path = None
+        if system_prompt is not None:
+            prompt_path = root / "role.txt"
+            prompt_path.write_text(system_prompt, encoding="utf-8")
+        refused, connected = threading.Event(), threading.Event()
+        with LocalRelay(str(sock), relay(port, model, refused, connected, basalt=profile == "basalt")) as server:
             sock.chmod(0o600)
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
-                           smoke, git_mount)
+                           smoke, git_mount, system_prompt=prompt_path, lead_strict=lead_strict,
+                           prompt=prompt)
             try:
+                if prompt is not None:
+                    exit_code = run_headless(argv)
+                    if exit_code and refused.is_set() and not connected.is_set():
+                        return TRANSIENT_TRANSPORT
+                    if not exit_code and verify:
+                        verify_argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config,
+                                              profile, False, git_mount, verify=verify)
+                        verified = subprocess.run(verify_argv).returncode
+                        if verified:
+                            return VERIFY_FAILED if verified == VERIFY_FAILED else 1
+                    return exit_code
                 if not smoke:
                     return subprocess.run(argv).returncode
                 result = subprocess.run(argv, stdout=subprocess.PIPE, text=True, timeout=180)
@@ -224,6 +299,22 @@ def launch(profile, smoke):
             finally:
                 server.shutdown()
                 worker.join()
+
+
+def run_headless(argv):
+    last_stop = None
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as child:
+        for line in child.stdout:
+            print(line, end="", flush=True)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "message_end":
+                message = event.get("message", {})
+                if isinstance(message, dict) and message.get("role") == "assistant":
+                    last_stop = message.get("stopReason")
+        return 0 if child.wait() == 0 and last_stop == "stop" else 1
 
 
 def launch_strata(role, smoke):
@@ -257,15 +348,38 @@ def main():
     parser.add_argument("profile", nargs="?", choices=("basalt", "ollama", "strata"), default="basalt")
     parser.add_argument("--smoke", action="store_true", help="run a noninteractive Pi tool-call check")
     parser.add_argument("--strata-trial-role", choices=("lead", "reviewer"))
+    parser.add_argument("--check", action="store_true", help="check the requested resident profile without launching")
+    parser.add_argument("--headless", action="store_true", help="read a noninteractive prompt from stdin")
+    parser.add_argument("--system-prompt-file", type=Path)
+    parser.add_argument("--lead-strict", action="store_true")
+    parser.add_argument("--verify-argv", type=json.loads)
     args = parser.parse_args()
     if args.profile == "strata" and not args.strata_trial_role:
         parser.error("experimental Strata is disabled (Prompt 10); no launch performed")
     if args.profile != "strata" and args.strata_trial_role:
         parser.error("--strata-trial-role requires the explicit strata profile")
+    if (args.profile == "strata" and (args.check or args.headless or args.system_prompt_file or args.lead_strict)
+            or args.headless and args.smoke
+            or args.verify_argv is not None and not args.headless):
+        parser.error("incompatible local runner options")
+    if args.verify_argv is not None and (not isinstance(args.verify_argv, list) or not args.verify_argv
+            or not all(isinstance(arg, str) and arg for arg in args.verify_argv)):
+        parser.error("--verify-argv must be a nonempty JSON string array")
     try:
         if args.strata_trial_role:
             return launch_strata(args.strata_trial_role, args.smoke)
-        return launch(args.profile, args.smoke)
+        try:
+            local_dependencies()
+            verify_profile(args.profile)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            print(f"Held: local profile {args.profile} unavailable ({str(exc) or type(exc).__name__})",
+                  file=sys.stderr)
+            return PROFILE_UNAVAILABLE
+        if args.check:
+            return 0
+        role = args.system_prompt_file.read_text(encoding="utf-8") if args.system_prompt_file else None
+        return launch(args.profile, args.smoke, system_prompt=role, lead_strict=args.lead_strict,
+                      prompt=sys.stdin.read() if args.headless else None, verify=args.verify_argv)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Free Mode refused: {exc}", file=sys.stderr)
         return 1

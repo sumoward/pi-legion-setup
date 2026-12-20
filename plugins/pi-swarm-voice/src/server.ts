@@ -1972,80 +1972,9 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
       const rawProj = cleanStr(args.projectName);
       const projSlug = rawProj ? sanitizeSlug(rawProj, "") : "";
       const defaultRepo = state.settings.defaultRepo || "~/code";
-      const targetDirExpr = projSlug ? `$HOME/code/${projSlug}` : defaultRepo;
+      const targetDirExpr = projSlug ? `~/code/${projSlug}` : defaultRepo;
       const projectLabel = projSlug || "fresh";
-      const freeMode = state.settings.freeMode;
-      const leadModel = freeMode ? "fallback/free" : "fallback/builder";
-      const w1Model = "ollama/qwen3.5:9b";
-      const w2Model = freeMode ? "fallback/free" : "fallback/builder";
-      const budget = freeMode ? 0 : (state.settings.budgetCapUsd ?? 0.5);
-      const modeStr = freeMode ? "free" : "hybrid";
-      const freeEnv = freeMode ? "PI_FREE_MODE=1" : "";
-
-      script = `
-set -euo pipefail
-export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-SESSION=${bashSingleQuote(session)}
-SCOPE=${bashSingleQuote(scope)}
-PROJECT_LABEL=${bashSingleQuote(projectLabel)}
-TARGET_DIR=${projSlug ? `"$HOME/code/${projSlug}"` : `"${defaultRepo.replace(/^~/, "$HOME").replace(/"/g, "")}"`}
-mkdir -p "$TARGET_DIR"
-
-# Clear active swarm task pointer so old project metadata does not linger
-rm -f "$HOME/code/.swarm/ACTIVE" 2>/dev/null || true
-
-# Pull MOONSHOT_API_KEY into tmux session environment if hybrid mode (never printed or written to disk)
-if [ ${bashSingleQuote(modeStr)} != "free" ] && [ -z "\${MOONSHOT_API_KEY:-}" ] && [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]; then
-  WIN_KEY="$(/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('MOONSHOT_API_KEY','User')" 2>/dev/null | tr -d '\\r\\n' || true)"
-  if [ -n "$WIN_KEY" ]; then
-    export MOONSHOT_API_KEY="$WIN_KEY"
-    if tmux has-session -t "$SESSION" 2>/dev/null; then
-      tmux set-environment -t "$SESSION" MOONSHOT_API_KEY "$WIN_KEY"
-    fi
-  fi
-fi
-
-if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-  ~/pi-swarm.sh start "$TARGET_DIR" "$PROJECT_LABEL"
-  echo "NEW_PROJECT_STARTED:$TARGET_DIR"
-  exit 0
-fi
-
-${bashResolveRolePaneFunc()}
-
-respawn_role() {
-  local role="$1"
-  local model="$2"
-  local role_upper="\${role^^}"
-  local pid
-  pid="$(resolve_role_pane "$SESSION" "$role" || true)"
-  if [ -z "$pid" ]; then
-    return 0
-  fi
-  if [ "$role" = "shell" ]; then
-    tmux respawn-pane -k -t "$pid" -c "$TARGET_DIR" "bash -lc 'export PATH=\\"\$HOME/.npm-global/bin:\$PATH\\" PI_TASK_ID=\\"$PROJECT_LABEL\\" PI_ROLE=shell; echo \\"=== [SHELL] Fresh Project: $PROJECT_LABEL | Dir: $TARGET_DIR ===\\"; git status -sb 2>/dev/null || true; exec bash -l'"
-  else
-    tmux respawn-pane -k -t "$pid" -c "$TARGET_DIR" "bash -lc 'export PATH=\\"\$HOME/.npm-global/bin:\$PATH\\" PI_TASK_ID=\\"$PROJECT_LABEL\\" PI_ROLE=\\"$role\\" PI_BUDGET_CAP_USD=\\"${budget}\\" ${freeEnv}; echo \\"=== [$role_upper] Fresh 0% Context | Model: $model | Project: $PROJECT_LABEL ===\\"; exec pi --model \\"$model\\"'"
-  fi
-  tmux set-option -p -t "$pid" @pi_role "$role"
-  tmux select-pane -t "$pid" -T "$role"
-  echo "WIPED:$role:$pid"
-}
-
-respawn_role "lead" ${bashSingleQuote(leadModel)}
-if [ "$SCOPE" = "all" ]; then
-  respawn_role "worker1" ${bashSingleQuote(w1Model)}
-  respawn_role "worker2" ${bashSingleQuote(w2Model)}
-  respawn_role "shell" "bash"
-fi
-
-tmux set-option -t "$SESSION" status-left "#[fg=cyan][PI-SWARM:$PROJECT_LABEL] "
-tmux set-option -t "$SESSION" status-right "#[fg=yellow]Mode:${modeStr} Cap:\\$${budget} | %H:%M "
-
-# Allow fresh Pi TUI(s) to render 0% context banner before snapshot capture
-sleep 1.6
-echo "NEW_PROJECT_OK:$SCOPE:$TARGET_DIR"
-`;
+      script = `PI_TMUX_SESSION=${bashSingleQuote(session)} ~/pi-swarm.sh reset-wall ${bashSingleQuote(targetDirExpr)} ${bashSingleQuote(projectLabel)} ${bashSingleQuote(scope)}`;
       label =
         scope === "lead"
           ? `Wiped Lead context to 0% (${projSlug ? `~/code/${projSlug}` : defaultRepo})`

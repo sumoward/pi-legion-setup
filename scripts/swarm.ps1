@@ -47,7 +47,10 @@ param(
     [ValidateSet("hybrid", "free")]
     [string]$Mode = "hybrid",
     [double]$Budget = 0.50,
-    [string]$Model = "fallback/builder",
+    [string]$Model = "",
+    [ValidateSet("basalt", "ollama")]
+    [string]$LocalProfile = "basalt",
+    [switch]$Idempotent,
     [string]$Purpose = "",
     [string]$Prompt = "",
     [string[]]$AcceptanceCriteria = @(),
@@ -125,7 +128,7 @@ fi
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-~/pi-swarm.sh start "`$REPO" $qTask && ~/pi-swarm.sh status
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh start "`$REPO" $qTask && ~/pi-swarm.sh status
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script
     }
@@ -152,7 +155,7 @@ REPO="`${REPO/#\~/\$HOME}"
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-~/pi-swarm.sh dispatch "`$REPO" $qTask $qPurpose
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh dispatch "`$REPO" $qTask $qPurpose
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script
     }
@@ -176,7 +179,7 @@ REPO="`${REPO/#\~/\$HOME}"
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-~/pi-swarm.sh job-init ${freshArg}"`$REPO" $qTask $qMode $qBudget $qPurpose
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh job-init ${freshArg}"`$REPO" $qTask $qMode $qBudget $qPurpose
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script
     }
@@ -251,7 +254,7 @@ REPO="`${REPO/#\~/\$HOME}"
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-~/pi-swarm.sh spawn "`$REPO" $qTask $qModel $qPurpose
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh spawn "`$REPO" $qTask $qModel $qPurpose
 "@
         if ($Prompt) {
             $winSlug = ConvertTo-SafeTaskId -Raw $effTask -MaxLen 20
@@ -320,26 +323,26 @@ echo "[OK] Sent prompt to pi:`$WIN_NAME"
         }
         $effPurpose = if ($Purpose) { $Purpose } else { "Queued task $effTask" }
         $effPrompt  = if ($Prompt) { $Prompt } else { $effPurpose }
-        $effBudget  = if ($Mode -eq "free" -or $Model -eq "fallback/free") { 0.0 } else { $Budget }
+        if ($Model) {
+            throw "queue requires -LocalProfile basalt or ollama, not -Model."
+        }
         $payloadObj = [ordered]@{
             id                 = $effTask
             repo               = $effRepo
-            model              = $Model
+            localProfile       = $LocalProfile
+            idempotent         = [bool]$Idempotent
             title              = $effPurpose
             purpose            = $effPurpose
             prompt             = $effPrompt
-            budgetCapUsd       = $effBudget
+            budgetCapUsd       = 0.0
             acceptanceCriteria = @($AcceptanceCriteria)
             createdAt          = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         }
         $payload = $payloadObj | ConvertTo-Json -Depth 5
         $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payload -replace "`r`n", "`n") + "`n"))
-        $safeId = ConvertTo-SafeTaskId -Raw $effTask -MaxLen 40
         $script = @"
 set -euo pipefail
-mkdir -p ~/pi-queue/queued
-printf '%s' '$b64' | base64 -d > ~/pi-queue/queued/$safeId.json
-echo "[OK] Queued ~/pi-queue/queued/$safeId.json"
+printf '%s' '$b64' | base64 -d | ~/pi-supervisor.sh submit
 ~/pi-supervisor.sh once
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script

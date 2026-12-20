@@ -7,13 +7,14 @@
   "createdAt": "2026-12-16T09:00:00Z",
   "priority": "normal",
   "repo": "~/code/example-project",
-  "model": "ollama/qwen3.5:9b",
+  "localProfile": "basalt",
+  "idempotent": false,
   "budgetCapUsd": 0.0,
   "timeoutSec": 1800,
   "acceptanceCriteria": [
     "All existing tests pass",
     "New unit tests cover 200 OK and 503 degraded responses",
-    "Commit changes to branch pi/<task-id> (do NOT merge or push to main)"
+    "Provide evidence for operator review and commit (do NOT merge or push)"
   ],
   "humanApprovalRequired": [
     "merge",

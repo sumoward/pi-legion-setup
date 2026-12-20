@@ -15,6 +15,43 @@ from wsl import pi_local
 
 
 class FreeModeTest(unittest.TestCase):
+    def test_profile_checks_exact_residency(self):
+        for profile, payloads in {
+            "basalt": [{"/v1/models": {"data": [{"id": "qwen4"}]}, "/health": {"loaded": True}},
+                       {"/v1/models": {"data": [{"id": "wrong"}]}, "/health": {"loaded": True}}],
+            "ollama": [{"/api/ps": {"models": [{"name": "qwen3.5:9b", "size_vram": 1}]}},
+                       {"/api/ps": {"models": [{"name": "qwen3.5:9b", "size_vram": 0}]}}],
+        }.items():
+            for index, payload in enumerate(payloads):
+                with patch.object(pi_local, "profile_json", side_effect=lambda _, path: payload[path]):
+                    if index:
+                        with self.assertRaisesRegex(ValueError, "expected only resident"):
+                            pi_local.verify_profile(profile)
+                    else:
+                        pi_local.verify_profile(profile)
+
+    def test_unavailable_profile_refuses_to_launch(self):
+        with patch.object(sys, "argv", ["pi_local.py", "ollama", "--headless"]), \
+                patch.object(pi_local, "local_dependencies"), \
+                patch.object(pi_local, "verify_profile", side_effect=ConnectionRefusedError()), \
+                patch.object(pi_local, "launch") as launch:
+            self.assertEqual(pi_local.main(), pi_local.PROFILE_UNAVAILABLE)
+            launch.assert_not_called()
+
+    def test_headless_and_role_arguments_remain_inside_boundary(self):
+        argv = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree", "/bridge",
+                               "/new/models.json", "ollama", False, system_prompt="/new/role.txt",
+                               lead_strict=True, prompt="--provider cloud")
+        boundary = argv.index("--")
+        self.assertIn("--clearenv", argv[:boundary])
+        role = argv.index("/new/role.txt")
+        self.assertEqual(argv[role - 1:role + 2], ["--ro-bind", "/new/role.txt", "/home/pi/role.txt"])
+        worktree = argv.index("/worktree")
+        self.assertEqual(argv[worktree - 1], "--ro-bind")
+        self.assertEqual(argv[argv.index("--tools") + 1], "read,bash,grep,find,ls")
+        self.assertIn("--no-extensions", argv[boundary:])
+        self.assertEqual(argv[-3:], ["json", "--print", "Task instructions:\n--provider cloud"])
+
     def test_only_selected_provider_and_model_are_written(self):
         for profile, (port, model) in pi_local.PROFILES.items():
             config = pi_local.select_model(profile)

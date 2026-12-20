@@ -17,10 +17,15 @@ WORKTREE_HELPER="${PI_WORKTREE_HELPER:-$HOME/pi-worktree.sh}"
 LOG_DIR="${PI_LOG_DIR:-$HOME/pi-logs}"
 QUEUE_DIR="${PI_QUEUE_DIR:-$HOME/pi-queue}"
 
-LEAD_MODEL="${PI_LEAD_MODEL:-fallback/builder}"
-WORKER1_MODEL="${PI_WORKER1_MODEL:-ollama/qwen3.5:9b}"
-WORKER2_MODEL="${PI_WORKER2_MODEL:-fallback/builder}"
-DEFAULT_MODEL="${PI_DEFAULT_MODEL:-fallback/builder}"
+LOCAL_PROFILE="${PI_LOCAL_PROFILE:-basalt}"
+LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_local.py}"
+if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
+  LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
+fi
+LEAD_MODEL="${PI_LEAD_MODEL:-local/$LOCAL_PROFILE}"
+WORKER1_MODEL="${PI_WORKER1_MODEL:-local/$LOCAL_PROFILE}"
+WORKER2_MODEL="${PI_WORKER2_MODEL:-local/$LOCAL_PROFILE}"
+DEFAULT_MODEL="${PI_DEFAULT_MODEL:-local/$LOCAL_PROFILE}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
 DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
 DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP#"${DAILY_BUDGET_CAP%%[![:space:]]*}"}"
@@ -87,6 +92,48 @@ sanitize_inline() {
   printf '%s' "$raw" | tr -d "'\"\`\$\\" | tr '\r\n' ' ' | cut -c1-"$max_len"
 }
 
+requested_profile() {
+  case "$1" in
+    fallback/free) printf '%s\n' "$LOCAL_PROFILE" ;;
+    local/basalt|local/ollama) printf '%s\n' "${1#local/}" ;;
+    basalt/qwen4) echo basalt ;;
+    ollama/qwen3.5:9b) echo ollama ;;
+    moonshot/*|mistral/*)
+      if [[ "${2:-}" == free || "${PI_FREE_MODE:-0}" == 1 || "${3:-$BUDGET_CAP}" =~ ^0+(\.0+)?$ ]]; then
+        echo unsupported
+      fi
+      ;;
+    *) echo unsupported ;;
+  esac
+}
+
+check_local_profile() {
+  local profile="$1"
+  [[ -n "$profile" ]] || return 0
+  if [[ "$profile" != basalt && "$profile" != ollama ]]; then
+    echo "Held: request local/basalt or local/ollama; no automatic fallback." >&2
+    return 69
+  fi
+  if [[ ! -f "$LOCAL_RUNNER" ]]; then
+    echo "Held: isolated local runner is not installed ($LOCAL_RUNNER)." >&2
+    return 69
+  fi
+  python3 "$LOCAL_RUNNER" "$profile" --check
+}
+
+check_wall_profiles() {
+  local mode="$1" budget="$2" model profile
+  shift 2
+  local -A checked=()
+  for model; do
+    profile="$(requested_profile "$model" "$mode" "$budget")"
+    if [[ -n "$profile" && -z "${checked[$profile]:-}" ]]; then
+      check_local_profile "$profile" || return
+      checked[$profile]=1
+    fi
+  done
+}
+
 usage() {
   cat <<'EOF'
 Pi Legion tmux Swarm Launcher & Orchestrator (WSL2 Ubuntu — ~/code ext4)
@@ -126,13 +173,14 @@ Usage:
   ~/pi-swarm.sh peek <lead|worker1|worker2|shell> [lines]
   ~/pi-swarm.sh state [task-id] [status] [cost_usd]
   ~/pi-swarm.sh dispatch <repo-path> <task-id> [purpose]
-  ~/pi-swarm.sh spawn [--force-27b] <repo-path> <task-id> [model] [purpose]
+  ~/pi-swarm.sh spawn <repo-path> <task-id> [model] [purpose]
+  ~/pi-swarm.sh reset-wall <repo-path> <task-id> <lead|all>
   ~/pi-swarm.sh status | attach | stop <task-id> | cleanup <repo-path> <task-id> | kill-all
 EOF
 }
 
 check_deps() {
-  for bin in tmux git pi curl jq; do
+  for bin in tmux git curl jq python3; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       echo "[ERROR] Missing required command: $bin. Re-run 03-wsl-pi-tmux-ssh.ps1." >&2
       exit 1
@@ -341,8 +389,23 @@ role_prompt_file() {
   local wt2="$5"
   local mode="${6:-hybrid}"
   local budget="${7:-$BUDGET_CAP}"
+  local profile="${8:-}"
   local out="$SWARM_DIR/prompt-${task_id}-${role}.txt"
 
+  if [[ -n "$profile" ]]; then
+    {
+      printf 'Task ID: %s | Role: %s | Local profile: %s\n' "$task_id" "$role" "$profile"
+      case "$role" in
+        lead) printf '%s\n' 'Plan, delegate and review only; do not edit implementation files.' \
+          'Give the operator specific worker1 (build/test), worker2 (review/docs) and shell (tests/lint) assignments.' \
+          'Ask the operator for their receipts and provide a merge recommendation; only the operator may mark completion.' ;;
+        worker1) printf '%s\n' 'Implement and test only in /workspace. Report test results; ask the operator to commit.' ;;
+        worker2) printf '%s\n' 'Review the builder branch (git diff main..pi/'"${task_id}"'-worker1) and update docs only in /workspace.' \
+          'Report review findings and tests; ask the operator to commit.' ;;
+      esac
+      printf '%s\n' 'Never merge, push, or access secrets. The operator runs any host-side Swarm commands.'
+    } > "$out"
+  else
   case "$role" in
     lead)
       cat > "$out" <<EOF
@@ -387,6 +450,7 @@ Rules:
 EOF
       ;;
   esac
+  fi
   chmod 644 "$out"
   echo "$out"
 }
@@ -401,6 +465,17 @@ pane_launch_cmd() {
   local budget="$7"
   local purpose="$8"
   local lead_strict="${9:-0}"
+
+  local profile
+  profile="$(requested_profile "$model" "$mode" "$budget")"
+  if [[ "$role" != shell && -n "$profile" ]]; then
+    printf 'exec python3 %q %q --system-prompt-file %q' "$LOCAL_RUNNER" "$profile" "$prompt_file"
+    if [[ "$role" == lead && "$lead_strict" == 1 && "${PI_LEAD_ALLOW_EDITS:-0}" != 1 ]]; then
+      printf ' --lead-strict'
+    fi
+    printf '\n'
+    return
+  fi
 
   local free_flag="" key_guard=""
   if [[ "$mode" == "free" || "$model" == "fallback/free" || "${PI_FREE_MODE:-0}" == "1" || "$budget" =~ ^0+(\.0+)?$ ]]; then
@@ -445,14 +520,14 @@ create_wall_session() {
   task_id="$(sanitize_id "$task_id" 40)"
   [[ -z "$task_id" ]] && task_id="default"
 
-  if [[ "$mode" != "free" && ! "$budget" =~ ^0+(\.0+)?$ ]]; then
+  if [[ -z "$(requested_profile "$m_lead" "$mode" "$budget")" || -z "$(requested_profile "$m_w1" "$mode" "$budget")" || -z "$(requested_profile "$m_w2" "$mode" "$budget")" ]]; then
     load_moonshot_key_if_needed
   fi
 
   local p_lead p_w1 p_w2
-  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
-  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
-  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
+  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_lead" "$mode")")"
+  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w1" "$mode")")"
+  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w2" "$mode")")"
 
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     tag_existing_panes
@@ -511,15 +586,16 @@ respawn_wall_in_place() {
   local m_w1="$9"
   local m_w2="${10}"
   local lead_strict="${11:-1}"
+  local scope="${12:-all}"
 
-  if [[ "$mode" != "free" && ! "$budget" =~ ^0+(\.0+)?$ ]]; then
+  if [[ -z "$(requested_profile "$m_lead" "$mode" "$budget")" || -z "$(requested_profile "$m_w1" "$mode" "$budget")" || -z "$(requested_profile "$m_w2" "$mode" "$budget")" ]]; then
     load_moonshot_key_if_needed
   fi
 
   local p_lead p_w1 p_w2
-  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
-  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
-  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget")"
+  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_lead" "$mode")")"
+  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w1" "$mode")")"
+  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w2" "$mode")")"
 
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
     create_wall_session "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$m_lead" "$m_w1" "$m_w2" "$lead_strict"
@@ -540,7 +616,9 @@ respawn_wall_in_place() {
   fi
 
   # Check real uncommitted work in currently attached worker directories before respawning
-  for check_pid in "$pid_w1" "$pid_w2"; do
+  local -a checked_panes=()
+  [[ "$scope" == lead ]] || checked_panes=("$pid_w1" "$pid_w2")
+  for check_pid in "${checked_panes[@]}"; do
     local cur_dir
     cur_dir="$(tmux display-message -p -t "$check_pid" '#{pane_current_path}' 2>/dev/null || true)"
     if [[ -n "$cur_dir" && -d "$cur_dir" && -e "$cur_dir/.git" ]]; then
@@ -560,9 +638,11 @@ respawn_wall_in_place() {
   cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose" "0")"
 
   tmux respawn-pane -k -t "$pid_lead" -c "$repo" "$cmd_lead"
-  tmux respawn-pane -k -t "$pid_w1" -c "$wt1" "$cmd_w1"
-  tmux respawn-pane -k -t "$pid_w2" -c "$wt2" "$cmd_w2"
-  tmux respawn-pane -k -t "$pid_shell" -c "$wt1" "$cmd_shell"
+  if [[ "$scope" != lead ]]; then
+    tmux respawn-pane -k -t "$pid_w1" -c "$wt1" "$cmd_w1"
+    tmux respawn-pane -k -t "$pid_w2" -c "$wt2" "$cmd_w2"
+    tmux respawn-pane -k -t "$pid_shell" -c "$wt1" "$cmd_shell"
+  fi
 
   tmux set-option -p -t "$pid_lead" @pi_role "lead"
   tmux set-option -p -t "$pid_w1" @pi_role "worker1"
@@ -581,6 +661,9 @@ case "$cmd" in
     repo="${repo/#\~/$HOME}"
     task_id="$(sanitize_id "$raw_id" 40)"
     [[ -z "$task_id" ]] && task_id="default"
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL"
+    fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "Interactive Pi Swarm" "hybrid" "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_LEAD_STRICT:-0}"
     if [[ -t 1 ]]; then
       exec tmux attach-session -t "$SESSION"
@@ -593,6 +676,23 @@ case "$cmd" in
     check_deps
     tag_existing_panes
     tmux list-panes -s -t "$SESSION" -F "  win=#{window_name} pane=#{pane_index}(#{pane_id}) @pi_role=#{@pi_role} cmd=#{pane_current_command} dir=#{pane_current_path}"
+    ;;
+
+  reset-wall)
+    check_deps
+    repo="${2:?repo path required}"
+    repo="${repo/#\~/$HOME}"
+    task_id="$(sanitize_id "${3:-fresh}" 40)"
+    scope="${4:-all}"
+    [[ -n "$task_id" && ( "$scope" == all || "$scope" == lead ) ]] || { usage; exit 1; }
+    model="local/$LOCAL_PROFILE"
+    check_wall_profiles free 0 "$model"
+    mkdir -p "$repo"
+    respawn_wall_in_place "$repo" "$task_id" "$repo" "$repo" "Interactive local project" free 0 \
+      "$model" "$model" "$model" 0 "$scope"
+    if [[ "$scope" == all ]]; then
+      rm -f "$SWARM_DIR/ACTIVE"
+    fi
     ;;
 
   check-vram)
@@ -664,16 +764,13 @@ case "$cmd" in
     local_w1="$WORKER1_MODEL"
     local_w2="$WORKER2_MODEL"
     if [[ "$mode" == "free" ]]; then
-      # Share warm qwen3.5:9b (~6.1 GB VRAM) across parallel panes to avoid 12 GB GPU swap thrashing.
-      local_lead="${PI_FREE_LEAD_MODEL:-ollama/qwen3.5:9b}"
-      local_w1="${PI_FREE_WORKER1_MODEL:-ollama/qwen3.5:9b}"
-      local_w2="${PI_FREE_WORKER2_MODEL:-ollama/qwen3.5:9b}"
+      local_lead="local/$LOCAL_PROFILE"
+      local_w1="$local_lead"
+      local_w2="$local_lead"
       budget="0"
     fi
 
-    # Warn if any requested model risks 12 GB VRAM swap thrashing
-    check_vram_guard "$local_lead" "0" || true
-    check_vram_guard "$local_w2" "0" || true
+    check_wall_profiles "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
 
     # 1. Pre-dispatch git checkpoint tag
     ckpt="$("$WORKTREE_HELPER" checkpoint "$repo" "$task_id")"
@@ -966,25 +1063,11 @@ case "$cmd" in
   spawn)
     check_deps
     shift
-    force_27b="0"
-    positional=()
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --force-27b)
-          force_27b="1"
-          shift
-          ;;
-        *)
-          positional+=("$1")
-          shift
-          ;;
-      esac
-    done
 
-    repo="${positional[0]:-}"
-    raw_id="${positional[1]:-}"
-    model="${positional[2]:-$DEFAULT_MODEL}"
-    purpose="${positional[3]:-Task $raw_id}"
+    repo="${1:-}"
+    raw_id="${2:-}"
+    model="${3:-$DEFAULT_MODEL}"
+    purpose="${4:-Task $raw_id}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
     repo="${repo/#\~/$HOME}"
     task_id="$(sanitize_id "$raw_id" 40)"
@@ -993,7 +1076,13 @@ case "$cmd" in
       exit 1
     fi
 
-    check_vram_guard "$model" "$force_27b" || true
+    launch_mode=hybrid
+    [[ "${PI_FREE_MODE:-0}" != 1 ]] || launch_mode=free
+    profile="$(requested_profile "$model" "$launch_mode")"
+    check_local_profile "$profile"
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL"
+    fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "$purpose"
 
     active_agents="$(tmux list-windows -t "$SESSION" -F '#W' | grep -c '^agent-' || true)"
@@ -1017,8 +1106,14 @@ case "$cmd" in
       eff_budget="0"
     fi
 
-    tmux new-window -t "$SESSION" -n "$win_name" -c "$wt_path" \
-      "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
+    if [[ -n "$profile" ]]; then
+      spawn_prompt="$SWARM_DIR/prompt-${task_id}-agent.txt"
+      printf 'Task ID: %s\nPurpose: %s\nWork only in /workspace. Never merge, push, or access secrets.\n' "$task_id" "$purpose" > "$spawn_prompt"
+      launch_cmd="$(pane_launch_cmd agent "$task_id" "$model" "$spawn_prompt" "$wt_path" "$launch_mode" 0 "$purpose")"
+    else
+      launch_cmd="bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_env}; exec pi --model \"$safe_model\"'"
+    fi
+    tmux new-window -t "$SESSION" -n "$win_name" -c "$wt_path" "$launch_cmd"
     tmux pipe-pane -t "$SESSION:$win_name" -o "cat >> '$log_file'"
     echo "[OK] Spawned $win_name in $wt_path (branch pi/$task_id, log: $log_file)"
     ;;

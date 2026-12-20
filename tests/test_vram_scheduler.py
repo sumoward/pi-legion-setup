@@ -230,6 +230,19 @@ class SchedulerTests(unittest.TestCase):
 
 
 class ObservabilityTests(unittest.TestCase):
+    def test_idle_gpu_is_not_throttling(self):
+        for reasons, throttled in (
+            ("0x0000000000000001", False),
+            ("0x0000000000000004", True),
+            ("0x0000000000000021", True),
+        ):
+            with self.subTest(reasons=reasons):
+                gpu = vram.parse_gpu(f"0,12288,12288,40,0,{reasons}")
+                self.assertEqual(gpu["throttle_reasons"], reasons)
+                self.assertIs(gpu["throttle_active"], throttled)
+                alerts = obs.evaluate_alerts([], obs.metrics([], {"gpu": gpu}))
+                self.assertEqual([a["code"] for a in alerts], ["thermal_throttle"] if throttled else [])
+
     def test_metrics_with_real_benchmark_shape_and_inference_records(self):
         records = [
             {"corpus_runs": [{"effective_tok_s": 20, "prompt_tokens": 1_000_000,

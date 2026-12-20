@@ -38,6 +38,7 @@ MODES = {
 PRIORITIES = {"dictation": 0, "interactive": 1, "batch": 2}
 GPU_QUERY = ("memory.used,memory.total,memory.free,temperature.gpu,utilization.gpu,"
              "clocks_throttle_reasons.active")
+GPU_IDLE_REASON = 0x1
 ERRORS = (backend.SwitchError, *backend.OPERATION_ERRORS)
 
 
@@ -59,7 +60,7 @@ def parse_gpu(output):
         "gpu_utilization_pct": None if busy in missing else int(busy),
         "temp_c": None if temp in missing else int(temp),
         "throttle_reasons": None if reasons in missing else reasons,
-        "throttle_active": None if reasons in missing else int(reasons, 16) != 0,
+        "throttle_active": None if reasons in missing else (int(reasons, 16) & ~GPU_IDLE_REASON) != 0,
     }
 
 

@@ -10,6 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from benchmarks.basalt.client import stream_chat_completion
 from scripts import mistral_tier as tier
 from scripts.vram_observability import metrics
 from wsl import pi_local
@@ -22,6 +23,8 @@ class MistralTierTest(unittest.TestCase):
         self.out = Path(temp.name)
         self.cost = self.out / "cost-ledger.jsonl"
         self.requests = []
+        self.content = "OK"
+        self.stream = False
         self.usage = {"prompt_tokens": 1000, "completion_tokens": 100,
                       "prompt_tokens_details": {"cached_tokens": 500}}
         self.corpus = {"runs_per_prompt": 1, "prompts": [
@@ -41,9 +44,14 @@ class MistralTierTest(unittest.TestCase):
 
             def do_POST(self):
                 test.requests.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-                body = json.dumps({"choices": [{"message": {"content": "OK"}}], "usage": test.usage}).encode()
+                if test.stream:
+                    chunk = {"choices": [{"delta": {"content": test.content}}], "usage": test.usage}
+                    body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+                else:
+                    body = json.dumps({"choices": [{"message": {"content": test.content}}],
+                                       "usage": test.usage}).encode()
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/event-stream" if test.stream else "application/json")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -54,6 +62,16 @@ class MistralTierTest(unittest.TestCase):
         self.addCleanup(worker.join)
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/v1"
+
+    def test_structured_replies_extract_only_text(self):
+        endpoint = self.serve()
+        self.content = [{"type": "thinking", "text": "ignore me"}, {"type": "text", "text": "print"},
+                        {"type": "text", "text": "('OK')"}]
+        for self.stream in (False, True):
+            with self.subTest(stream=self.stream):
+                reply = stream_chat_completion(endpoint, tier.MODELS[1], [])
+                self.assertTrue(reply.ok)
+                self.assertEqual(reply.content, "print('OK')")
 
     def test_provider_config_and_routing_defaults(self):
         for name in ("basalt.example", "windows", "wsl"):

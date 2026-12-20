@@ -54,6 +54,16 @@ def _estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(chunk["text"] for chunk in content
+                       if isinstance(chunk, dict) and chunk.get("type") == "text"
+                       and isinstance(chunk.get("text"), str))
+    return ""
+
+
 def _merge_tool_call_delta(acc: dict[int, dict[str, Any]], delta_calls: list[dict[str, Any]]) -> None:
     for item in delta_calls:
         idx = int(item.get("index", 0))
@@ -207,11 +217,11 @@ def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_t
                     if choices[0].get("finish_reason") is not None:
                         saw_finish_reason = True
                     delta = choices[0].get("delta") or {}
-                    text_piece = delta.get("content")
+                    text_piece = _content_text(delta.get("content"))
                     if text_piece:
                         if first_token_t is None:
                             first_token_t = time.perf_counter()
-                        content_parts.append(str(text_piece))
+                        content_parts.append(text_piece)
                     delta_tools = delta.get("tool_calls")
                     if delta_tools:
                         if first_token_t is None:
@@ -236,8 +246,7 @@ def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_t
             choices = data.get("choices") or []
             if choices:
                 msg = choices[0].get("message") or {}
-                if msg.get("content"):
-                    content_parts.append(str(msg["content"]))
+                content_parts.append(_content_text(msg.get("content")))
                 for idx, tc in enumerate(msg.get("tool_calls") or []):
                     tool_acc[idx] = tc
 

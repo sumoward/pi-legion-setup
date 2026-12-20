@@ -46,12 +46,18 @@ MAX_ROWS = 20000
 _SECRET = re.compile(
     r"(?i)(api[_-]?key|access[_-]?token|token|password|secret|authorization)"
     r"(\s*[:=]\s*)(\S+)")
+_BEARER = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=!-]+")
+_BARE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"
+                   r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bsk-[A-Za-z0-9_-]{20,}\b")
+_URL_CRED = re.compile(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@")
 
 
 def _text(value, limit=300):
     if not isinstance(value, (str, int, float)):
         return ""
     out = " ".join(str(value).split())
+    out = _URL_CRED.sub(r"\1[redacted]@", out)
+    out = _BARE.sub("[redacted]", _BEARER.sub("Bearer [redacted]", out))
     out = _SECRET.sub(r"\1\2[redacted]", out)
     return out if len(out) <= limit else out[:limit - 1] + "…"
 
@@ -59,7 +65,15 @@ def _text(value, limit=300):
 def _num(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    value = float(value)
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _first_num(raw, *keys):
+    for key in keys:
+        if raw.get(key) is not None:
+            return _num(raw.get(key))
+    return None
 
 
 def _ts(value, fallback=""):
@@ -98,7 +112,7 @@ def normalize(raw, provenance):
     """Allowlisted build entry; unknown cost stays explicit."""
     if not isinstance(raw, dict):
         return None
-    cost = _num(raw.get("costUsd", raw.get("cost_usd", raw.get("cost"))))
+    cost = _first_num(raw, "costUsd", "cost_usd", "cost")
     provider = _text(raw.get("provider"), 80)
     model = _text(raw.get("model"), 120)
     # Split provider/model combined strings like basalt/qwen4.
@@ -125,11 +139,12 @@ def normalize(raw, provenance):
                                    raw.get("classification"), cost),
         "costUsd": cost,
         "costKnown": cost is not None,
-        "tokens": _num(raw.get("totalTokens", raw.get("tokens"))),
+        "tokens": _first_num(raw, "totalTokens", "tokens"),
         "durationSec": _num(raw.get("durationSec", raw.get("duration_s"))),
         "outcome": _text(raw.get("outcome") or raw.get("status") or "unknown", 60),
         "tests": _text(raw.get("tests"), 200),
         "provenance": provenance,
+        "supersedes": _text(raw.get("supersedes"), 160),
     }
     if entry["prUrl"] and not re.fullmatch(
             r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", entry["prUrl"]):
@@ -174,24 +189,31 @@ def import_cost_ledger(path="~/pi-logs/cost-ledger.jsonl"):
         task = str(row.get("taskId") or row.get("task_id") or "local")
         if str(row.get("role") or "").lower() == "supervisor":
             completions[task] = row
-            continue
+            if not (row.get("provider") or row.get("model")
+                    or row.get("costUsd") is not None or row.get("cost") is not None):
+                continue  # pure completion marker, no contribution
         key = (task, str(row.get("role") or ""), str(row.get("provider") or ""),
                str(row.get("model") or ""))
         group = groups.setdefault(key, {
             "id": f"cost:{task}:{key[1]}:{key[2]}:{key[3]}",
             "taskId": task, "title": task, "role": key[1],
             "provider": key[2], "model": key[3], "timestamp": "",
-            "costUsd": None, "tokens": None, "outcome": "unknown"})
+            "costUsd": None, "tokens": None, "outcome": "unknown",
+            "_costComplete": True})
         ts = _ts(row.get("ts") or row.get("timestamp"))
         group["timestamp"] = max(group["timestamp"], ts)
-        cost = _num(row.get("costUsd", row.get("cost_usd", row.get("cost"))))
-        if cost is not None:
+        cost = _first_num(row, "costUsd", "cost_usd", "cost")
+        if cost is None:
+            group["_costComplete"] = False  # partial cost is unknown cost
+        else:
             group["costUsd"] = (group["costUsd"] or 0.0) + cost
         tokens = _num(row.get("totalTokens", row.get("tokens")))
         if tokens is not None:
             group["tokens"] = (group["tokens"] or 0.0) + tokens
     entries = []
     for group in groups.values():
+        if not group.pop("_costComplete", True):
+            group["costUsd"] = None
         done = completions.get(group["taskId"])
         if done:
             group["outcome"] = _text(done.get("status") or "done", 60)
@@ -229,11 +251,12 @@ def import_queue(queue_root="~/pi-queue"):
                 "prUrl": data.get("prUrl"),
                 "role": (last.get("handoff") or {}).get("owner", "")
                 if isinstance(last.get("handoff"), dict) else "",
-                "provider": profile, "model": profile,
+                "provider": profile, "model": "",
                 "classification": "local" if profile in ("basalt", "ollama") else "",
-                # Local dispatch is $0 only when the profile is local;
-                # otherwise cost is unknown, never assumed.
-                "costUsd": 0.0 if profile in ("basalt", "ollama") else None,
+                # Cost is never inferred from the profile: earlier
+                # attempts or paid lanes may have spent money. The
+                # cost ledger is the $0 evidence.
+                "costUsd": None,
                 "outcome": state,
                 "tests": last.get("reason", ""),
             }, "queue"))
@@ -258,13 +281,17 @@ def import_eval(eval_root="eval/results"):
             continue
         totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
         agent = str(data.get("agent") or path.parent.name)
-        provider, _, model = agent.partition(":")
+        harness, _, rest = agent.partition(":")
+        if harness in ("pi", "sandbox") and "/" in rest:
+            provider, model = rest.split("/", 1)
+        else:
+            provider, model = harness, rest or agent
         entries.append(normalize({
             "id": f"eval:{path.parent.name}",
             "title": f"Eval {path.parent.name}",
             "timestamp": data.get("generated_at") or data.get("timestamp"),
             "provider": provider, "model": model or agent,
-            "classification": "local" if provider in ("pi", "sandbox") else "",
+            "classification": "local" if provider in ("basalt", "ollama", "local") else "",
             "costUsd": totals.get("cost_usd"),  # total only; per-success is not a build cost
             "durationSec": totals.get("duration_s"),
             "outcome": f"{totals.get('passed', '?')}/{totals.get('trials', '?')} passed",
@@ -315,16 +342,28 @@ def load_entries(ledger="~/pi-logs/build-ledger.jsonl",
     for entry in imported + [e for e in explicit if e]:
         if entry:
             by_id[entry["id"]] = entry
+    for entry in list(by_id.values()):
+        target = entry.get("supersedes")
+        if target and target in by_id and target != entry["id"]:
+            del by_id[target]  # correction replaces, never double-counts
     entries = sorted(by_id.values(), key=lambda e: e["timestamp"], reverse=True)
     return entries, warnings
 
 
+NON_BUILD_OUTCOMES = ("failed", "cancelled", "rejected")
+
+
 def summarize(entries):
+    # Headline builds are completed/ongoing work; failed/cancelled
+    # attempts and eval runs are reported separately, not as builds.
+    builds = [e for e in entries
+              if e["outcome"] not in NON_BUILD_OUTCOMES
+              and e["provenance"] != "eval"]
     by_class = {c: 0 for c in CLASSIFICATIONS}
     by_provider, by_model = {}, {}
     known_cost = 0.0
     zero_cost = 0
-    for e in entries:
+    for e in builds:
         by_class[e["classification"]] += 1
         for table, key in ((by_provider, e["provider"] or "unknown"),
                            (by_model, f"{e['provider']}/{e['model']}".strip("/")
@@ -339,8 +378,12 @@ def summarize(entries):
                 zero_cost += 1
     free_like = by_class["free"] + by_class["local"]
     return {
-        "builds": len(entries),
-        "uniqueTasks": len({e["taskId"] for e in entries if e["taskId"]}),
+        "builds": len(builds),
+        "entries": len(entries),
+        "failedOrCancelled": sum(1 for e in entries
+                                 if e["outcome"] in NON_BUILD_OUTCOMES),
+        "evalRuns": sum(1 for e in entries if e["provenance"] == "eval"),
+        "uniqueTasks": len({e["taskId"] for e in builds if e["taskId"]}),
         "byClassification": by_class,
         "freeOrLocalBuilds": free_like,
         "paidBuilds": by_class["paid"],
@@ -348,7 +391,7 @@ def summarize(entries):
         "unknownBuilds": by_class["unknown"],
         "zeroCostBuilds": zero_cost,
         "knownCostUsd": round(known_cost, 6),
-        "costUnknownBuilds": sum(1 for e in entries if not e["costKnown"]),
+        "costUnknownBuilds": sum(1 for e in builds if not e["costKnown"]),
         "byProvider": by_provider,
         "byModel": by_model,
         "recent": entries[:20],
@@ -366,11 +409,31 @@ def payload(**kwargs):
 def append_entry(entry, ledger="~/pi-logs/build-ledger.jsonl"):
     """Append one explicit record; refuses duplicate ids."""
     path = Path(os.path.expanduser(str(ledger)))
-    existing, _ = _read_jsonl(path)
-    if any(str(r.get("id")) == entry["id"] for r in existing):
-        raise ValueError(f"duplicate ledger id: {entry['id']}")
+    if path.is_symlink():
+        raise ValueError("refusing to append through a symlinked ledger")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
+    with path.open("a+", encoding="utf-8") as fh:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        fh.seek(0)
+        existing_ids = set()
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                existing_ids.add(str(row.get("id")))
+        if entry["id"] in existing_ids:
+            raise ValueError(f"duplicate ledger id: {entry['id']}")
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() > 0:
+            fh.seek(fh.tell() - 1)
+            if fh.read(1) != "\n":
+                fh.write("\n")
         fh.write(json.dumps(entry) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
@@ -403,9 +466,14 @@ as unknown, never invented.</p><div class=cards>
 <div class=card><div class=big>{s['freeOrLocalBuilds']}</div>free / local</div>
 <div class=card><div class=big>{s['zeroCostBuilds']}</div>$0 builds</div>
 <div class=card><div class=big>{s['paidBuilds']}</div>paid</div>
+<div class=card><div class=big>{s['subscriptionBuilds']}</div>subscription</div>
+<div class=card><div class=big>{s['unknownBuilds']}</div>unknown class</div>
+<div class=card><div class=big>{s['failedOrCancelled']}</div>failed/cancelled (not builds)</div>
 <div class=card><div class=big>${s['knownCostUsd']:.2f}</div>known cost
 ({s['costUnknownBuilds']} unknown)</div></div>
-<h2>Recent builds</h2><table><tr><th>Date</th><th>Build</th><th>Model</th>
+<h2>By model</h2><table><tr><th>Model</th><th>Builds</th><th>Known cost</th></tr>
+{''.join(f"<tr><td>{esc(k)}</td><td>{v['builds']}</td><td>{('$%.4f' % v['costUsd']) if v['costUsd'] is not None else 'unknown'}</td></tr>" for k, v in sorted(s['byModel'].items()))}
+</table><h2>Recent builds</h2><table><tr><th>Date</th><th>Build</th><th>Model</th>
 <th>Class</th><th>Cost</th><th>Outcome</th><th></th></tr>{rows}</table>
 </body></html>"""
 
@@ -470,7 +538,7 @@ def main(argv=None):
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8792)
-    for flag in ("id", "title", "task-id", "repo", "branch", "pr-url",
+    for flag in ("id", "title", "task-id", "repo", "branch", "pr-url", "supersedes",
                  "commit", "role", "provider", "model", "classification",
                  "outcome", "tests", "provenance"):
         parser.add_argument(f"--{flag}", default="")
@@ -500,7 +568,9 @@ def main(argv=None):
         if not args.title:
             parser.error("record requires --title")
         entry = normalize({
-            "id": args.id or f"manual:{datetime.now(timezone.utc).isoformat()}",
+            "id": args.id or (f"pr:{args.pr_url}" if args.pr_url
+                              else f"manual:{datetime.now(timezone.utc).isoformat()}"),
+            "supersedes": args.supersedes,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "title": args.title, "taskId": args.task_id, "repo": args.repo,
             "branch": args.branch, "prUrl": args.pr_url, "commit": args.commit,

@@ -49,8 +49,9 @@ class T(unittest.TestCase):
                                                       'cost_usd': 0}})
         data = self.payload()
         s = data['summary']
-        self.assertEqual(s['builds'], 4)
-        self.assertEqual(s['zeroCostBuilds'], 3)
+        self.assertEqual(s['builds'], 3)
+        self.assertEqual(s['evalRuns'], 1)
+        self.assertEqual(s['zeroCostBuilds'], 1)
         self.assertEqual(s['paidBuilds'], 1)
         self.assertAlmostEqual(s['knownCostUsd'], 0.25)
         feat1 = [e for e in data['entries'] if e['taskId'] == 'feat1'][0]
@@ -59,7 +60,7 @@ class T(unittest.TestCase):
         self.assertEqual(feat1['classification'], 'local')
         self.assertEqual(s['byModel']['moonshot/kimi-k3.1-pro']['builds'], 1)
         # queue q1 is separate; cost feat1 counted once
-        self.assertEqual(s['uniqueTasks'], 4)
+        self.assertEqual(s['uniqueTasks'], 3)
 
     def test_unknown_cost_never_invented(self):
         entry = ledger.normalize({'id': 'x', 'title': 'Mystery',
@@ -149,6 +150,35 @@ class T(unittest.TestCase):
                                   'classification': 'free', 'costUsd': 1.5},
                                  'manual')
         self.assertEqual(entry['classification'], 'paid')
+
+
+    def test_partial_cost_and_supervisor_cost(self):
+        self.cost.write_text('\n'.join(json.dumps(r) for r in [
+            {'taskId': 'p1', 'role': 'worker1', 'provider': 'basalt',
+             'model': 'qwen4', 'costUsd': 0},
+            {'taskId': 'p1', 'role': 'worker1', 'provider': 'basalt',
+             'model': 'qwen4'},  # unknown turn cost
+            {'taskId': 'p2', 'role': 'supervisor', 'provider': 'moonshot',
+             'model': 'kimi', 'costUsd': 2.5, 'status': 'done'},
+        ]))
+        data = self.payload()
+        p1 = [e for e in data['entries'] if e['taskId'] == 'p1'][0]
+        self.assertIsNone(p1['costUsd'])
+        self.assertEqual(data['summary']['zeroCostBuilds'], 0)
+        self.assertAlmostEqual(data['summary']['knownCostUsd'], 2.5)
+
+    def test_failed_not_a_build_and_supersede(self):
+        write(self.queue, 'failed/f1.json',
+              {'id': 'f1', 'title': 'Broke', 'localProfile': 'basalt'})
+        ledger.append_entry(ledger.normalize(
+            {'id': 'pr:x', 'title': 'Old outcome', 'outcome': 'pr_open'},
+            'manual'), self.ledger)
+        ledger.append_entry(ledger.normalize(
+            {'id': 'pr:x:v2', 'title': 'Merged outcome', 'outcome': 'merged',
+             'supersedes': 'pr:x'}, 'manual'), self.ledger)
+        s = self.payload()['summary']
+        self.assertEqual(s['failedOrCancelled'], 1)
+        self.assertEqual(s['builds'], 1)
 
     def test_classification(self):
         self.assertEqual(ledger.classify('basalt', 'qwen4'), 'local')

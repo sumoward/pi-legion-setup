@@ -415,8 +415,10 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         import build_ledger as _ledger
         kwargs = dict(queue_root=queue_root)
         kwargs.update(ledger_kwargs or {})
-        build_ledger = _ledger.payload(**kwargs)["summary"]
+        _payload = _ledger.payload(**kwargs)
+        build_ledger = _payload["summary"]
         build_ledger.pop("recent", None)
+        build_ledger["warnings"] = _payload["warnings"]
     except Exception:
         build_ledger = None
 

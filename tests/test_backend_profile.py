@@ -23,13 +23,15 @@ class FakeLegion:
     def listening(self, name):
         return bool(self.procs[name])
 
-    def stop(self, name):
+    def stop(self, name, before_change):
+        before_change()
         self.events.append(("stop", name))
         self.procs[name] = []
         if name == "ollama":
             self.models = []
 
-    def start(self, name):
+    def start(self, name, before_change):
+        before_change()
         self.events.append(("start", name))
         assert not self.procs["basalt"] and not self.procs["ollama"]
         assert name != "basalt" or not self.procs["whisper"]
@@ -103,17 +105,33 @@ class BackendProfileTest(unittest.TestCase):
         io = FakeLegion()
         start = io.start
 
-        def interrupt_basalt(engine):
+        def interrupt_basalt(engine, before_change):
             if engine == "basalt":
                 self.assertFalse(any(io.procs.values()))
                 raise KeyboardInterrupt
-            start(engine)
+            start(engine, before_change)
 
         with patch.object(io, "start", side_effect=interrupt_basalt):
             with self.assertRaises(KeyboardInterrupt):
                 profile.switch(io, "basalt")
         self.assertEqual(io.events[-1], ("active", "ollama"))
         self.assertTrue(io.procs["whisper"])
+
+    def test_interrupt_in_first_transition_probe_leaves_active_basalt_alone(self):
+        io = FakeLegion()
+        io.procs = {"basalt": [30], "ollama": [], "whisper": []}
+        snapshot = io.snapshot
+
+        def interrupt_first_transition_probe():
+            if io.events == [("before", None)]:
+                raise KeyboardInterrupt
+            return snapshot()
+
+        with patch.object(io, "snapshot", side_effect=interrupt_first_transition_probe):
+            with self.assertRaises(KeyboardInterrupt):
+                profile.switch(io, "basalt")
+        self.assertEqual(io.procs, {"basalt": [30], "ollama": [], "whisper": []})
+        self.assertEqual(io.events, [("before", None)])
 
     def test_unknown_listener_fails_before_mutating_or_rolling_back(self):
         io = FakeLegion()

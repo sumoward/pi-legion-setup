@@ -79,9 +79,9 @@ def absent(io, engine):
     return not io.snapshot()[engine]
 
 
-def stop(io, engine):
+def stop(io, engine, before_change):
     if not absent(io, engine):
-        io.stop(engine)
+        io.stop(engine, before_change)
         io.wait(f"{engine} processes and listeners gone", lambda: absent(io, engine))
 
 
@@ -95,36 +95,37 @@ def smoke(io, profile):
             f"{profile}: empty smoke response")
 
 
-def switch_to(io, profile):
+def switch_to(io, profile, before_change=lambda: None):
     io.snapshot()  # Reject unknown/wildcard listeners before mutating anything.
     if profile == "basalt":
         if not absent(io, "ollama"):
             if io.listening("ollama"):
                 for model in io.http("ollama", "/api/ps")["models"]:
-                    io.http("ollama", "/api/generate",
-                            {"model": model["name"], "keep_alive": 0, "stream": False})
+                    unload = {"model": model["name"], "keep_alive": 0, "stream": False}
+                    before_change()
+                    io.http("ollama", "/api/generate", unload)
                 io.wait("Ollama models unloaded", lambda: io.http("ollama", "/api/ps")["models"] == [])
-            stop(io, "ollama")
-        stop(io, "whisper")
+            stop(io, "ollama", before_change)
+        stop(io, "whisper", before_change)
         if absent(io, "basalt"):
             require(absent(io, "ollama") and absent(io, "whisper"), "conflicting engine restarted")
             admission(io, "basalt")
-            io.start("basalt")
+            io.start("basalt", before_change)
         io.wait("Basalt loaded=true",
                 lambda: io.listening("basalt") and io.http("basalt", "/health").get("loaded") is True)
     else:
-        stop(io, "basalt")
+        stop(io, "basalt", before_change)
         # Rebuild the rollback pair cleanly; never warm a second Ollama model.
-        stop(io, "ollama")
+        stop(io, "ollama", before_change)
         if absent(io, "whisper"):
             admission(io, "whisper")
-            io.start("whisper")
+            io.start("whisper", before_change)
         io.wait("Whisper listener", lambda: io.listening("whisper"))
         if not whisper_ready(io):
             admission(io, "whisper")
             io.http("whisper", "/admin/load", {}, timeout=90)
         io.wait("Whisper large-v3-turbo", lambda: whisper_ready(io))
-        io.start("ollama")
+        io.start("ollama", before_change)
         io.wait("Ollama /api/tags", lambda: io.listening("ollama") and installed(io))
         require(absent(io, "basalt"), "Basalt restarted before loading Ollama")
         admission(io, "ollama")
@@ -145,10 +146,16 @@ def switch_to(io, profile):
 def switch(io, profile):
     io.preflight(profile)
     io.record("before", requested=profile, processes=io.snapshot(), **io.gpu())
+    changed = False
+
+    def mark_changed():
+        nonlocal changed
+        changed = True
+
     try:
-        switch_to(io, profile)
+        switch_to(io, profile, mark_changed)
     except BaseException as exc:
-        if profile != "basalt":
+        if profile != "basalt" or not changed:
             raise
         io.record("rollback", reason=str(exc), target="ollama")
         try:
@@ -268,17 +275,19 @@ class Windows:
         require(0 <= free <= total, "invalid NVIDIA GPU memory reading")
         return {"total_mib": total, "free_mib": free}
 
-    def stop(self, engine):
+    def stop(self, engine, before_change):
         for pid in self.snapshot()[engine]:
             if pid not in self.snapshot()[engine]:
                 continue
+            before_change()
             result = subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)], capture_output=True,
                                     timeout=30)
             require(result.returncode == 0 or pid not in self.snapshot()[engine],
                     f"failed to stop {engine} PID {pid}")
 
-    def start(self, engine):
+    def start(self, engine, before_change):
         if engine == "whisper":
+            before_change()
             os.startfile(self.launcher)
             return
         env = os.environ.copy()
@@ -292,6 +301,7 @@ class Windows:
             cwd = self.ollama.parent
             env.update(OLLAMA_HOST="127.0.0.1:11434", OLLAMA_NO_CLOUD="1", OLLAMA_CONTEXT_LENGTH="32768")
         with self.log.with_suffix(f".{engine}.log").open("ab") as log:
+            before_change()
             subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                              stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
 

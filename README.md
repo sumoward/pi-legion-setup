@@ -215,6 +215,7 @@ Environment overrides supported across scripts:
 
 ## Documentation & GitHub Wiki
 
+- **[Pi Swarm retrospective](docs/PI-SWARM-BLOG.md)** — What we built on the Legion, what Muse verified live, and what's next to test.
 - **[Backend profile and Free Mode runbook](docs/BACKEND-PROFILE-RUNBOOK.md)** — Switch Basalt/Ollama, verify isolated Pi, and restore Whisper on rollback.
 - **[Legion acceptance and upgrade](docs/LEGION-HARDENING-RUNBOOK.md)** — Fresh setup, config backup/restore, migration + re-benchmark, and evidence to collect.
 - **[Supply-chain and security audit](docs/SUPPLY-CHAIN.md)** — What is pinned, what Muse must verify on the host, and settings for Brian.

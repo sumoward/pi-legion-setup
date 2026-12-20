@@ -63,6 +63,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$LocalProfile = $LocalProfile.ToLowerInvariant()
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ScriptDir "lib\Common.ps1")
 

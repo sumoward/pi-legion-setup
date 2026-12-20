@@ -309,6 +309,29 @@ class T(unittest.TestCase):
         self.assertEqual(out['blocked'], [])
         self.assertEqual(out['state'], 'queued')
 
+    def test_malformed_rival_and_completed_id_no_false_conflict(self):
+        valid = {'id': 'target', 'title': 'Target',
+                 'createdAt': '2026-12-20T19:00:00Z'}
+        malformed = {'id': 'target', 'title': 'Other', 'result': None}
+        out = self.build(queue_files=[('queued/a.json', valid),
+                                      ('queued/b.json', malformed)])
+        item = [i for i in out['queue']['queued']
+                if i['title'] == 'Target'][0]
+        self.assertNotIn('held', item)
+        self.assertEqual(out['nextQueued']['title'], 'Target')
+        self.assertEqual(out['blocked'], [])
+        self.assertTrue(any('invalid pending' in w
+                            for w in out['warnings']))
+        # Completed ID: differing pending copies are duplicates, not
+        # an actionable conflict.
+        out = self.build(queue_files=[
+            ('done/target.json', {'id': 'target', 'title': 'Done'}),
+            ('queued/a.json', valid),
+            ('queued/b.json', {'id': 'target', 'title': 'Other'})])
+        self.assertEqual(out['blocked'], [])
+        self.assertTrue(all('held' not in i
+                            for i in out['queue']['queued']))
+
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',
                          'status': 'running',

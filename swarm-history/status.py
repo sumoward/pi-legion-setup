@@ -408,7 +408,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
 
     queue = {state: [] for state in QUEUE_STATES}
     queue_handoffs = []
-    queued_raw = []
+    raw_by_state = {state: [] for state in QUEUE_STATES}
     # Scan the full valid set (per-file size limits still apply in
     # _read_json): active work and counts must not hide behind older
     # files. Output lists are capped at MAX_ITEMS after filtering
@@ -421,8 +421,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                 continue
             item = _queue_item(state, path, data)
             queue[state].append(item)
-            if state == "queued":
-                queued_raw.append((data, item))
+            raw_by_state[state].append((path, data, item))
             attempts = data.get("attempts") if isinstance(data.get("attempts"), list) else []
             for attempt in attempts:
                 if isinstance(attempt, dict) and isinstance(attempt.get("handoff"), dict):
@@ -442,15 +441,47 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
         value = re.sub(r"[^a-z0-9._-]+", "-", value.lower()).strip("-")[:40].rstrip("-")
         return value if value not in {".", ".."} else ""
 
+    def _valid_pending(data):
+        # Mirror supervisor.validate_pending_metadata: malformed drops
+        # are rejected before any conflict comparison.
+        attempts = data.get("attempts", [])
+        if not isinstance(attempts, list) or any(
+                not isinstance(row, dict)
+                or not isinstance(row.get("reason"), str) for row in attempts):
+            return False
+        if not isinstance(data.get("result", {}), dict):
+            return False
+        due = data.get("_notBefore", 0)
+        if type(due) not in {int, float} or (
+                type(due) is float and not math.isfinite(due)):
+            return False
+        if "_claim" in data:
+            claim = data["_claim"]
+            if not isinstance(claim, dict) or not all(
+                    isinstance(claim.get(k), str) for k in ("lease", "at")):
+                return False
+        return True
+
+    # IDs already claimed/done/failed/cancelled: pending copies are
+    # archived as duplicates by the supervisor, never conflict-held.
+    existing_ids = {_norm_id(data.get("id"))
+                    for state in ("claimed", "done", "failed", "cancelled")
+                    for _, data, _ in raw_by_state[state]}
+    existing_ids.discard("")
     groups = {}
-    for data, item in queued_raw:
+    for path, data, item in raw_by_state["queued"]:
         key = _norm_id(data.get("id"))
-        if key:
-            payload = {k: v for k, v in data.items()
-                       if not k.startswith("_")
-                       and k not in {"result", "attempts", "cancel"}}
-            payload["id"] = key
-            groups.setdefault(key, []).append((payload, item))
+        if not key or key in existing_ids:
+            continue
+        if not _valid_pending(data):
+            warnings.append(_text(
+                f"queue/queued/{path.name}: invalid pending metadata"))
+            continue
+        payload = {k: v for k, v in data.items()
+                   if not k.startswith("_")
+                   and k not in {"result", "attempts", "cancel"}}
+        payload["id"] = key
+        groups.setdefault(key, []).append((payload, item))
     for entries in groups.values():
         if any(payload != entries[0][0] for payload, _ in entries[1:]):
             for _, item in entries:

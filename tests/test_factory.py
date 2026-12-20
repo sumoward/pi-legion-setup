@@ -77,7 +77,9 @@ class Factory(unittest.TestCase):
         with self.assertRaises(ValueError):
             factory.start_feature(state, "beta-widget")
         factory.resume(state)
-        factory.start_feature(state, "beta-widget")
+        # Budget is exhausted: paid start is refused at admission.
+        with self.assertRaises(ValueError):
+            factory.start_feature(state, "beta-widget")
 
     def test_eval_gate_and_merge_queue(self):
         state, _ = self.planned()
@@ -199,6 +201,51 @@ class Factory(unittest.TestCase):
         out = worker_benchmark.benchmark("http://x", "m", (2, 3), 1,
                                          caller=fake)
         self.assertEqual(out["recommendedWorkers"], 3)
+
+    def test_cost_breach_blocks_siblings(self):
+        lead = {"provider": "moonshot", "model": "kimi",
+                "classification": "paid", "estimatedCostUsd": 1.0}
+        state, _ = self.planned(lead=lead, run_cost_cap_usd=5,
+                                daily_cost_cap_usd=5)
+        factory.start_feature(state, "alpha-widget")
+        factory.start_feature(state, "beta-widget")
+        factory.complete_feature(state, "alpha-widget", cost_usd=6.0)
+        self.assertEqual(factory._feature(state, "beta-widget")["state"],
+                         "blocked")
+        self.assertEqual(factory._feature(state, "alpha-widget")["state"],
+                         "blocked")
+
+    def test_status_redacts_credentials(self):
+        state, _ = self.planned()
+        state["features"][0]["title"] = "fix api_key=supersecretvalue123"
+        state["killReason"] = "token: abcdefghijklmnop"
+        summary = factory.status_summary(state)
+        blob = json.dumps(summary)
+        self.assertNotIn("supersecretvalue123", blob)
+        self.assertNotIn("abcdefghijklmnop", blob)
+
+    def test_cli_start_provisions_worktree_and_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"; repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t",
+                            "-c", "user.name=t", "commit", "-q",
+                            "--allow-empty", "-m", "init"], check=True)
+            feats = Path(tmp) / "features.json"
+            feats.write_text(json.dumps(features()))
+            state_path = str(Path(tmp) / "state.json")
+            self.assertEqual(factory.main(
+                ["--state", state_path, "plan", "--features", str(feats)]), 0)
+            self.assertEqual(factory.main(
+                ["--state", state_path, "start", "alpha-widget",
+                 "--repo", str(repo)]), 0)
+            self.assertTrue((repo / ".worktrees" / "alpha-widget").is_dir())
+            # Read-only commands do not rewrite state.
+            before = Path(state_path).read_text()
+            self.assertEqual(factory.main(
+                ["--state", state_path, "merge-next"]), 0)
+            self.assertEqual(Path(state_path).read_text(), before)
 
     def test_state_roundtrip(self):
         state, _ = self.planned()

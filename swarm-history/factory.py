@@ -36,6 +36,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,19 @@ CLASSIFICATIONS = ("free", "local", "subscription", "paid", "unknown")
 FEATURE_STATES = ("queued", "running", "eval", "merge_queue", "ready",
                   "blocked", "done", "failed")
 _SLUG = re.compile(r"[^a-z0-9]+")
+_SECRET = re.compile(
+    r"(?i)(api[_-]?key|access[_-]?token|token|password|secret|authorization)"
+    r"(\s*[:=]\s*)(\S+)")
+_BEARER = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=!-]+")
+_BARE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"
+                   r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bsk-[A-Za-z0-9_-]{20,}\b")
+
+
+def _redact(value, limit=200):
+    out = " ".join(str(value or "").split())
+    out = _BARE.sub("[redacted]", _BEARER.sub("Bearer [redacted]", out))
+    out = _SECRET.sub(r"\1\2[redacted]", out)
+    return out[:limit]
 
 
 def _now():
@@ -138,10 +152,41 @@ def save_state(state, path=DEFAULT_STATE):
         raise ValueError("refusing to write through a symlinked state file")
     path.parent.mkdir(parents=True, exist_ok=True)
     state["updatedAt"] = _now()
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent,
+                                    prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(state, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return state
+
+
+class state_lock:
+    """Serialize CLI read-transition-save transactions across processes."""
+
+    def __init__(self, path=DEFAULT_STATE):
+        self.path = Path(os.path.expanduser(str(path)))
+        self.handle = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.path.with_suffix(".lock"), "a+")
+        try:
+            import fcntl
+            fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+        return False
 
 
 def plan_run(state, features, *, run_id=None, worker_count=DEFAULT_WORKER_COUNT,
@@ -266,6 +311,20 @@ def start_feature(state, feature_id):
                if f["runId"] == run["id"] and f["state"] == "running"]
     if len(running) >= run["maxParallel"]:
         raise ValueError(f"parallelism cap {run['maxParallel']} reached")
+    estimate = sum(lane["estimatedCostUsd"] or 0.0
+                   for lane in (feature["lead"], feature["worker"])
+                   if lane["classification"] == "paid")
+    if estimate:
+        run_spent = sum(f["costUsd"] or 0.0 for f in state["features"]
+                        if f["runId"] == run["id"] and f["costKnown"])
+        today = _now()[:10]
+        daily_spent = _num(state.get("dailySpend", {}).get(today)) or 0.0
+        if run["runCostCapUsd"] is not None \
+                and run_spent + estimate > run["runCostCapUsd"]:
+            raise ValueError("feature estimate breaches remaining run cap")
+        if run["dailyCostCapUsd"] is not None \
+                and daily_spent + estimate > run["dailyCostCapUsd"]:
+            raise ValueError("feature estimate breaches remaining daily cap")
     _transition(feature, "running", "started")
     return feature
 
@@ -294,7 +353,9 @@ def record_cost(state, feature_id, cost_usd, today=None):
     if breached:
         state["killSwitch"] = True
         state["killReason"] = f"cost cap breached: {', '.join(breached)}"
-        _transition(feature, "blocked", state["killReason"])
+        for other in state["features"]:
+            if other["state"] in ("running", "eval"):
+                _transition(other, "blocked", state["killReason"])
     return feature
 
 
@@ -465,14 +526,14 @@ def status_summary(state):
     return {
         "schemaVersion": SCHEMA_VERSION,
         "killSwitch": bool(state.get("killSwitch")),
-        "killReason": str(state.get("killReason") or "")[:200],
+        "killReason": _redact(state.get("killReason")),
         "counts": counts,
         "mergeQueue": [f["id"] for f in merge_queue(state)],
         "dailySpend": {k: v for k, v in
                        sorted(state.get("dailySpend", {}).items())[-7:]},
         "features": [{
-            "id": f["id"], "title": f["title"], "state": f["state"],
-            "group": f.get("group", ""),
+            "id": f["id"], "title": _redact(f["title"]), "state": f["state"],
+            "group": _redact(f.get("group", ""), 80),
             "branch": f["branch"], "prUrl": f.get("prUrl", ""),
             "lead": f"{f['lead']['provider']}/{f['lead']['model']}",
             "leadClass": f["lead"]["classification"],
@@ -504,7 +565,13 @@ def main(argv=None):
     plan.add_argument("--worker-json", default="{}")
     plan.add_argument("--run-cost-cap-usd", type=float)
     plan.add_argument("--daily-cost-cap-usd", type=float)
-    for name in ("start", "merge-next", "status", "resume"):
+    start = sub.add_parser("start")
+    start.add_argument("feature")
+    start.add_argument("--repo", default=".",
+                       help="git repo for the feature worktree")
+    start.add_argument("--no-worktree", action="store_true",
+                       help="claim only; provision the worktree yourself")
+    for name in ("merge-next", "status", "resume"):
         sub.add_parser(name).add_argument("feature", nargs="?")
     complete = sub.add_parser("complete")
     complete.add_argument("feature")
@@ -525,8 +592,12 @@ def main(argv=None):
     kill_cmd = sub.add_parser("kill")
     kill_cmd.add_argument("--reason", default="")
     args = parser.parse_args(argv)
-    state = load_state(args.state)
+    read_only = args.command in ("status", "merge-next")
+    lock = state_lock(args.state)
+    if not read_only:
+        lock.__enter__()
     try:
+        state = load_state(args.state)
         if args.command == "plan":
             features = json.loads(Path(args.features).read_text())
             state, run = plan_run(
@@ -540,7 +611,14 @@ def main(argv=None):
                 daily_cost_cap_usd=args.daily_cost_cap_usd)
             result = {"run": run}
         elif args.command == "start":
-            result = {"feature": start_feature(state, args.feature)}
+            feature = _feature(state, args.feature)
+            worktree = None
+            if not args.no_worktree:
+                # Provision before claiming: a failed worktree must
+                # not leave the feature marked running.
+                worktree = create_worktree(feature, args.repo)
+            result = {"feature": start_feature(state, args.feature),
+                      "worktree": worktree}
         elif args.command == "complete":
             feature = complete_feature(state, args.feature,
                                        pr_url=args.pr_url,
@@ -572,11 +650,14 @@ def main(argv=None):
             result = status_summary(state)
         else:
             result = status_summary(state)
+        if not read_only:
+            save_state(state, args.state)
     except (ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 2
-    if args.command != "status":
-        save_state(state, args.state)
+    finally:
+        if not read_only:
+            lock.__exit__()
     print(json.dumps({"ok": True, **result}, indent=2, default=str))
     return 0
 

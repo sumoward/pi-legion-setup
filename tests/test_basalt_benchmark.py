@@ -405,16 +405,22 @@ class CorpusAndEvaluatorsTest(unittest.TestCase):
         self.assertFalse(res_unsafe.applied)
         self.assertIn("disallowed import", res_unsafe.error or "")
 
-    def test_extra_tool_calls_fail_validation_without_false_corruption(self) -> None:
+    def test_extra_tool_calls_distinguish_duplicate_vs_corrupted_args(self) -> None:
         corpus = load_corpus(DEFAULT_CORPUS_PATH)
         p04 = next(p for p in corpus["prompts"] if p["id"] == "p04_tool_read_file")
         tool_def = p04["tools"][0]
         expected = p04["expected_tool"]
         one = {"function": {"name": "read_file", "arguments": json.dumps(expected["arguments"])}}
-        res = validate_tool_call([one, one], tool_def, expected)
-        self.assertFalse(res.valid)
-        self.assertFalse(res.silent_arg_corruption)
-        self.assertIn("expected exactly 1 tool call", res.reason)
+        corrupt = {"function": {"name": "read_file", "arguments": json.dumps({"path": "other.py", "start_line": 1, "end_line": 2})}}
+
+        res_dup = validate_tool_call([one, one], tool_def, expected)
+        self.assertFalse(res_dup.valid)
+        self.assertFalse(res_dup.silent_arg_corruption)
+        self.assertIn("expected exactly 1 tool call", res_dup.reason)
+
+        res_corrupt = validate_tool_call([one, corrupt], tool_def, expected)
+        self.assertFalse(res_corrupt.valid)
+        self.assertTrue(res_corrupt.silent_arg_corruption)
 
     def test_truncated_sse_stream_and_redirecting_health_check_fail(self) -> None:
         class EdgeHandler(BaseHTTPRequestHandler):

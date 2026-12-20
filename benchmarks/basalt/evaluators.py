@@ -72,24 +72,12 @@ def _values_strictly_equal(actual: Any, expected: Any) -> bool:
     return actual == expected
 
 
-def validate_tool_call(
-    tool_calls: list[dict[str, Any]],
+def _validate_single_tool_call(
+    call: Any,
     tool_def: dict[str, Any],
     expected_tool: dict[str, Any],
 ) -> ToolEvalResult:
-    """Validate tool call JSON, schema compliance, and silent argument corruption."""
-    if not tool_calls:
-        return ToolEvalResult(False, False, False, "no tool call returned")
-
-    if len(tool_calls) != 1:
-        return ToolEvalResult(
-            valid=False,
-            schema_valid=False,
-            silent_arg_corruption=False,
-            reason=f"expected exactly 1 tool call, got {len(tool_calls)}",
-        )
-
-    call = tool_calls[0]
+    """Validate one tool call payload for schema compliance and silent argument corruption."""
     fn = call.get("function") if isinstance(call, dict) else None
     if not isinstance(fn, dict):
         return ToolEvalResult(False, False, False, "missing function payload")
@@ -167,6 +155,28 @@ def validate_tool_call(
         silent_arg_corruption=False,
         reason="ok",
         parsed_arguments=parsed,
+    )
+
+
+def validate_tool_call(
+    tool_calls: list[dict[str, Any]],
+    tool_def: dict[str, Any],
+    expected_tool: dict[str, Any],
+) -> ToolEvalResult:
+    """Validate tool call JSON, schema compliance, and silent argument corruption."""
+    if not tool_calls:
+        return ToolEvalResult(False, False, False, "no tool call returned")
+
+    if len(tool_calls) == 1:
+        return _validate_single_tool_call(tool_calls[0], tool_def, expected_tool)
+
+    results = [_validate_single_tool_call(call, tool_def, expected_tool) for call in tool_calls]
+    has_corruption = any(res.silent_arg_corruption for res in results)
+    return ToolEvalResult(
+        valid=False,
+        schema_valid=False,
+        silent_arg_corruption=has_corruption,
+        reason=f"expected exactly 1 tool call, got {len(tool_calls)}",
     )
 
 

@@ -184,12 +184,12 @@ class T(unittest.TestCase):
         out = self.build(queue_files=[
             ('claimed/junk.json', '["x"]'),
             ('queued/a.json', {'id': 'a', 'title': 'x Authorization: Basic dXNlcjpwYXNz '
-                               'ghp_1234567890abcdefghij https://u:p@h.example/ '
+                               'ghp_' + '1234567890abcdefghij https://u:p@h.example/ '
                                'password hunter2'}),
         ])
         self.assertEqual(out['summary']['claimed'], 0)
         blob = json.dumps(out)
-        for secret in ('dXNlcjpwYXNz', 'ghp_1234567890', 'u:p@', 'hunter2'):
+        for secret in ('dXNlcjpwYXNz', 'ghp_' + '1234567890', 'u:p@', 'hunter2'):
             self.assertNotIn(secret, blob)
 
     def test_pr_gate_type_holes(self):

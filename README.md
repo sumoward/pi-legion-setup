@@ -4,7 +4,7 @@ I built this because I wanted the power of several AI coding agents working in p
 
 Give it a job and a lead agent breaks it down and delegates. Workers build and review in separate git worktrees so they cannot trample each other. A shell pane runs the tests. I stay the human in charge — I approve the merge, I set the budget, and I can see exactly what each agent did and what it cost.
 
-**Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as the Legion defaults, with Ollama and tmux kept for rollback. Current live state is unverified. The stock installer below provisions the Ollama/tmux layout, not the Basalt/Herdr deployment. See the [Legion acceptance and upgrade runbook](docs/LEGION-HARDENING-RUNBOOK.md) before changing an existing installation.
+**Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as the Legion defaults, with Ollama and tmux kept for rollback. The stock installer below still provisions the Ollama/tmux layout for a fresh setup; on Brian's Legion, Herdr is the default terminal and Basalt Qwen is the default local model, with tmux and Ollama retained as rollback. See the [Legion acceptance and upgrade runbook](docs/LEGION-HARDENING-RUNBOOK.md) before changing an existing installation.
 
 ## Watch the swarm running
 
@@ -20,8 +20,8 @@ https://github.com/user-attachments/assets/e833c153-4536-498b-aa95-339985ed296a
 
 - **Parallel, not serial.** One agent planning, two building and reviewing, one verifying — at the same time, in isolated worktrees, instead of one agent doing everything slowly in a single thread.
 - **Local first, cloud only by choice.** Basalt or Ollama runs local Qwen models. The supported fail-closed Free Mode launcher is `python3 wsl/pi_local.py basalt` (or `ollama`); the legacy `/free` hook is model selection, not network isolation.
-- **One model server, no duplication.** Pi runs in WSL2 (or natively on Linux) and talks to one Ollama instance. No second install, no duplicate model downloads, no wasted VRAM.
-- **I can see it and stop it.** The whole swarm lives in a four-pane tmux wall — lead, worker1, worker2, shell — plus a voice/control dashboard. No hidden agents doing hidden things.
+- **One model server, no duplication.** Pi runs in WSL2 (or natively on Linux) and talks to one resident local backend — Basalt Qwen by default on the Legion, Ollama as explicit rollback. No duplicate model downloads, no wasted VRAM.
+- **I can see it and stop it.** On the Legion the swarm lives in a four-pane Herdr workspace — lead, worker1, worker2, shell — plus a voice/control dashboard; tmux remains the fallback wall. No hidden agents doing hidden things.
 - **Guardrails by design.** The lead plans and delegates; it cannot edit code itself. Budget caps, secret-read blocking and a human-only merge gate are enforced, not just promised.
 - **Mine to keep.** Self-owned, audit-first and reproducible: one-click setup on Windows + WSL2, native setup on Linux, and every script in this repo for me — or you — to read, change and rerun.
 
@@ -30,10 +30,10 @@ That is the value: a small AI team on my own hardware, working in parallel, cost
 ## The tooling, and why each piece earns its place
 
 - **Pi** — the agent harness. Lightweight, scriptable and mine to configure, so I can give each pane a different role, model and set of tools instead of accepting one vendor's idea of how an agent should work.
-- **My own Ollama** — one local model server on my machine, shared by Windows, WSL2 and Linux. My code and prompts stay local for everyday work, there is no per-token bill, and I am not locked out when a cloud service is down, rate-limited or repriced.
+- **Basalt Qwen, locally** — the Legion default local model server (`basalt/qwen4` on loopback), with Ollama kept as rollback. My code and prompts stay local for everyday work, there is no per-token bill, and I am not locked out when a cloud service is down, rate-limited or repriced.
 - **Qwen, locally** — fast, capable open models running on my own GPU. The smaller model handles routine building and reviewing at no cost; the larger one is there when a job needs more thought. Free mode is simply this, with the cloud switched off.
 - **Kimi, for the heavy lifting** — a strong cloud model I bring in first for harder planning and building, with automatic fallback to local Qwen when limits bite. I get frontier help when it is worth it, without depending on it for everything.
-- **tmux + git worktrees** — boring, proven tools doing the orchestration. Every agent is a visible pane; every worker has its own branch and checkout. If something goes wrong I can see it, stop it, and throw that worktree away.
+- **Herdr + git worktrees** — Herdr is the default pane manager on the Legion (tmux retained as fallback); every agent is a visible pane and every worker has its own branch and checkout. If something goes wrong I can see it, stop it, and throw that worktree away.
 
 None of this is radical, and that is the point. I combined good, open, inspectable tools in a way that suits how I work, rather than betting on one closed product. If a better model or harness appears, I swap that piece and keep the rest.
 
@@ -44,8 +44,8 @@ Windows runs the GPU services on IPv4 loopback: Basalt `127.0.0.1:8080`, Ollama
 and the panes, using mirrored networking without opening a LAN port. The
 **lead** plans and delegates, **worker1** builds in its own worktree,
 **worker2** independently reviews in another, the **shell** runs checks, and
-**Brian** decides what merges. Herdr is the reported Legion terminal; the
-stock launch/dispatch scripts below are tmux-only.
+**Brian** decides what merges. Herdr is the Legion default terminal; tmux is
+retained as fallback, and the stock launch/dispatch scripts below are tmux-based.
 
 The [backend profile switch](docs/BACKEND-PROFILE-RUNBOOK.md) manages Basalt-only
 and Ollama 9B + Whisper rollback. The [VRAM scheduler](docs/VRAM-SCHEDULER-RUNBOOK.md)
@@ -105,8 +105,8 @@ sequenceDiagram
 ```
 
 - **Windows Pi (`1.10.0`)** = Direct desktop chat, with **`Win+H`** as a separate OS dictation option. Native Pi and the optional Kimi-first route (`fallback/builder`) are not isolated; launch fail-closed Free Mode through WSL.
-- **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, engine-enforced orchestrator mode on `lead` (`--exclude-tools write,edit` + `PI_LEAD_STRICT=1`; opt-out `PI_LEAD_ALLOW_EDITS=1`), real git worktrees (`~/code/.worktrees/`), pre-dispatch checkpoint tags, and atomic v2 `.swarm/<task-id>.json` state files.
-- **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) — shared into WSL2 over mirrored networking (no second Ollama install, no duplicate 17 GB downloads) with a 12 GB VRAM admission guard (`check-vram`).
+- **WSL2 Ubuntu Pi + Herdr (default) / `tmux` (fallback)** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, engine-enforced orchestrator mode on `lead` (`--exclude-tools write,edit` + `PI_LEAD_STRICT=1`; opt-out `PI_LEAD_ALLOW_EDITS=1`), real git worktrees (`~/code/.worktrees/`), pre-dispatch checkpoint tags, and atomic v2 `.swarm/<task-id>.json` state files.
+- **Basalt by default, Ollama rollback** — Basalt serves Qwen4 on `127.0.0.1:8080`; Ollama on Windows (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) is the explicit rollback backend, shared into WSL2 over mirrored networking with a 12 GB VRAM admission guard (`check-vram`). Whisper stays off while Basalt serves, as VRAM cannot hold both.
 - **Local Whisper Dictation (`127.0.0.1:8765`)** — Resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
 - **Bundled Voice & Control Plugin** — Complete Antigravity MCP App in **[plugins/pi-swarm-voice/](plugins/pi-swarm-voice/)** (deployed via `scripts/06-install-voice-plugin.ps1`), plus Windows dispatcher (`scripts/swarm.ps1`), headless background queue supervisor (`supervisor/pi-supervisor.sh`), owner-gated GitHub Actions runner (`legion-wsl`), and non-admin logon autostart (`scripts/legion-autostart.ps1`).
 - **Audit-First Safety** — Self-authored, zero-dependency `damage-control.ts` (loads `config/damage-control-rules.yaml`, blocks bash secret reads & split-flag `rm -r -f`, enforces `$0.50` / `$0.00` shared task budget caps, persists `~/pi-logs/cost-ledger.jsonl`), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`), plus audited `@gotgenes/pi-permission-system` and `@erikenz/pi-model-fallback`.
@@ -146,7 +146,7 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 
 ### Inside WSL2 Ubuntu
 ```bash
-# Start 4-pane tmux swarm (lead / worker1 / worker2 / shell + ops)
+# Start 4-pane swarm (Herdr default on Legion; this stock launcher is tmux fallback)
 ~/pi-swarm.sh start
 
 # Structured Swarm Task Mode ($0.00, local): plan, build, freeze, review and test

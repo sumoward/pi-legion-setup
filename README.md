@@ -210,6 +210,7 @@ Environment overrides supported across scripts:
 - **[Backend profile and Free Mode runbook](docs/BACKEND-PROFILE-RUNBOOK.md)** — Switch Basalt/Ollama, verify isolated Pi, and restore Whisper on rollback.
 - **[Legion acceptance and upgrade](docs/LEGION-HARDENING-RUNBOOK.md)** — Fresh setup, config backup/restore, migration + re-benchmark, and evidence to collect.
 - **[Supply-chain and security audit](docs/SUPPLY-CHAIN.md)** — What is pinned, what Muse must verify on the host, and settings for Brian.
+- **[Mistral 5 Nano/Flash API tier plan (plan only)](docs/MISTRAL-API-TIER-PLAN.md)** — Proposed future cloud tier, caps, eval gate, and required Brian approvals; not implemented or enabled.
 - **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
 - **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
 

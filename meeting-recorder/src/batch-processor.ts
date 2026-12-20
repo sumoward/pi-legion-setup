@@ -31,6 +31,7 @@ export class BatchProcessor {
 
   async processWatchDirectories(): Promise<BatchResult> {
     const result: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
+    const batchHashes = new Set<string>();
     await fs.mkdir(this.outputDirectory, { recursive: true });
     for (const dir of this.watchDirectories) {
       let entries: string[];
@@ -42,12 +43,20 @@ export class BatchProcessor {
         if (!stat?.isFile()) continue;
         const transcript = await this.whisper.processFile(fullPath);
         if (this.dedupe) {
-          const check = await this.dedupe.addAndCheck(transcript.text, transcript.hash);
-          if (check.isDuplicate) { result.skippedDuplicates++; continue; }
+          if (batchHashes.has(transcript.hash) || await this.dedupe.isDuplicate(transcript.hash)) {
+            result.skippedDuplicates++;
+            continue;
+          }
+          batchHashes.add(transcript.hash);
         }
         result.processedFiles++;
         result.totalDuration += transcript.duration;
         result.transcripts.push(transcript);
+      }
+    }
+    if (this.dedupe) {
+      for (const transcript of result.transcripts) {
+        await this.dedupe.addAndCheck(transcript.text, transcript.hash);
       }
     }
     return result;

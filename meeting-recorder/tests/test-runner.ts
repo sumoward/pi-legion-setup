@@ -118,6 +118,30 @@ await test("recorder batch handles empty folders and filters non-audio before tr
   }
 });
 
+await test("a failed batch does not mark unreturned transcripts as duplicates on retry", async () => {
+  const dir = path.join(tmp, "retry");
+  await fs.mkdir(dir);
+  await fs.writeFile(path.join(dir, "a.wav"), "first clip");
+  await fs.writeFile(path.join(dir, "b.wav"), "second clip");
+  let fail = true;
+  const whisper = new WhisperProcessor({ fetchFn: async (_url, init) => {
+    const name = ((init?.body as FormData).get("file") as File).name;
+    return fail && name === "b.wav"
+      ? new Response("retry", { status: 503 })
+      : Response.json({ text: name, duration: 1 });
+  } });
+  const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory: path.join(tmp, "retry-out"), whisper });
+
+  await assert.rejects(() => batch.processWatchDirectories(), /HTTP 503/);
+  fail = false;
+  const retry = await batch.processWatchDirectories();
+  assert.deepEqual(retry.transcripts.map(({ text }) => text), ["a.wav", "b.wav"]);
+  assert.equal(retry.skippedDuplicates, 0);
+  const next = await batch.processWatchDirectories();
+  assert.equal(next.processedFiles, 0);
+  assert.equal(next.skippedDuplicates, 2);
+});
+
 await test("action items require human review", async () => {
   const result = await new ActionItemExtractor().extract("TODO: send the report. Remember: book the room.");
   assert.ok(result.actions.length >= 1);

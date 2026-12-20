@@ -232,11 +232,13 @@ def run_eval(tier, max_tier, evidence, tracker, *, local_url, live=False, tool_t
                                                 max_tokens=max_tokens, api_key=key,
                                                 extra_body={"seed": None} if provider == "mistral" else None)
             usage = reply.usage
+            cost = Decimal(0)
             estimated = False
-            try:
-                cost = Decimal(0) if tier == "tier0" or (not reply.ok and not usage) else compute_turn_cost(tier, usage)
-            except (ValueError, KeyError, AttributeError):
-                cost, estimated, usage = upper, True, {}
+            if tier != "tier0" and (reply.ok or usage):
+                try:
+                    cost = compute_turn_cost(tier, usage)
+                except (ValueError, KeyError, AttributeError):
+                    cost, estimated, usage = upper, True, {}
             completed = reply.ok and not estimated
             if item.get("expected_tool"):
                 checked = validate_tool_call(reply.tool_calls, tools[0], item["expected_tool"])

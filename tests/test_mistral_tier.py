@@ -49,8 +49,10 @@ class MistralTierTest(unittest.TestCase):
                     chunk = {"choices": [{"delta": {"content": test.content}}], "usage": test.usage}
                     body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
                 else:
-                    body = json.dumps({"choices": [{"message": {"content": test.content}}],
-                                       "usage": test.usage}).encode()
+                    response = {"choices": [{"message": {"content": test.content}}]}
+                    if test.usage is not None:
+                        response["usage"] = test.usage
+                    body = json.dumps(response).encode()
                 self.send_response(test.status)
                 self.send_header("Content-Type", "text/event-stream" if test.stream else "application/json")
                 self.end_headers()
@@ -181,6 +183,21 @@ class MistralTierTest(unittest.TestCase):
         self.assertEqual(row["costUsd"], 0)
         self.assertFalse(row["estimated"])
         self.assertFalse(tracker.daily_path(row["ts"]).exists())
+
+    def test_unauthorized_paid_request_without_usage_does_not_charge_either_ledger(self):
+        endpoint = self.serve()
+        self.status = 401
+        self.usage = None
+        tracker = tier.SpendTracker("unauthorized", self.cost, self.out)
+        with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}), patch.object(tier, "load_corpus", return_value=self.corpus):
+            result = tier.run_eval("tier1", "tier1", self.out, tracker, local_url=endpoint, live=True)
+        trial = json.loads((self.out / "tier1.jsonl").read_text())
+        self.assertEqual(trial["status_code"], 401)
+        self.assertFalse(result["complete"])
+        self.assertEqual(trial["costUsd"], 0.0)
+        self.assertFalse(trial["estimated"])
+        self.assertEqual(tracker.spend(self.cost, tracker.task_id), 0)
+        self.assertFalse(tracker.daily_path(trial["ts"]).exists())
 
     def test_evaluation_gates_and_table(self):
         kimi = {"tool_total": 100, "tool_valid": 100, "silent_corruptions": 0, "patches": {"patch": True},

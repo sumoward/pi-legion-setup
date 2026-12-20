@@ -155,7 +155,7 @@ def switch(io, profile):
     try:
         switch_to(io, profile, mark_changed)
     except BaseException as exc:
-        if profile != "basalt" or not changed:
+        if profile != "basalt" or (not changed and not isinstance(exc, Exception)):
             raise
         io.record("rollback", reason=str(exc), target="ollama")
         try:

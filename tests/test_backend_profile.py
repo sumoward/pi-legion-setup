@@ -101,6 +101,29 @@ class BackendProfileTest(unittest.TestCase):
         self.assertNotIn(("start", "basalt"), io.events)
         self.assertEqual(io.events[-1], ("active", "ollama"))
 
+    def test_running_basalt_failing_smoke_still_triggers_rollback(self):
+        io = FakeLegion()
+        io.procs = {"basalt": [30], "ollama": [], "whisper": []}
+        io.fail_basalt = True
+        self.assertEqual(profile.switch(io, "basalt"), 2)
+        self.assertEqual(io.events[:4], [
+            ("before", None), ("smoke", "basalt"), ("rollback", "ollama"), ("stop", "basalt"),
+        ])
+        self.assertEqual(io.events[-1], ("active", "ollama"))
+        self.assertTrue(io.procs["whisper"])
+
+    def test_cold_basalt_admission_refusal_still_triggers_rollback(self):
+        io = FakeLegion()
+        io.procs = {"basalt": [], "ollama": [], "whisper": []}
+        io.free = 8000
+        self.assertEqual(profile.switch(io, "basalt"), 2)
+        self.assertEqual(io.events[:3], [
+            ("before", None), ("admission", "basalt"), ("rollback", "ollama"),
+        ])
+        self.assertNotIn(("start", "basalt"), io.events)
+        self.assertEqual(io.events[-1], ("active", "ollama"))
+        self.assertTrue(io.procs["whisper"])
+
     def test_interrupt_restores_ollama_and_whisper_before_propagating(self):
         io = FakeLegion()
         start = io.start

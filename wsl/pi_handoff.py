@@ -213,6 +213,9 @@ class Job:
                 reason = "test command failed"
             elif rc == 0:
                 reason = "completed"
+        except BaseException:
+            rc, reason = 1, "stage interrupted or failed before validation; inspect log"
+            raise
         finally:
             with self.locked() as current:
                 if current["revision"] != revision:

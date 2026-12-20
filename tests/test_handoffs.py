@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from wsl.pi_handoff import Job, complete, handoff
+from wsl.pi_handoff import Job, complete, git, handoff
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,6 +150,24 @@ sys.exit(int(os.environ.get("STOP", "0")))
         self.assertNotEqual(child.returncode, 0)
         self.assertIn("drift", output)
         self.assertNotIn("receipt", self.state()["handoffs"]["1"]["review"])
+
+    def test_review_cleanup_failure_never_records_a_passing_receipt(self):
+        self.freeze()
+        job = Job(self.state_path)
+
+        def fail_cleanup(repo, *args):
+            result = git(repo, *args)
+            if args[:2] == ("worktree", "remove"):
+                raise OSError("mock snapshot cleanup failure")
+            return result
+
+        with patch.dict(os.environ, self.env | {"VERDICT": "FAIL"}), \
+                patch("wsl.pi_handoff.git", side_effect=fail_cleanup), job.stage_lock("review") as lease:
+            with self.assertRaisesRegex(OSError, "cleanup failure"):
+                job.stage("review", "Review", self.runner, self.log, None, lease)
+        record = self.state()["handoffs"]["1"]["review"]
+        self.assertEqual(record["status"], "stopped")
+        self.assertNotIn("receipt", record)
 
     def test_owners_and_stale_revision_are_enforced(self):
         record = handoff("job", "review", 2, "worker2", "Review candidate")

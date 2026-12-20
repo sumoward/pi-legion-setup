@@ -25,8 +25,10 @@ BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
 DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
 DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP#"${DAILY_BUDGET_CAP%%[![:space:]]*}"}"
 DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP%"${DAILY_BUDGET_CAP##*[![:space:]]}"}"
-if [[ ! "$DAILY_BUDGET_CAP" =~ ^[+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]]; then
+if [[ -z "$DAILY_BUDGET_CAP" ]]; then
   DAILY_BUDGET_CAP=1.00
+elif [[ ! "$DAILY_BUDGET_CAP" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
+  DAILY_BUDGET_CAP=0
 fi
 MAX_PARALLEL="${PI_MAX_PARALLEL:-2}"
 

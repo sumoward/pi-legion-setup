@@ -243,12 +243,17 @@ class MistralTierTest(unittest.TestCase):
         script = (tier.ROOT / "wsl/pi-swarm.sh").read_text()
         source = script.split("\ncreate_wall_session()", 1)[0]
         invocation = '\npane_launch_cmd worker1 job ollama/qwen3.5:9b /prompt /work hybrid 0.50 purpose'
-        for value, expected in (("", "1.00"), ("1.", "1."), (".5", ".5"), ("0.25", "0.25"),
-                                (" \t0.25 ", "0.25"), ("1.00", "1.00"), ("0", "0"),
-                                ("invalid'budget", "1.00")):
+        for value, expected in ((None, "1.00"), ("", "1.00"), (" \t ", "1.00"), ("1.", "1."), (".5", ".5"),
+                                ("0.25", "0.25"), (" 0.25 ", "0.25"), (" \t0.25 ", "0.25"),
+                                ("1.00", "1.00"), ("0", "0"),
+                                ("-0.00", "0"), ("0,25", "0"), ("abc", "0"), ("invalid'budget", "0")):
             with self.subTest(value=value):
+                env = dict(os.environ, HOME=str(self.out))
+                env.pop("PI_DAILY_BUDGET_CAP_USD", None)
+                if value is not None:
+                    env["PI_DAILY_BUDGET_CAP_USD"] = value
                 result = subprocess.run(["bash", "-c", source + invocation],
-                                        env=dict(os.environ, HOME=str(self.out), PI_DAILY_BUDGET_CAP_USD=value),
+                                        env=env,
                                         check=True, capture_output=True, text=True)
                 self.assertIn(f'PI_DAILY_BUDGET_CAP_USD="{expected}"', result.stdout)
         self.assertIn(r'PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\"', script)

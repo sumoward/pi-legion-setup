@@ -23,8 +23,8 @@ def _fmt_num(val: float | int | None, digits: int = 2, suffix: str = "") -> str:
 
 
 def _pick_candidate(targets: dict[str, dict[str, Any]], candidate_id: str | None) -> str | None:
-    if candidate_id and candidate_id in targets:
-        return candidate_id
+    if candidate_id is not None:
+        return candidate_id if candidate_id in targets else None
     for preferred in ("basalt-drafter-on", "basalt-drafter-off"):
         if preferred in targets:
             return preferred
@@ -34,13 +34,39 @@ def _pick_candidate(targets: dict[str, dict[str, Any]], candidate_id: str | None
     return None
 
 
-def _pick_baselines(targets: dict[str, dict[str, Any]], baseline_ids: list[str] | None) -> list[str]:
-    if baseline_ids:
-        return [b for b in baseline_ids if b in targets]
+def _pick_baselines(
+    targets: dict[str, dict[str, Any]],
+    baseline_ids: list[str] | None,
+) -> tuple[list[str], list[str]]:
+    if baseline_ids is not None:
+        present = [b for b in baseline_ids if b in targets]
+        missing = [b for b in baseline_ids if b not in targets]
+        return present, missing
     found = [b for b in ("ollama-9b", "ollama-27b") if b in targets]
     if found:
-        return found
-    return [k for k, v in targets.items() if v.get("backend") == "ollama"]
+        return found, []
+    return [k for k, v in targets.items() if v.get("backend") == "ollama"], []
+
+
+def _corpus_completeness_error(profile_id: str, data: dict[str, Any]) -> str | None:
+    cs = data.get("corpus_summary") or {}
+    if cs.get("effective_tok_s_median") is None:
+        return f"Effective speed missing for {profile_id}"
+    prompt_count = cs.get("prompt_count")
+    runs_per_prompt = cs.get("runs_per_prompt")
+    total_runs = cs.get("total_runs")
+    failed_runs = cs.get("failed_runs")
+    if prompt_count is not None and int(prompt_count) < 10:
+        return f"Corpus for {profile_id} has {prompt_count} prompts (< 10 required)"
+    if runs_per_prompt is not None and int(runs_per_prompt) < 3:
+        return f"Corpus for {profile_id} ran {runs_per_prompt} repeats/prompt (< 3 required)"
+    if prompt_count is not None and runs_per_prompt is not None and total_runs is not None:
+        expected_total = int(prompt_count) * int(runs_per_prompt)
+        if int(total_runs) < expected_total:
+            return f"Corpus for {profile_id} completed {total_runs}/{expected_total} runs"
+    if failed_runs is not None and int(failed_runs) > 0:
+        return f"Corpus for {profile_id} had {failed_runs} failed run(s)"
+    return None
 
 
 def evaluate_gate(
@@ -49,6 +75,7 @@ def evaluate_gate(
     *,
     candidate_id: str | None = None,
     baseline_ids: list[str] | None = None,
+    expected_corpus_id: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate Prompt 8 Basalt adoption gate criteria across collected target results."""
     cfg = dict(DEFAULT_THRESHOLDS)
@@ -56,17 +83,22 @@ def evaluate_gate(
         cfg.update(thresholds)
 
     cand_key = _pick_candidate(targets, candidate_id)
-    base_keys = _pick_baselines(targets, baseline_ids)
+    base_keys, missing_baselines = _pick_baselines(targets, baseline_ids)
 
     checks: list[dict[str, Any]] = []
     unverified: list[str] = []
 
     if cand_key is None:
-        unverified.append("Missing Basalt candidate run (basalt-drafter-on or basalt-drafter-off)")
+        if candidate_id is not None:
+            unverified.append(f"Requested candidate {candidate_id!r} not found in evidence directory")
+        else:
+            unverified.append("Missing Basalt candidate run (basalt-drafter-on or basalt-drafter-off)")
+    if missing_baselines:
+        unverified.append(f"Requested baseline(s) not found: {', '.join(missing_baselines)}")
     if not base_keys:
         unverified.append("Missing Ollama baseline run (ollama-9b and/or ollama-27b)")
 
-    if cand_key is None or not base_keys:
+    if cand_key is None or not base_keys or missing_baselines:
         return {
             "verdict": "INCOMPLETE",
             "candidate": cand_key,
@@ -76,22 +108,45 @@ def evaluate_gate(
             "unverified": unverified,
         }
 
+    # Verify corpus_id consistency across compared profiles
+    compared_keys = [cand_key, *base_keys]
+    corpus_ids = {k: targets[k].get("corpus_id") for k in compared_keys}
+    unique_corpora = set(corpus_ids.values())
+    corpus_mismatch = False
+    if len(unique_corpora) > 1:
+        corpus_mismatch = True
+        unverified.append(f"Mismatched corpus_id across compared profiles: {corpus_ids}")
+    elif expected_corpus_id and unique_corpora != {expected_corpus_id}:
+        corpus_mismatch = True
+        unverified.append(
+            f"Evidence corpus_id {corpus_ids} does not match expected {expected_corpus_id!r}"
+        )
+
     cand = targets[cand_key]
     cand_speed = (cand.get("corpus_summary") or {}).get("effective_tok_s_median")
+    cand_corpus_err = _corpus_completeness_error(cand_key, cand)
+    if cand_corpus_err:
+        unverified.append(cand_corpus_err)
 
-    # 1. Effective speed >= 2x vs each present Ollama baseline
+    # 1. Effective speed >= 2x vs each present Ollama baseline (compare unrounded ratio)
     speed_ratios: dict[str, float | None] = {}
     speed_statuses: list[str] = []
     for bkey in base_keys:
-        base_speed = (targets[bkey].get("corpus_summary") or {}).get("effective_tok_s_median")
+        base_data = targets[bkey]
+        base_speed = (base_data.get("corpus_summary") or {}).get("effective_tok_s_median")
+        base_corpus_err = _corpus_completeness_error(bkey, base_data)
+        if base_corpus_err:
+            unverified.append(base_corpus_err)
         if cand_speed is None or base_speed is None or base_speed <= 0:
             speed_ratios[bkey] = None
             speed_statuses.append("UNVERIFIED")
-            unverified.append(f"Effective speed missing for {cand_key} vs {bkey}")
         else:
-            ratio = round(cand_speed / base_speed, 3)
-            speed_ratios[bkey] = ratio
-            speed_statuses.append("PASS" if ratio >= cfg["min_effective_speed_ratio"] else "FAIL")
+            raw_ratio = cand_speed / base_speed
+            speed_ratios[bkey] = round(raw_ratio, 3)
+            if cand_corpus_err or base_corpus_err or corpus_mismatch:
+                speed_statuses.append("UNVERIFIED")
+            else:
+                speed_statuses.append("PASS" if raw_ratio >= cfg["min_effective_speed_ratio"] else "FAIL")
 
     if "FAIL" in speed_statuses:
         speed_status = "FAIL"
@@ -109,7 +164,7 @@ def evaluate_gate(
         }
     )
 
-    # 2. Tool-call success >= 95% (out of 100)
+    # 2. Tool-call success >= 95% (requires >= 100 trials for PASS)
     tool_suite = cand.get("tool_suite") or {}
     tool_total = int(tool_suite.get("total") or 0)
     tool_valid = int(tool_suite.get("valid") or 0)
@@ -118,10 +173,17 @@ def evaluate_gate(
         tool_rate = None
         unverified.append(f"Tool suite not run for {cand_key}")
     else:
-        tool_rate = round(tool_valid / tool_total, 4)
-        tool_status = "PASS" if tool_rate >= cfg["min_tool_success_rate"] else "FAIL"
-        if tool_total < 100:
+        raw_tool_rate = tool_valid / tool_total
+        tool_rate = round(raw_tool_rate, 4)
+        if raw_tool_rate < cfg["min_tool_success_rate"]:
+            tool_status = "FAIL"
+        elif tool_total < 100:
+            tool_status = "UNVERIFIED"
             unverified.append(f"Tool suite ran {tool_total} trials (< 100 required for formal gate)")
+        elif corpus_mismatch:
+            tool_status = "UNVERIFIED"
+        else:
+            tool_status = "PASS"
 
     checks.append(
         {
@@ -294,8 +356,8 @@ def render_markdown_report(
             "",
             "## 2. Context Scaling (8K / 32K / 64K / 128K)",
             "",
-            "| Profile | Context | Status | Needle | TTFT (ms) | Prefill (tok/s) | Decode (tok/s) | VRAM Peak (MiB) |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Profile | Target Tokens | Prompt Tokens | Status | Needle | TTFT (ms) | Prefill (tok/s) | Decode (tok/s) | VRAM Peak (MiB) |",
+            "|---|---|---|---|---|---|---|---|---|",
         ]
     )
     any_ctx = False
@@ -303,14 +365,21 @@ def render_markdown_report(
         ctx = targets[key].get("context_sweep") or {}
         for row in ctx.get("results") or []:
             any_ctx = True
+            tokens_met = row.get("tokens_met", True)
+            if not row.get("ok"):
+                status_cell = "FAIL"
+            elif not tokens_met:
+                status_cell = "FAIL (short context)"
+            else:
+                status_cell = "OK"
             lines.append(
-                f"| `{key}` | {row.get('target_tokens')} | {'OK' if row.get('ok') else 'FAIL'} "
+                f"| `{key}` | {row.get('target_tokens')} | {_fmt_num(row.get('prompt_tokens'), 0)} | {status_cell} "
                 f"| {'PASS' if row.get('needle_found') else 'FAIL'} | {_fmt_num(row.get('ttft_ms'), 1)} "
                 f"| {_fmt_num(row.get('prefill_tok_s'), 1)} | {_fmt_num(row.get('decode_tok_s'), 1)} "
                 f"| {_fmt_num(row.get('vram_used_mib'), 0)} |"
             )
     if not any_ctx:
-        lines.append("| — | 8K–128K | UNVERIFIED | — | — | — | — | — |")
+        lines.append("| — | 8K–128K | — | UNVERIFIED | — | — | — | — | — |")
 
     lines.extend(
         [

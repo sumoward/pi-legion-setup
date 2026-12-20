@@ -352,13 +352,16 @@ def run_context_sweep(
             timeout_sec=timeout_sec,
         )
         gpu = gpu_sampler()
+        min_expected_tokens = int(ctx_len * 0.9)
+        tokens_met = metrics.ok and (metrics.prompt_tokens >= min_expected_tokens)
         results.append(
             {
                 "target_tokens": ctx_len,
                 "ok": metrics.ok,
+                "tokens_met": tokens_met,
                 "status_code": metrics.status_code,
                 "needle_expected": needle,
-                "needle_found": metrics.ok and (needle in metrics.content),
+                "needle_found": metrics.ok and tokens_met and (needle in metrics.content),
                 "prompt_tokens": metrics.prompt_tokens,
                 "ttft_ms": metrics.ttft_ms,
                 "prefill_tok_s": metrics.prefill_tok_s,
@@ -514,6 +517,7 @@ def generate_report_from_dir(
         corpus.get("gate_thresholds"),
         candidate_id=candidate_id,
         baseline_ids=baseline_ids,
+        expected_corpus_id=corpus.get("corpus_id"),
     )
     report_md = render_markdown_report(
         targets,

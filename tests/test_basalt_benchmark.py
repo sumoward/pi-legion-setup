@@ -19,7 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from benchmarks.basalt.client import validate_loopback_url
+from benchmarks.basalt.client import check_endpoint_health, stream_chat_completion, validate_loopback_url
 from benchmarks.basalt.evaluators import evaluate_patch, expand_tool_suite, validate_tool_call
 from benchmarks.basalt.gate import evaluate_gate, render_markdown_report
 from benchmarks.basalt.harness import (
@@ -232,9 +232,10 @@ class MockInferenceServer:
                         }
                     )
                 else:
-                    needle_match = re.search(r"BASALT-CTX-\d+-OK", user_msg)
+                    needle_match = re.search(r"BASALT-CTX-(\d+)-OK", user_msg)
                     if needle_match:
                         reply = needle_match.group(0)
+                        prompt_tokens = int(needle_match.group(1))
                     elif "loopback.py" in user_msg:
                         reply = FIXED_PATCHES["loopback.py"]
                     elif "dedupe.py" in user_msg:
@@ -397,6 +398,54 @@ class CorpusAndEvaluatorsTest(unittest.TestCase):
         res_fail = evaluate_patch("```python\ndef process_batch(a,b,c): return []\n```", p09["patch_spec"])
         self.assertFalse(res_fail.passed)
         self.assertTrue(res_fail.applied)
+
+        # Disallowed imports / builtins are rejected before subprocess execution.
+        res_unsafe = evaluate_patch("```python\nimport os\ndef process_batch(a,b,c): return os.listdir('.')\n```", p09["patch_spec"])
+        self.assertFalse(res_unsafe.passed)
+        self.assertFalse(res_unsafe.applied)
+        self.assertIn("disallowed import", res_unsafe.error or "")
+
+    def test_extra_tool_calls_fail_validation_and_flag_corruption(self) -> None:
+        corpus = load_corpus(DEFAULT_CORPUS_PATH)
+        p04 = next(p for p in corpus["prompts"] if p["id"] == "p04_tool_read_file")
+        tool_def = p04["tools"][0]
+        expected = p04["expected_tool"]
+        one = {"function": {"name": "read_file", "arguments": json.dumps(expected["arguments"])}}
+        extra = {"function": {"name": "read_file", "arguments": json.dumps({"path": "other", "start_line": 1, "end_line": 2})}}
+        res = validate_tool_call([one, extra], tool_def, expected)
+        self.assertFalse(res.valid)
+        self.assertTrue(res.silent_arg_corruption)
+        self.assertIn("expected exactly 1 tool call", res.reason)
+
+    def test_truncated_sse_stream_and_redirecting_health_check_fail(self) -> None:
+        class EdgeHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", "https://example.com/health")
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n')
+                self.wfile.flush()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), EdgeHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+        health = check_endpoint_health(url, "basalt")
+        self.assertFalse(health["ok"])
+        self.assertEqual(health["status_code"], 302)
+
+        metrics = stream_chat_completion(url, "qwen4", [{"role": "user", "content": "hi"}])
+        self.assertFalse(metrics.ok)
+        self.assertIn("truncated SSE stream", metrics.error or "")
 
 
 class ThermalSoakTest(unittest.TestCase):
@@ -635,6 +684,76 @@ class EndToEndMockGateTest(unittest.TestCase):
         report = render_markdown_report(only_basalt, verdict, machine_label="CI Mock", mode_label="mock")
         self.assertIn("**INCOMPLETE**", report)
         self.assertIn("Missing Ollama baseline run", report)
+
+    def test_gate_strictness_short_trials_partial_corpus_missing_target_mismatch_and_rounding(self) -> None:
+        def make_target(backend: str, speed: float, **overrides: Any) -> dict[str, Any]:
+            base = {
+                "backend": backend,
+                "model": "qwen4" if backend == "basalt" else "qwen3.5:9b",
+                "drafter": "on" if backend == "basalt" else "n/a",
+                "corpus_id": "pi-swarm-basalt-v1",
+                "corpus_summary": {
+                    "prompt_count": 10,
+                    "runs_per_prompt": 3,
+                    "total_runs": 30,
+                    "failed_runs": 0,
+                    "effective_tok_s_median": speed,
+                    "silent_arg_corruption": 0,
+                },
+                "tool_suite": {"total": 100, "valid": 100, "silent_arg_corruption": 0},
+                "patch_suite": {"total": 3, "passed": 3, "per_prompt": {"p08": True, "p09": True, "p10": True}},
+            }
+            base.update(overrides)
+            return base
+
+        # 1.9996x rounds to 2.000x for display but MUST fail the >= 2.0x gate.
+        v_round = evaluate_gate(
+            {"basalt-drafter-on": make_target("basalt", 199.96), "ollama-9b": make_target("ollama", 100.0)}
+        )
+        self.assertEqual(v_round["verdict"], "REJECT")
+
+        # Fewer than 100 tool trials cannot produce ADOPT.
+        v_short_tools = evaluate_gate(
+            {
+                "basalt-drafter-on": make_target("basalt", 210.0, tool_suite={"total": 10, "valid": 10, "silent_arg_corruption": 0}),
+                "ollama-9b": make_target("ollama", 100.0),
+            }
+        )
+        self.assertEqual(v_short_tools["verdict"], "INCOMPLETE")
+
+        # Partial corpus (runs_per_prompt=1 or failed_runs>0) cannot produce ADOPT.
+        v_partial = evaluate_gate(
+            {
+                "basalt-drafter-on": make_target(
+                    "basalt",
+                    210.0,
+                    corpus_summary={
+                        "prompt_count": 10,
+                        "runs_per_prompt": 1,
+                        "total_runs": 10,
+                        "failed_runs": 0,
+                        "effective_tok_s_median": 210.0,
+                        "silent_arg_corruption": 0,
+                    },
+                ),
+                "ollama-9b": make_target("ollama", 100.0),
+            }
+        )
+        self.assertEqual(v_partial["verdict"], "INCOMPLETE")
+
+        # Explicitly requested missing candidate or baseline is never silently substituted/dropped.
+        targets_ok = {"basalt-drafter-on": make_target("basalt", 210.0), "ollama-9b": make_target("ollama", 100.0)}
+        self.assertEqual(evaluate_gate(targets_ok, candidate_id="basalt-drafter-off")["verdict"], "INCOMPLETE")
+        self.assertEqual(evaluate_gate(targets_ok, baseline_ids=["ollama-9b", "ollama-27b"])["verdict"], "INCOMPLETE")
+
+        # Mismatched corpus_id across profiles cannot produce ADOPT.
+        v_mismatch = evaluate_gate(
+            {
+                "basalt-drafter-on": make_target("basalt", 210.0, corpus_id="corpus-A"),
+                "ollama-9b": make_target("ollama", 100.0, corpus_id="corpus-B"),
+            }
+        )
+        self.assertEqual(v_mismatch["verdict"], "INCOMPLETE")
 
 
 if __name__ == "__main__":

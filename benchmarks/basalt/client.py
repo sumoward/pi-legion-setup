@@ -6,9 +6,7 @@ import http.client
 import ipaddress
 import json
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -175,6 +173,8 @@ def stream_chat_completion(
             )
 
         if "text/event-stream" in content_type:
+            saw_done = False
+            saw_finish_reason = False
             while True:
                 raw_line = resp.readline()
                 if not raw_line:
@@ -184,6 +184,7 @@ def stream_chat_completion(
                     continue
                 data_str = line[5:].strip()
                 if data_str == "[DONE]":
+                    saw_done = True
                     break
                 try:
                     chunk = json.loads(data_str)
@@ -195,6 +196,8 @@ def stream_chat_completion(
                     timings = chunk["timings"]
                 choices = chunk.get("choices") or []
                 if choices:
+                    if choices[0].get("finish_reason") is not None:
+                        saw_finish_reason = True
                     delta = choices[0].get("delta") or {}
                     text_piece = delta.get("content")
                     if text_piece:
@@ -206,6 +209,14 @@ def stream_chat_completion(
                         if first_token_t is None:
                             first_token_t = time.perf_counter()
                         _merge_tool_call_delta(tool_acc, delta_tools)
+            if not saw_done and not saw_finish_reason:
+                total_ms = (time.perf_counter() - t0) * 1000.0
+                return CompletionMetrics(
+                    ok=False,
+                    status_code=status,
+                    total_ms=round(total_ms, 3),
+                    error="truncated SSE stream: closed before [DONE] or finish_reason",
+                )
         else:
             raw = resp.read().decode("utf-8", errors="replace")
             first_token_t = time.perf_counter()
@@ -271,17 +282,20 @@ def stream_chat_completion(
 
 
 def check_endpoint_health(base_url: str, backend: str, timeout_sec: float = 5.0) -> dict[str, Any]:
-    """Check Basalt (/health) or Ollama (/api/tags) health on loopback."""
+    """Check Basalt (/health) or Ollama (/api/tags) health directly on loopback (no redirects/proxies)."""
     parsed = validate_loopback_url(base_url)
-    root = f"{parsed.scheme}://{parsed.netloc}"
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     health_path = "/health" if backend == "basalt" else "/api/tags"
-    url = root + health_path
+    url = f"{parsed.scheme}://{parsed.netloc}{health_path}"
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(host, port, timeout=timeout_sec)
     try:
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            return {"ok": resp.status == 200, "status_code": resp.status, "url": url, "body": body[:300]}
-    except urllib.error.HTTPError as exc:
-        return {"ok": False, "status_code": exc.code, "url": url, "error": str(exc)}
+        conn.request("GET", health_path)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        return {"ok": resp.status == 200, "status_code": resp.status, "url": url, "body": body[:300]}
     except Exception as exc:
         return {"ok": False, "status_code": 0, "url": url, "error": str(exc)}
+    finally:
+        conn.close()

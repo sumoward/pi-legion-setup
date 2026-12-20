@@ -1,6 +1,6 @@
 # Model Routing & Free Mode
 
-The chains and `/free` hook below are for the stock Ollama setup. The Legion's dated Basalt deployment is documented under [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]].
+The legacy fallback chains below are for the stock Ollama setup. The Legion's dated Basalt deployment is documented under [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]].
 
 ## 1. Failover Chains (`config/model-fallback.json`)
 
@@ -13,11 +13,11 @@ Check failover state anytime with `/fallback` or clear cooldowns with `/fallback
 
 ## 2. Free Mode (`/free`)
 
-`extensions/local-templates/free-mode.ts` selects and checks the stock Ollama-only route:
+`extensions/local-templates/free-mode.ts` selects and checks a local route:
 
 - **Commands**: `/free` (toggle), `/free on`, `/free off`, `/free status`.
 - **Headless / Swarm env var**: Set `PI_FREE_MODE=1` and choose the local-only `fallback/free` chain. `PI_BUDGET_CAP_USD=0` sets the budget; it does not enable the Free Mode extension.
-- **Limits**: Treat these hooks as guardrails, not a network boundary. Pi 1.10.0 catches request-hook exceptions and returns the payload, so do not rely on a throw to stop cloud traffic. Keep paid providers out of a local-only configuration. Stock Free Mode does not yet recognize Basalt.
+- **Limits**: Treat these hooks as guardrails, not a network boundary. Pi 1.10.0 catches request-hook exceptions and returns the payload, so do not rely on a throw to stop cloud traffic. The updated hook recognises Ollama and Basalt as local; keep paid providers out of a local-only configuration.
 - **Visibility & Ledger**: Displays a `FREE $0` status badge and appends `$0` cost entries to `~/.pi/agent/free-mode-cost.jsonl`.
 
 ### Fail-closed WSL Free Mode (Prompt 9)
@@ -44,6 +44,9 @@ One Windows native Ollama (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) se
 - **Secrets Hygiene**: `MOONSHOT_API_KEY` lives strictly in Windows User environment variables, forwards dynamically via `WSLENV=MOONSHOT_API_KEY` (with `/run/WSL/*_interop` auto-discovery over SSH/systemd), and is never stored on disk in WSL.
 - **Kimi K3.1 Pro rates (PR #9)**: The Windows, WSL and Basalt example model configs use **$2.00 uncached input**, **$10.00 output**, **$0.20 cache read**, and **$2.00 default five-minute cache write**, each per million tokens. The VRAM dashboard estimates savings using uncached input/output only and makes no Kimi request; the ledger can also reflect cache usage. These are configured rates, not a live bill.
 
-## 5. Planned Mistral Tier
+## 5. Opt-in Mistral API Tiers (Prompt 13)
 
-Prompt 13 merged the [Mistral 5 Nano/Flash API tier plan](https://github.com/sumoward/pi-legion-setup/blob/main/docs/MISTRAL-API-TIER-PLAN.md), not an active route. The proposal is opt-in and subject to spend approvals and evaluation; local inference remains available without an API subscription. Add implementation details here only after they merge.
+[PR #10](https://github.com/sumoward/pi-legion-setup/pull/10) adds opt-in **Tier 1** (`mistral/mistral-5-nano-2612`) and **Tier 2** (`mistral/mistral-5-flash-2612`). **Tier 0 local Qwen remains the default** in the tier policy (Basalt or Ollama); Kimi is the Tier 3 comparison. Neither Mistral model belongs in the fallback chains or local profiles.
+
+- The trial defaults are `$0.50` per eval job (`PI_BUDGET_CAP_USD`) and **`$1/day` UTC** (`PI_DAILY_BUDGET_CAP_USD`). A client-side cap is not a provider billing limit.
+- Pi Eval acceptance used a loopback mock only. No live cloud verification or spend is recorded. The [rollout runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/MISTRAL-API-TIER-RUNBOOK.md) requires the formal Basalt benchmark, live fail-closed WSL verification and explicit approval before paid evaluation or adoption.

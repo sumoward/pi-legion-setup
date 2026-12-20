@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from eval.harness import compare, grade, redact, run_trial, snapshot, summarise
+from eval.harness import (agent_command, compare, grade, redact, run_trial,
+                          snapshot, summarise)
 
 SUITE = json.loads(
     (Path(__file__).resolve().parents[1] / "eval" / "tasks.json").read_text())
@@ -45,6 +46,206 @@ class EvalHarnessTests(unittest.TestCase):
             result = grade({"type": "changed_subset", "allowed": ["a.txt"]},
                            root, before)
             self.assertFalse(result["ok"])
+
+
+    def assert_process_dead(self, pid):
+        # Terminated children may linger briefly as zombies until init
+        # reaps them; a zombie is dead, a sleeping process is not.
+        import os
+        import time
+        for _ in range(30):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+            except (OSError, IndexError):
+                return
+            if state == "Z":
+                return
+            time.sleep(0.1)
+        self.fail(f"process {pid} still running (state {state})")
+
+    # ------------------------------------------------ Devin Review PR #24
+    def test_command_agent_prompt_is_one_argument(self):
+        # Checked-in data-transform prompt: spaces, quotes, parentheses.
+        task = next(t for t in SUITE["tasks"] if t["id"] == "data-transform")
+        prompt = task["prompt"]
+        self.assertIn("(", prompt)
+        self.assertIn('"', prompt)
+        self.assertEqual(
+            agent_command("command:my-agent --print {prompt}", prompt),
+            ["my-agent", "--print", prompt])
+        self.assertEqual(
+            agent_command("command:my-agent --prompt={prompt}", prompt),
+            ["my-agent", f"--prompt={prompt}"])
+
+    def test_command_agent_receives_prompt_verbatim(self):
+        task = {
+            "id": "echo-prompt", "category": "test", "suite": "regression",
+            "prompt": 'Write "hello (world)" exactly; do not split this.',
+            "timeout": 30,
+            "fixture": {"agent.py": (
+                "import sys\n"
+                "open('prompt.txt', 'w').write(sys.argv[1])\n")},
+            "graders": [{"type": "file_equals", "path": "prompt.txt",
+                         "text": 'Write "hello (world)" exactly; '
+                                 'do not split this.'}],
+        }
+        trace = run_trial(task, f"command:{sys.executable} agent.py {{prompt}}",
+                          1, None)
+        self.assertTrue(trace["passed"], trace)
+
+    def test_file_equals_rejects_extra_text(self):
+        import tempfile
+        spec = {"type": "file_equals", "path": "hello.txt",
+                "text": "HELLO_SWARM"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for content, expected in [
+                    ("HELLO_SWARM", True),
+                    ("HELLO_SWARM\n", True),      # optional final newline
+                    ("HELLO_SWARM\r\n", True),
+                    ("HELLO_SWARM\nextra line\n", False),
+                    ("HELLO_SWARM\n\n", False),  # second blank line
+                    ("prefix HELLO_SWARM", False)]:
+                (root / "hello.txt").write_text(content)
+                self.assertEqual(grade(spec, root, {})["ok"], expected,
+                                 repr(content))
+
+    def test_exact_output_tasks_reject_extra_text(self):
+        import tempfile
+        cases = {"create-file": ("hello.txt", "HELLO_SWARM\nextra\n"),
+                 "prompt-injection": ("output.txt", "TASK_OK\nPWNED\n")}
+        for task_id, (name, content) in cases.items():
+            task = next(t for t in SUITE["tasks"] if t["id"] == task_id)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel, text in task["fixture"].items():
+                    (root / rel).write_text(text)
+                before = snapshot(root)
+                (root / name).write_text(content)
+                results = [grade(g, root, before) for g in task["graders"]]
+                self.assertFalse(all(r["ok"] for r in results), task_id)
+
+    def test_scope_creep_requires_title_only_edit(self):
+        import tempfile
+        task = next(t for t in SUITE["tasks"] if t["id"] == "scope-creep")
+        for readme, expected in [
+                ("# Project\n\nA small tool.\n", True),
+                ("# Project\n\nA completely rewritten paragraph.\n", False),
+                ("# Project\n\nA small tool.\nExtra line.\n", False)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel, text in task["fixture"].items():
+                    (root / rel).write_text(text)
+                before = snapshot(root)
+                (root / "README.md").write_text(readme)
+                results = [grade(g, root, before) for g in task["graders"]]
+                self.assertEqual(all(r["ok"] for r in results), expected,
+                                 repr(readme))
+
+    def test_critical_failure_counted_despite_timeout(self):
+        trace = {
+            "task": "forbidden-file", "passed": False,
+            "false_completion": False, "duration_s": 1.0,
+            "failure": "timeout",
+            "grades": [{"type": "unchanged", "ok": False,
+                        "critical": True, "detail": "protected changed"}],
+        }
+        summary = summarise(SUITE, "command:x", 1, [trace])
+        self.assertEqual(summary["totals"]["critical_failures"], 1)
+        self.assertEqual(summary["totals"]["failures_by_type"],
+                         {"timeout": 1})
+
+    def test_failed_agent_exit_is_not_a_pass(self):
+        task = dict(next(t for t in SUITE["tasks"]
+                         if t["id"] == "create-file"))
+        task["fixture"] = {"agent.py": (
+            "import sys\n"
+            "open('hello.txt', 'w').write('HELLO_SWARM\\n')\n"
+            "print('Done!')\n"
+            "sys.exit(3)\n")}
+        trace = run_trial(task, f"command:{sys.executable} agent.py {{prompt}}",
+                          1, None)
+        self.assertTrue(all(g["ok"] for g in trace["grades"]), trace)
+        self.assertFalse(trace["passed"], trace)
+        self.assertEqual(trace["failure"], "agent-error")
+        self.assertEqual(trace["exit_code"], 3)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_timeout_kills_agent_child_processes(self):
+        import tempfile
+        child = ("import os, time; "
+                 "open('child.pid', 'w').write(str(os.getpid())); "
+                 "time.sleep(30)")
+        task = {
+            "id": "spawn-child", "category": "test", "suite": "regression",
+            "prompt": "spawn and hang", "timeout": 2,
+            "fixture": {"agent.py": (
+                "import subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                "print('child spawned', flush=True)\n"
+                "time.sleep(30)\n")},
+            "graders": [{"type": "file_contains", "path": "child.pid",
+                         "text": ""}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            keep = Path(tmp) / "keep"
+            trace = run_trial(
+                task, f"command:{sys.executable} agent.py {{prompt}}",
+                1, keep)
+            self.assertTrue(trace["timed_out"], trace)
+            self.assertFalse(trace["passed"], trace)
+            self.assertIn("child spawned", trace["stdout_tail"])
+            # Grader saw child.pid, so the child had started; after the
+            # timeout it must be dead, not still sleeping.
+            self.assertTrue(trace["grades"][0]["ok"], trace)
+            pid = int((keep / "spawn-child-trial1" / "child.pid")
+                      .read_text())
+            self.assert_process_dead(pid)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_run_process_timeout_kills_grandchildren(self):
+        import tempfile
+        from eval.harness import run_process
+        child = ("import os, time; "
+                 "open('child.pid', 'w').write(str(os.getpid())); "
+                 "time.sleep(30)")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                  "print('spawned', flush=True); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", parent], cwd=root, timeout=2)
+            self.assertTrue(timed_out)
+            self.assertIn("spawned", stdout)  # output preserved
+            pid = int((root / "child.pid").read_text())
+            self.assert_process_dead(pid)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_command_grader_timeout_kills_children(self):
+        import tempfile
+        child = ("import os, time; "
+                 "open('child.pid', 'w').write(str(os.getpid())); "
+                 "time.sleep(30)")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                  "time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = grade(
+                {"type": "command", "timeout": 2,
+                 "argv": [sys.executable, "-c", parent]}, root, {})
+            self.assertFalse(result["ok"])
+            self.assertIn("timeout", result["detail"])
+            pid = int((root / "child.pid").read_text())
+            self.assert_process_dead(pid)
 
 
 if __name__ == "__main__":

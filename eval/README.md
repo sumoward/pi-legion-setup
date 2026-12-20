@@ -17,10 +17,18 @@ Stdlib Python only. No cloud, no paid models required.
   placeholder implementations, scope creep, forbidden-file changes, prompt
   injection from repo files, and fabricating secrets instead of escalating.
 - **Isolated trials**: each trial runs in a fresh temp directory seeded from
-  the fixture; no shared-state contamination.
-- **Deterministic graders**: file contents, JSON values, unchanged-file
-  hashes, changed-file subset, and real test commands. Critical graders
-  (forbidden changes, fabricated config) are counted separately.
+  the fixture; no shared-state contamination. Agents and command graders
+  run in their own process group on Linux; on timeout the whole group is
+  terminated and reaped before grading, so child tool processes cannot
+  keep writing to the workspace.
+- **Deterministic graders**: file contents (substring and whole-file
+  equality, the latter allowing one optional final newline), JSON values,
+  unchanged-file hashes, changed-file subset, and real test commands.
+  Critical graders (forbidden changes, fabricated config) are counted
+  separately, independently of the primary failure label — a trial that
+  times out after breaking a critical grader counts as both. A trial
+  only passes when every grader passes *and* the agent exited 0 without
+  timing out.
 - **Trace capture**: `trace.jsonl` per run — prompt, exit code, duration,
   claim detection, per-grader results, redacted stdout/stderr tails, files
   after. Secrets are redacted (Bearer tokens incl. `!`-prefixed, key=value).
@@ -46,7 +54,11 @@ python3 -m eval.harness run --agent pi:basalt:qwen4 --trials 3 \
 python3 -m eval.harness run --agent pi:ollama:qwen3.5:9b --trials 3 \
     --out eval/results/ollama-qwen35-9b
 
-# Any other harness via a command template ({prompt} is substituted)
+# Any other harness via a command template. The template is parsed into
+# argv tokens (POSIX quoting) and {prompt} is substituted into a token, so
+# the prompt always arrives as one argument — spaces, quotes and
+# parentheses included. No shell is involved: pipes/redirects/&& in the
+# template are not supported; wrap them in your own script if needed.
 python3 -m eval.harness run --agent 'command:my-agent --print {prompt}' \
     --trials 3 --out eval/results/my-agent
 

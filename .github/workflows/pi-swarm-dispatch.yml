@@ -85,6 +85,14 @@ jobs:
             #   local_profile: basalt
             PARSED_REPO="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*repo:[[:space:]]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
             PARSED_PROFILE="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*local_profile:[[:space:]]*(.*)$/\1/Ip' | head -n 1 || true)"
+            if [[ -z "$PARSED_PROFILE" ]]; then
+              LEGACY_MODEL="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*model:[[:space:]]*([^[:space:]]*)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+              case "$LEGACY_MODEL" in
+                ollama/qwen3.5:9b) PARSED_PROFILE=ollama ;;
+                basalt/qwen4|"") PARSED_PROFILE=basalt ;;
+                *) echo "Held: unsupported legacy model; request local_profile basalt or ollama." >&2; exit 69 ;;
+              esac
+            fi
             TARGET_REPO="${PARSED_REPO:-$GITHUB_REPOSITORY}"
             TASK_ID="issue-${ISSUE_NUMBER}"
             PROFILE="${PARSED_PROFILE:-basalt}"

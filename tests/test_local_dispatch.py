@@ -11,6 +11,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LocalDispatchTest(unittest.TestCase):
+    def test_issue_header_selects_only_supported_local_profiles(self):
+        workflow = (ROOT / ".github/workflows/pi-swarm-dispatch.yml").read_text()
+        script = workflow.split("        run: |\n          set -euo pipefail\n          if", 1)[1]
+        script = "set -euo pipefail\nif" + script.split("\n\n      - name:", 1)[0]
+        for header, profile in (
+            ("model: ollama/qwen3.5:9b", "ollama"),
+            ("model: basalt/qwen4", "basalt"),
+            ("local_profile: basalt\nmodel: ollama/qwen3.5:9b", "basalt"),
+            ("model: moonshot/kimi-k2.6", None),
+        ):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env=dict(os.environ, EVENT_NAME="issues", ISSUE_BODY=header,
+                                                 ISSUE_NUMBER="1", ISSUE_TITLE="Fixture",
+                                                 GITHUB_REPOSITORY="owner/fixture", GITHUB_OUTPUT=str(output)))
+                if profile:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"local_profile={profile}\n", output.read_text())
+                else:
+                    self.assertEqual(result.returncode, 69, result.stderr)
+                    self.assertFalse(output.exists())
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

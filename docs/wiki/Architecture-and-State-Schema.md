@@ -1,15 +1,22 @@
 # Architecture & State Schema
 
-This page documents the exact on-disk state schema, tmux metadata tags, cost ledger format, and Windows/WSL file layout used by **Pi Legion Setup** (v2).
+This page describes structured job state, the legacy v2 format, interactive tmux metadata, and the cost ledger.
 
 ---
 
-## 1. `.swarm/<task-id>.json` (v2 State Schema)
+## 1. `.swarm/<task-id>.json` (Structured v3 State)
 
-Every Swarm Task initialized via `~/pi-swarm.sh job-init` (or `dispatch` / Pi Swarm Voice `dispatch_swarm_task`) writes an atomic, world-readable (`0644`) JSON file to:
-- **Primary**: `~/code/.swarm/<task-id>.json`
-- **Repo Mirror**: `<repo>/.swarm/<task-id>.json` (automatically added to `<repo>/.git/info/exclude` so git status remains clean)
-- **Active Pointer**: `~/code/.swarm/ACTIVE` (single line containing `<task-id>`)
+Structured jobs store v3 state at `~/code/.swarm/<task-id>.json` with a repository mirror under `.swarm/`. `~/code/.swarm/ACTIVE` points to the active task. The v3 fields include:
+
+- `revision` and `handoffs`: per-revision records for `plan`, `build`, `review`, and `test`, with an owner, acknowledgement, outcome, and stage evidence.
+- `candidate`: the full frozen SHA, base commit, and base branch. Review and test receipts name the candidate, stage owner, log and exit status; test receipts also record the command arguments.
+- `merge_approved`: stays false when `job-done` requests operator approval. Candidate or base drift invalidates the receipts. `job-revise` starts a new revision rather than reusing them.
+
+Stage logs are under `~/pi-logs/<task>-<stage>-r<revision>.log`. For exact operations and migration of an unapproved v2 job, see the [handoff runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion). The v3 behavior is covered by repository fixtures only.
+
+### Legacy v2 Example
+
+The following example and state diagram describe older v2 jobs, not new structured jobs.
 
 ```json
 {

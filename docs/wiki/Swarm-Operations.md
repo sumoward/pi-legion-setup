@@ -14,6 +14,19 @@ only writer; the operator commits its changes and freezes the SHA with `job-free
 Worker2 and shell review and test detached snapshots of that SHA. `job-done` requires both
 passing receipts; `approve-merge` requires a human at a terminal and merges only the
 reviewed/tested SHA. An invalidated or stopped job needs a new revision via `job-revise`.
+
+| Stage owner | Model requests | Tool calls | Runtime |
+|---|---:|---:|---:|
+| Lead (plan) | 6 | 12 | 4 min |
+| Worker1 (build) | 16 | 40 | 15 min |
+| Worker2 (review) | 8 | 20 | 8 min |
+| Shell (test) | 0 | 1 test command | 10 min |
+
+A limit, two consecutive tool errors, or a third identical tool call stops the stage
+and preserves its handoff. The operator supplies shell's test command as a JSON
+argument array; it runs without a model connection. This workflow is mock-tested
+only. The interactive wall is separate.
+
 See the [Muse runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion)
 for exact commands and evidence locations.
 

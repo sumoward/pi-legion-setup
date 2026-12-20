@@ -33,7 +33,13 @@ These four merges have repository and fixture coverage only. None is a Legion ac
 | [#14: Operator tooling](https://github.com/sumoward/pi-legion-setup/pull/14) | Adds the `swarm` CLI router, read-only doctor with a redacted log, and tmux/Herdr hotkey reference. Batch audio is deduplicated before Whisper upload; Monitor auto-refresh uses metadata while explicit captures and dispatch receipts use fresh output. | Verify Windows/WSL routing and exit codes, hotkeys, device and timer diagnostics, duplicate upload count, and Monitor refresh and receipts via the [operator runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/OPERATOR-TOOLING-RUNBOOK.md). |
 | [#15: Local routing and queue controls](https://github.com/sumoward/pi-legion-setup/pull/15) | Local jobs use a checked resident Basalt/Ollama profile without automatic fallback. The supervisor counts worker leases, exposes pause/drain/cancel/resume, and only retries classified pre-delivery failures for idempotent jobs. | Verify deployed dispatch and sandbox behavior, slot refill, operator controls, and preserved evidence via the [supervisor acceptance checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/SCHEDULING-SUPERVISOR.md#6-muse-verify-on-the-legion-not-covered-by-mocks). |
 
+## Structured Handoffs and Launcher Validation (Mock-Tested Only)
+
+| Merge | What changed | What still needs live evidence |
+|---|---|---|
+| [#17: Structured handoffs and role limits](https://github.com/sumoward/pi-legion-setup/pull/17) | Operator-dispatched local stages have separate owners and resource limits. The operator freezes a committed candidate; independent review and test receipts must match that exact SHA before human approval. | Follow the [disposable-repository runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) to check the deployed Pi, stage limits, receipts, and drift refusal. Repository fixtures do not verify the Legion. |
+| [#18: Whisper launcher validation](https://github.com/sumoward/pi-legion-setup/pull/18) | Imports Muse's Legion-branch guard into `config/services/run-all.sh`: reject a missing or short token and an invalid or disallowed bind host before starting the proxy. | Launcher tests stub the proxy process. The change's origin does not verify this merged revision or a live proxy start on the Legion. |
+
 ## Future Updates
 
 - **Mistral live evaluation:** Record Nano and Flash outcomes separately once an authorised live evaluation is complete. Keep API mocks separate from live evidence.
-- **Structured handoffs and agent limits:** Document the operator workflow and distinguish its tests from live acceptance after the follow-up merges.

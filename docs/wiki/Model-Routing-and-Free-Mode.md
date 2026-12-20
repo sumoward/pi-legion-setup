@@ -39,7 +39,7 @@ One Windows native Ollama (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) se
 | `local_fast` | `ollama/qwen3.5:9b` | ~6.1–6.6 GB (100% VRAM) | Fast daily chat (`Win+H`), `worker1` implementation & tests, parallel Free Mode panes |
 | `local_heavy` | `ollama/qwen3.8:27b` | ~17 GB (~11 GB VRAM + RAM) | Heavy local debugging, `worker2` offline review (queued, not parallel with 9B) |
 
-- **VRAM Admission Guard**: `~/pi-swarm.sh check-vram <model>` (also called automatically by `job-init` and `spawn`) inspects `http://localhost:11434/api/ps` and warns when `27b` is requested while `9b` is actively serving another busy worker. Pass `--force-27b` or `PI_FORCE_27B=1` to override intentionally.
+- **VRAM Admission Guard**: `~/pi-swarm.sh check-vram <model>` inspects `http://localhost:11434/api/ps` and warns when `27b` is requested while `9b` is actively serving another busy worker. Pass `--force-27b` or `PI_FORCE_27B=1` to override intentionally. Structured `job-init` instead checks the selected resident local profile.
 
 ## 4. Shared Cost Controls & Ledger
 

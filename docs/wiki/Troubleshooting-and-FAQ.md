@@ -50,22 +50,22 @@ For a read-only diagnostic, run `swarm doctor run --json` in WSL or `scripts/swa
 **Symptoms**: Token generation drops to a crawl when `worker1` (`9b`, ~6.1 GB) and `worker2` (`27b`, ~17 GB) run simultaneously on a 12 GB RTX 5070 Ti.
 
 **Fix**:
-- In Free Mode, `job-init` automatically assigns warm `ollama/qwen3.5:9b` across all parallel panes.
+- Structured `job-init` checks the resident local profile (Basalt by default or Ollama explicitly) and does not start or switch engines or respawn the wall.
 - Check active VRAM state anytime with `~/pi-swarm.sh check-vram ollama/qwen3.8:27b` or `curl -s http://localhost:11434/api/ps | jq`.
 - Queue `qwen3.8:27b` only when `9b` panes are idle (or pass `--force-27b` / `PI_FORCE_27B=1` if you intentionally accept swap latency).
 
 ---
 
-## 5. `job-init` Refuses With Exit Code `3` (Uncommitted Changes in Pane)
+## 5. Interactive Pane Reset Refuses With Exit Code `3` (Uncommitted Changes)
 
 **Symptoms**: `[ERROR] Refusing to reset pane %2: uncommitted changes in /home/... Commit or stash first.`
 
-**Why**: Safety guardrail preventing a new Swarm Task from silently wiping uncommitted code in an active worker worktree.
+**Why**: The interactive pane reset protects uncommitted edits. Structured jobs do not reset panes.
 
 **Fix**:
 1. Inspect the worktree: `git -C <dir> status -sb`
 2. Either commit to the worker branch (`git -C <dir> add -A && git -C <dir> commit -m "wip: save work"`) or stash (`git -C <dir> stash`).
-3. Re-run `~/pi-swarm.sh job-init ...`.
+3. Retry the interactive operation.
 
 ---
 
@@ -76,23 +76,22 @@ For a read-only diagnostic, run `swarm doctor run --json` in WSL or `scripts/swa
 **Fix**:
 - If the previous task was already merged and you want a clean branch from current `main`: pass `--fresh` (`~/pi-swarm.sh job-init --fresh ...` or `~/pi-worktree.sh create --fresh ...`).
 - `--fresh` refuses (`exit 2`) if there are uncommitted changes or unmerged commits ahead of `main`, so unmerged work can never be lost.
+- For a stopped structured job, inspect its handoff and logs before running `~/pi-swarm.sh job-revise <task-id>`. Initialization refuses an existing task ID.
 
 ---
 
 ## 7. `lead` Says `write`/`edit` Tool Is Unavailable or Blocked
 
-**Why**: Intentional! In Swarm Task Mode (`job-init`), `lead` launches with `--exclude-tools write,edit` and `PI_LEAD_STRICT=1` so it delegates code edits to `worker1`/`worker2` instead of hoarding implementation work solo.
+**Why**: The structured lead plans in a read-only workspace. Worker1 is the only candidate writer; worker2 reviews independently.
 
-**Fix / Escape Hatch**:
-- Normal flow: instruct `lead` to delegate via `~/pi-swarm.sh delegate worker1 "<task>"`.
-- Temporary opt-out for a single session: `PI_LEAD_ALLOW_EDITS=1 ~/pi-swarm.sh job-init ...`.
+**Fix**: After planning completes, the operator runs `~/pi-swarm.sh delegate worker1 "<task>" <task-id>`.
 
 ---
 
-## 8. `approve-merge` Refuses With Exit Code `4` or `5`
+## 8. `approve-merge` Refuses
 
-- **Exit code `4`**: Invoked inside a Pi agent pane (`PI_ROLE` is set). Run `~/pi-swarm.sh approve-merge <task-id>` from your own WSL bash or PowerShell (`.\scripts\swarm.ps1 approve-merge <task-id>`).
-- **Exit code `5`**: Invoked without an interactive `/dev/tty` (e.g. from a non-interactive script). Attach interactively so you can type `y` to confirm the merge.
+- Check that `job-done` requested approval and that both passing receipts match the frozen SHA and current revision. If the candidate or base drifted, inspect the evidence and start a new revision.
+- The operator runs `~/pi-swarm.sh approve-merge <task-id>` from a human terminal, not inside a Pi agent pane or a non-interactive script.
 
 ---
 

@@ -28,6 +28,12 @@ Key engineering and multi-agent lessons learned while building and operating **P
 - **Skip redundant work without dropping evidence.** Deduplicate audio before upload and use metadata for routine refresh. Capture fresh output for a dispatch receipt; stale text is not confirmation.
 - **Give operators ownership of recovery.** Count leases rather than idle panes, hold jobs when their local profile is unavailable, and retain worktrees and logs. Retry only known pre-delivery failures on idempotent jobs; investigate ambiguous outcomes before resubmitting.
 
+## Lessons From Structured Handoffs and Launchers
+
+- **Freeze the artifact before asking for approval.** Review and test the same committed SHA in separate snapshots. A build handoff is not a merge recommendation, and new candidate or base commits invalidate old receipts.
+- **Bound the work, then hand it back.** Give each stage one owner and a budget for time, requests and tools. Preserve the handoff when a stage stops; inspect its logs before opening a fresh revision, rather than automatically replaying work.
+- **Validate before launching.** Check that secrets are present without printing them and reject disallowed bind addresses before a service starts. Stubbed launcher tests prove rejection or argument forwarding, not live deployment.
+
 ## Related Pages
 
 - [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]

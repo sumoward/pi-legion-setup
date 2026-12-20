@@ -84,9 +84,10 @@ jobs:
             #   repo: owner/repo
             #   local_profile: basalt
             ISSUE_HEADERS="$(printf '%s\n' "$ISSUE_BODY" | awk '
+              body { next }
               /^[[:space:]]*$/ { next }
               tolower($0) ~ /^ ? ? ?(repo|local_profile|model):/ { print; next }
-              { exit }
+              { body = 1 }
             ')"
             PARSED_REPO="$(printf '%s\n' "$ISSUE_HEADERS" | sed -nE 's/^[[:space:]]*repo:[[:space:]]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
             PARSED_PROFILE="$(printf '%s\n' "$ISSUE_HEADERS" | sed -nE 's/^[[:space:]]*local_profile:[[:space:]]*(.*)$/\1/Ip' | head -n 1 || true)"

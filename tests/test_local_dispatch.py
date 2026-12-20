@@ -23,6 +23,7 @@ class LocalDispatchTest(unittest.TestCase):
             ("local_profile: moonshot", None),
             ("Example:\n\x60\x60\x60yaml\nmodel: unsupported\n\x60\x60\x60", "basalt"),
             ("~~~yaml\nmodel: ollama/qwen3.5:9b\nlocal_profile: ollama\n~~~", "basalt"),
+            ("model: ollama/qwen3.5:9b\nDescription:\n" + "x" * 100_000, "ollama"),
         ):
             with self.subTest(header=header), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "outputs"

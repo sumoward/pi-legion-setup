@@ -1469,7 +1469,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           fanOut: {
             type: "string",
             enum: ["auto", "lead-only", "direct-clauses"],
-            description: "Option B routing mode (default 'auto': direct fan-out if spec has explicit role clauses, else lead must-delegate).",
+            description: "Option B routing mode (default 'auto': direct fan-out if spec has explicit role clauses, else lead plans for the operator to delegate).",
           },
         },
       },
@@ -1624,6 +1624,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
   ],
 }));
+
+export function swarmDispatchReceipt(output: string) {
+  const lines = new Set(output.split(/\r?\n/));
+  const roles = ["lead"];
+  if (lines.has("W1_DELEGATED_OK")) roles.push("worker1");
+  if (lines.has("W2_DELEGATED_OK")) roles.push("worker2");
+  if (lines.has("SHELL_DELEGATED_OK")) roles.push("shell");
+  const workerAssigned = roles.includes("worker1") || roles.includes("worker2");
+  return { roles, workerAssigned };
+}
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: rawArgs } = request.params;
@@ -1861,16 +1871,15 @@ printf '%s\n' "$AFTER_CONTENT" | tail -n 25
     if (state.dispatches.length > 100) state.dispatches = state.dispatches.slice(0, 100);
     saveState(state);
 
-    // Build kickoff prompts
     const leadKickoff = useDirectFanOut
-      ? `Swarm job '${taskId}' initialized in ~/code/${repoSlug} (mode=${effectiveMode}, budget=$${effectiveBudget}). Read ~/code/.swarm/prompt-${taskId}-lead.txt first. Your role: ${clauses.lead || "Coordinate plan, verify worker1 & worker2 progress with ~/pi-swarm.sh peek, never implement worker files solo."} Worker clauses were dispatched directly; monitor them, verify shell tests pass, then run: ~/pi-swarm.sh job-done ${taskId} "<merge recommendation>". NEVER merge or push without Brian's approval.`
-      : `Swarm job '${taskId}' initialized in ~/code/${repoSlug} (mode=${effectiveMode}, budget=$${effectiveBudget}). Read ~/code/.swarm/prompt-${taskId}-lead.txt immediately. You MUST NOT implement solo. Split the task below and delegate using ~/pi-swarm.sh delegate worker1 "<task>" ${taskId}, ~/pi-swarm.sh delegate worker2 "<task>" ${taskId}, and ~/pi-swarm.sh delegate shell "<test cmd>" ${taskId}. When verified, run ~/pi-swarm.sh job-done ${taskId} "<merge recommendation>". NEVER merge or push. SPEC: ${spec}`;
+      ? `Swarm job '${taskId}' initialized. ${clauses.lead || 'Coordinate planning and review.'} Review the worker receipts provided by the operator and report a merge recommendation. Do not implement, merge, or push.`
+      : `Swarm job '${taskId}' initialized. Do not implement solo. Propose a builder assignment, an independent review assignment, and a test command for the operator to send from the host. Do not try to launch or control other panes. SPEC: ${spec}`;
 
     const w1Kickoff = useDirectFanOut && clauses.worker1
-      ? `Swarm job '${taskId}' (${effectiveMode}). Read ~/code/.swarm/prompt-${taskId}-worker1.txt. Work ONLY in your worktree branch and commit your changes (no merge/push). Task: ${clauses.worker1}`
+      ? `Swarm job '${taskId}'. Work only in /workspace. Report changes and test receipts to the operator; do not merge or push. Task: ${clauses.worker1}`
       : "";
     const w2Kickoff = useDirectFanOut && clauses.worker2
-      ? `Swarm job '${taskId}' (${effectiveMode}). Read ~/code/.swarm/prompt-${taskId}-worker2.txt. Work ONLY in your worktree branch (keep files disjoint from worker1) and commit your changes (no merge/push). Task: ${clauses.worker2}`
+      ? `Swarm job '${taskId}'. Work only in /workspace. Report review findings to the operator; do not merge or push. Task: ${clauses.worker2}`
       : "";
     const shellKickoff = useDirectFanOut && clauses.shell
       ? `echo "[SWARM ${taskId}] Shell task ready: ${clauses.shell.replace(/"/g, "'")}"`
@@ -1908,12 +1917,11 @@ ${shellKickoff ? `~/pi-swarm.sh delegate shell ${bashSingleQuote(shellKickoff)} 
         ? "Timed out running pi-swarm.sh job-init (30s). Check tmux wall or run fallback command."
         : (res.stderr || res.stdout || `Exit code ${res.code}`).trim();
     } else if (res.stdout.includes("JOB_INIT_OK:") && res.stdout.includes("LEAD_SENT_OK")) {
-      const delegatedRoles = ["lead"];
-      if (res.stdout.includes("W1_DELEGATED_OK")) delegatedRoles.push("worker1");
-      if (res.stdout.includes("W2_DELEGATED_OK")) delegatedRoles.push("worker2");
-      if (res.stdout.includes("SHELL_DELEGATED_OK")) delegatedRoles.push("shell");
-      entry.status = "confirmed";
-      entry.confirmedDetail = `Swarm job '${taskId}' (${effectiveMode}, cap $${effectiveBudget.toFixed(2)}) initialized in ~/code/${repoSlug} and dispatched (${useDirectFanOut ? "direct fan-out" : "lead must-delegate"}) to: ${delegatedRoles.join(", ")}.`;
+      const { roles, workerAssigned } = swarmDispatchReceipt(res.stdout);
+      entry.status = workerAssigned ? "confirmed" : "sent_unconfirmed";
+      entry.confirmedDetail = workerAssigned
+        ? `Swarm job '${taskId}' (${effectiveMode}, cap $${effectiveBudget.toFixed(2)}) initialized in ~/code/${repoSlug} and dispatched to: ${roles.join(', ')}.`
+        : `Swarm job '${taskId}': planning sent to lead; no worker assignment confirmed. An operator must delegate from the host.`;
     } else {
       entry.status = "sent_unconfirmed";
       entry.confirmedDetail = (res.stdout || "job-init completed; refresh wall to verify.").trim().slice(-300);

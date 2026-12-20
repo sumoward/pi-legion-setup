@@ -4,7 +4,17 @@ import {
   parseNaturalDispatch,
   parseSwarmClauses,
   sanitizeSlug,
+  swarmDispatchReceipt,
 } from "./server.ts";
+
+test("does not confirm a lead-only or shell-only swarm dispatch as assigned to a worker", () => {
+  const lead = "JOB_INIT_OK:fixture\nLEAD_SENT_OK\n";
+  expect(swarmDispatchReceipt(lead)).toEqual({ roles: ["lead"], workerAssigned: false });
+  expect(swarmDispatchReceipt(lead + "SHELL_DELEGATED_OK\n").workerAssigned).toBe(false);
+  expect(swarmDispatchReceipt(lead + "W1_DELEGATED_OK\n")).toEqual({
+    roles: ["lead", "worker1"], workerAssigned: true,
+  });
+});
 
 describe("Single-pane natural parser (preserved)", () => {
   test("routes worker one prefix", () => {

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,22 @@ def task_id(value):
 
 def submission_payload(task):
     return {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
+
+
+def validate_pending_metadata(task):
+    attempts = task.get("attempts", [])
+    if not isinstance(attempts, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("reason"), str) for row in attempts):
+        raise ValueError("invalid attempts")
+    if not isinstance(task.get("result", {}), dict):
+        raise ValueError("invalid result")
+    due = task.get("_notBefore", 0)
+    if type(due) not in {int, float} or (type(due) is float and not math.isfinite(due)):
+        raise ValueError("invalid retry deadline")
+    if "_claim" in task:
+        claim = task["_claim"]
+        if not isinstance(claim, dict) or not all(isinstance(claim.get(k), str) for k in ("lease", "at")):
+            raise ValueError("invalid claim")
 
 
 def read(path):
@@ -226,11 +243,14 @@ class Queue:
             try:
                 task = read(path)
                 key = task_id(task.get("id")) if isinstance(task, dict) else ""
-            except (OSError, ValueError):
-                key = ""
-            if not key:
-                path.rename(self.path("failed", f"invalid-{uuid.uuid4().hex}"))
-                self.report(path.stem, "failed", "invalid_payload: original submission preserved")
+                if not key:
+                    raise ValueError("missing task ID")
+                validate_pending_metadata(task)
+            except (OSError, ValueError) as error:
+                rejected = self.path("failed", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(path.stem, "failed",
+                            f"invalid_payload: malformed pending entry preserved as {rejected.name} ({type(error).__name__})")
                 continue
             pending.setdefault(key, []).append((path, task))
         for key, entries in pending.items():

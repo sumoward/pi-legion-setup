@@ -142,6 +142,22 @@ emit("end")
         self.assertEqual(self.event_list().count(["target", "start", "basalt"]), 1)
         self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
 
+    def test_malformed_pending_bookkeeping_is_rejected_without_blocking_refill(self):
+        self.submit("z-valid")
+        queued = self.queue / "queued"
+        for key, metadata in (("a-attempts", {"attempts": None}), ("b-result", {"result": None})):
+            (queued / f"{key}.json").write_text(json.dumps(
+                dict(id=key, repo=str(self.repo), localProfile="basalt") | metadata))
+        (queued / "b-result-copy.json").write_text(json.dumps(
+            dict(id="b-result", repo=str(self.repo), localProfile="basalt", prompt="conflicting copy")))
+        self.command("once")
+        self.assertEqual(self.event_list(), [["z-valid", "start", "basalt"], ["z-valid", "end", "basalt"]])
+        failed = [json.loads(path.read_text()) for path in (self.queue / "failed").glob("invalid-*.json")]
+        self.assertEqual({item["id"]: item.get("attempts", item.get("result")) for item in failed},
+                         {"a-attempts": None, "b-result": None})
+        report = next((self.root / "reports").glob("*.md")).read_text()
+        self.assertEqual(report.count("invalid_payload: malformed pending entry"), 2)
+
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):
             self.submit(key)

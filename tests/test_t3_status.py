@@ -1,4 +1,4 @@
-import json, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import json, subprocess, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +16,7 @@ def write(root, rel, obj):
     return p
 
 
-def job(status_='done', candidate=None, review=None, test=None):
+def job(repo='', wt='', status_='done', candidate=None, review=None, test=None):
     stages = {}
     if review is not None:
         stages['review'] = review
@@ -24,7 +24,8 @@ def job(status_='done', candidate=None, review=None, test=None):
         stages['test'] = test
     return {
         'id': 'job1', 'status': status_, 'purpose': 'Ship it api_key=leakme',
-        'revision': 2, 'branch': 'swarm/job1', 'mode': 'free', 'cost': 0,
+        'revision': 2, 'branch': 'swarm/job1', 'repo': str(repo),
+        'worktrees': {'worker1': str(wt)}, 'branches': {'worker1': 'worker1'}, 'mode': 'free', 'cost': 0,
         'budget': 0, 'updated_at': '2026-12-20T22:00:00Z',
         'candidate': candidate, 'merge_recommendation': 'ready token=sekrit',
         'roles': {'lead': 'local/basalt', 'worker1': 'local/basalt',
@@ -42,6 +43,33 @@ def receipt(owner, sha='abc1234', **over):
               'receipt': {'candidate': sha, 'owner': owner, 'exitCode': 0}}
     record.update(over)
     return record
+
+
+def git_fixture(test):
+    """Real repo + worker worktree with a frozen candidate."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    repo = Path(tmp.name) / 'repo'
+    repo.mkdir()
+    def run(*args, cwd=repo):
+        subprocess.run(['git', *args], cwd=cwd, check=True,
+                       capture_output=True, text=True)
+    run('init', '-b', 'main')
+    run('config', 'user.email', 't@example.com')
+    run('config', 'user.name', 'T')
+    (repo / 'a.txt').write_text('base\n')
+    run('add', '.'); run('commit', '-m', 'base')
+    base = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=repo,
+                          capture_output=True, text=True).stdout.strip()
+    wt = Path(tmp.name) / 'wt'
+    run('worktree', 'add', '-b', 'worker1', str(wt))
+    (wt / 'b.txt').write_text('work\n')
+    run('add', '.', cwd=wt); run('commit', '-m', 'work', cwd=wt)
+    sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=wt,
+                         capture_output=True, text=True).stdout.strip()
+    candidate = {'sha': sha, 'base': base, 'baseBranch': 'refs/heads/main',
+                 'revision': 2}
+    return repo, wt, candidate
 
 
 class T(unittest.TestCase):
@@ -99,12 +127,23 @@ class T(unittest.TestCase):
         self.assertTrue(any('junk.json' in w for w in out['warnings']))
 
     def test_pr_ready_requires_matching_receipts(self):
+        repo, wt, candidate = git_fixture(self)
+        sha = candidate['sha']
         good = self.build(job_files=[('job1.json', job(
-            candidate={'sha': 'abc1234'},
-            review=receipt('worker2'), test=receipt('shell')))])
+            repo, wt, candidate=candidate,
+            review=receipt('worker2', sha), test=receipt('shell', sha)))])
         self.assertTrue(good['jobs'][0]['prReady'])
         self.assertEqual(good['state'], 'pr_ready')
-        self.assertEqual(good['prReady'][0]['candidateSha'], 'abc1234')
+        self.assertEqual(good['prReady'][0]['candidateSha'], sha)
+        # Drift: another commit on the worker branch invalidates readiness.
+        (wt / 'c.txt').write_text('drift\n')
+        subprocess.run(['git', 'add', '.'], cwd=wt, check=True)
+        subprocess.run(['git', 'commit', '-m', 'drift'], cwd=wt, check=True,
+                       capture_output=True)
+        drifted = self.build(job_files=[('job1.json', job(
+            repo, wt, candidate=candidate,
+            review=receipt('worker2', sha), test=receipt('shell', sha)))])
+        self.assertFalse(drifted['jobs'][0]['prReady'])
         self.assertNotIn('sekrit', json.dumps(good))
         self.assertNotIn('leakme', json.dumps(good))
         lanes = {r: v['lane'] for r, v in good['jobs'][0]['roles'].items()}

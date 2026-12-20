@@ -144,9 +144,15 @@ def _read_jsonl(path):
     rows, warnings = [], []
     if not path.is_file() or path.is_symlink():
         return rows, warnings
-    if path.stat().st_size > MAX_FILE_BYTES:
-        return rows, [f"{path.name}: too-large"]
-    for line in path.read_text(errors="replace").splitlines()[:MAX_ROWS]:
+    # Stream every record: totals and duplicate checks must cover the
+    # whole ongoing history, however large it grows. Display limits
+    # are applied after aggregation, never by dropping old/new rows.
+    with path.open(errors="replace") as fh:
+        lines = fh.readlines()
+    for line in lines:
+        if len(line) > 1024 * 1024:
+            warnings.append(f"{path.name}: oversized row skipped")
+            continue
         line = line.strip()
         if not line:
             continue

@@ -20,6 +20,7 @@ import argparse
 import ipaddress
 import math
 import socket
+import subprocess
 import json
 import os
 import re
@@ -164,6 +165,43 @@ def _handoff(record):
     }
 
 
+def _git(*args, cwd):
+    try:
+        out = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                             text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _candidate_live(job, candidate):
+    """Read-only drift check mirroring pi_handoff.candidate().
+
+    The frozen candidate records base branch/commit and worker SHA;
+    if the live Git identity or worktree cleanliness differs, the
+    receipts no longer describe the code and it is not PR-ready.
+    Missing/unverifiable Git state is not ready.
+    """
+    worktrees = job.get("worktrees") if isinstance(job.get("worktrees"), dict) else {}
+    branches = job.get("branches") if isinstance(job.get("branches"), dict) else {}
+    repo, worktree = job.get("repo"), worktrees.get("worker1")
+    if not (isinstance(repo, str) and isinstance(worktree, str)
+            and branches.get("worker1")):
+        return False
+    if candidate.get("revision") != job.get("revision"):
+        return False
+    if _git("symbolic-ref", "HEAD", cwd=worktree) != "refs/heads/" + str(branches["worker1"]):
+        return False
+    identity = (_git("symbolic-ref", "HEAD", cwd=repo),
+                _git("rev-parse", "HEAD", cwd=repo),
+                _git("rev-parse", "HEAD", cwd=worktree))
+    expected = (candidate.get("baseBranch"), candidate.get("base"),
+                candidate.get("sha"))
+    if identity != expected:
+        return False
+    return _git("status", "--porcelain", cwd=worktree) == ""
+
+
 def _pr_ready(job, stages):
     """True only with a valid frozen candidate and matching receipts.
 
@@ -173,6 +211,8 @@ def _pr_ready(job, stages):
     """
     candidate = job.get("candidate") if isinstance(job.get("candidate"), dict) else None
     if job.get("status") != "done" or not candidate or candidate.get("invalidatedAt"):
+        return False
+    if not _candidate_live(job, candidate):
         return False
     sha = candidate.get("sha")
     revision = job.get("revision")

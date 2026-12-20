@@ -6,7 +6,7 @@ from pathlib import Path
 
 SECRET = re.compile(
     r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|client[_-]?secret|authorization)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}\]]+)''')
-BEARER = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+')
+BEARER = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=!-]+')
 SENSITIVE = re.compile(r'(?i)api[_-]?key|access[_-]?token|refresh[_-]?token|^token$|password|passwd|secret|authorization')
 
 def redact(s):

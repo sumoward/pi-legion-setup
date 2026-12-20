@@ -74,6 +74,16 @@ class T(unittest.TestCase):
         self.assertIn('"model":"qwen4"', out)
         self.assertIn('"tokens":42', out)
 
+    def test_bearer_redaction_covers_bang_prefixed_unquoted_token(self):
+        out = history.redact('Authorization: Bearer !whisper-secret-123 next=ok')
+        self.assertNotIn('!whisper-secret-123', out)
+        self.assertIn('next=ok', out)
+        compact = history.redact(
+            '{"authorization":"Bearer !abc.def-123","model":"qwen4","tokens":42}')
+        self.assertNotIn('!abc.def-123', compact)
+        self.assertIn('"model":"qwen4"', compact)
+        self.assertIn('"tokens":42', compact)
+
     def test_supervisor_completion_is_not_a_model_turn(self):
         with tempfile.TemporaryDirectory() as d:
             logs = Path(d)

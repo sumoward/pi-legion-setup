@@ -65,7 +65,7 @@ $basalt = Join-Path $env:USERPROFILE 'basalt\bin\basalt.exe'
 $baseModel = Join-Path $env:USERPROFILE 'basalt\models\Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt'
 Get-Process basalt | Where-Object Path -EQ $basalt | Stop-Process
 Push-Location (Join-Path $env:USERPROFILE 'basalt')
-& $basalt serve $baseModel --host 127.0.0.1 --port 8080 --kv nvfp4 --max-context 131072 --ple-io direct
+& $basalt serve $baseModel --host 127.0.0.1 --port 8080 --kv nvfp4 --max-context 131072 --spec 0 --ple-io direct
 Pop-Location
 # After its WSL run and Ctrl+C, switch to Ollama 9B:
 py -3 .\scripts\backend_profile.py ollama @common --evidence (Join-Path $out 'ollama.jsonl')

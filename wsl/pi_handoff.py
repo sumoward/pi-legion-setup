@@ -74,7 +74,7 @@ class Job:
     def current(self, state):
         revision = state.get("revision")
         if not revision:
-            raise ValueError("initialize a structured task with job-init")
+            raise ValueError("initialize with job-init or resume a v2 job with job-revise <task> migrate-legacy")
         return state["handoffs"][str(revision)]
 
     @contextmanager
@@ -151,6 +151,26 @@ class Job:
         for worker in state["workers"].values():
             worker.update(status="idle", updated_at=now())
         self.save(state)
+
+    def migrate_legacy(self, state, profile):
+        if state.get("version") != 2 or state.get("revision"):
+            raise ValueError("migration requires a legacy v2 task")
+        if state["status"] == "merged" or state.get("merge_approved"):
+            raise ValueError("cannot migrate a merged or approved task")
+        if not state["worktrees"].get("worker1") or not state["branches"].get("worker1"):
+            raise ValueError("legacy worker1 worktree or branch is missing")
+        self.git_identity(state)
+        model = "local/" + profile
+        for role in OWNERS.values():
+            worker = state["workers"][role]
+            worker.update(status="idle", updated_at=now())
+            if role != "shell":
+                worker["model"] = state["roles"][role] = model
+        state.update(version=3, revision=1, handoffs={"1": {}}, candidate=None,
+                     status="planning", mode="free", budget=0, model=model,
+                     merge_recommendation="", merge_approved=False)
+        self.save(state)
+        print("Legacy job migrated; run planning, build, review and tests under the new revision.")
 
     def stage(self, stage, summary, runner, logs, test_argv, lease):
         if os.environ.get("PI_ROLE"):
@@ -332,6 +352,7 @@ def main():
     parser.add_argument("value", nargs="?", default="")
     parser.add_argument("--runner")
     parser.add_argument("--logs", type=Path)
+    parser.add_argument("--legacy-profile", choices=("basalt", "ollama"))
     args = parser.parse_args()
     try:
         job = Job(args.state)
@@ -349,6 +370,9 @@ def main():
         if os.environ.get("PI_ROLE"):
             raise ValueError("gate commands are operator-only")
         with job.locked() as state:
+            if args.action == "revise" and args.legacy_profile:
+                job.migrate_legacy(state, args.legacy_profile)
+                return 0
             job.current(state)
             if args.action in ("freeze", "revise"):
                 getattr(job, args.action)(state)

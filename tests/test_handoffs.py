@@ -132,6 +132,23 @@ sys.exit(int(os.environ.get("STOP", "0")))
         self.assertNotIn("receipt", record)
         self.assertEqual(record["exitCode"], 65)
 
+    def test_operator_can_recover_unapproved_legacy_job_with_same_id(self):
+        state = self.state()
+        for key in ("revision", "handoffs", "candidate"):
+            state.pop(key)
+        state.update(version=2, status="done", merge_recommendation="legacy approval request")
+        self.state_path.write_text(json.dumps(state))
+        self.refused("job-init", str(self.repo), "job", contains="Task already exists")
+        self.refused("job-done", "job", contains="migrate-legacy")
+        self.ok("job-revise", "job", "migrate-legacy")
+        migrated = self.state()
+        self.assertEqual((migrated["version"], migrated["id"], migrated["revision"]), (3, "job", 1))
+        self.assertEqual(migrated["worktrees"], state["worktrees"])
+        self.assertEqual(migrated["handoffs"], {"1": {}})
+        self.assertFalse(migrated["merge_approved"])
+        self.assertNotIn("legacy approval request", migrated["merge_recommendation"])
+        self.ok("delegate", "lead", "Plan")
+
     def test_duplicate_running_review_and_completion_after_drift_are_rejected(self):
         self.freeze()
         allow = self.home / "continue"

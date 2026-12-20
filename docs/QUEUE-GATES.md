@@ -112,6 +112,12 @@ tree before `~/pi-swarm.sh job-revise "$task"`; this opens a new revision withou
 reusing prior receipts. An interrupted stage is not replayed. Queue `done`
 is a build handoff only, not evidence that the candidate is ready for Brian.
 
+To resume an existing, unapproved v2 task after an upgrade, stop its old agents
+and shells first, then run `~/pi-swarm.sh job-revise "$task" migrate-legacy` in WSL.
+It preserves the task ID and worktrees, starts fresh handoffs, and carries no old
+approval forward. Any legacy worker2 edits remain on their old branch; incorporate
+needed changes into worker1's candidate before freezing it.
+
 Put redacted commands/outcomes, checkout SHA, profile, task/revision, full
 candidate SHA and receipt status in the Muse handoff. State lives in
 `~/code/.swarm/<task>.json` (mirrored under the repository's `.swarm/`), with

@@ -169,8 +169,9 @@ Usage:
   ~/pi-swarm.sh job-freeze [task-id]
       Pin worker1's committed candidate and its base before review and tests.
 
-  ~/pi-swarm.sh job-revise [task-id]
+  ~/pi-swarm.sh job-revise [task-id] [migrate-legacy]
       Start a new revision after inspecting a stopped or superseded handoff.
+      For v2 jobs, stop any old task panes before explicitly migrating.
 
   ~/pi-swarm.sh job-done <task-id> "<merge-recommendation>"
       Request approval only after separate review and test receipts for the candidate.
@@ -791,7 +792,11 @@ case "$cmd" in
     fi
     task_id="$(sanitize_id "${2:-$(active_task_id)}" 40)"
     [[ -n "$task_id" ]] || { usage; exit 1; }
-    if [[ "$action" == approve-merge && "${3:-}" == --cleanup ]]; then
+    if [[ "$action" == job-revise && "${3:-}" == migrate-legacy ]]; then
+      [[ -z "${PI_ROLE:-}" ]] || { echo "Migration is operator-only." >&2; exit 4; }
+      check_local_profile "$LOCAL_PROFILE"
+      exec python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$step" --legacy-profile "$LOCAL_PROFILE"
+    elif [[ "$action" == approve-merge && "${3:-}" == --cleanup ]]; then
       python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$step"
       if jq -e '.merge_approved' "$SWARM_DIR/$task_id.json" >/dev/null; then
         repo_path="$(jq -r '.repo' "$SWARM_DIR/$task_id.json")"

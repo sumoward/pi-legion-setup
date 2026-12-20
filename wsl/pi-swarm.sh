@@ -22,7 +22,19 @@ WORKER1_MODEL="${PI_WORKER1_MODEL:-ollama/qwen3.5:9b}"
 WORKER2_MODEL="${PI_WORKER2_MODEL:-fallback/builder}"
 DEFAULT_MODEL="${PI_DEFAULT_MODEL:-fallback/builder}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
+DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
+DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP#"${DAILY_BUDGET_CAP%%[![:space:]]*}"}"
+DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP%"${DAILY_BUDGET_CAP##*[![:space:]]}"}"
+if [[ -z "$DAILY_BUDGET_CAP" ]]; then
+  DAILY_BUDGET_CAP=1.00
+elif [[ ! "$DAILY_BUDGET_CAP" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
+  DAILY_BUDGET_CAP=0
+fi
 MAX_PARALLEL="${PI_MAX_PARALLEL:-2}"
+
+if [[ "${PI_FREE_MODE:-0}" == "1" || "$BUDGET_CAP" =~ ^0+(\.0+)?$ ]]; then
+  unset MOONSHOT_API_KEY MISTRAL_API_KEY
+fi
 
 mkdir -p "$CODE_DIR" "$SWARM_DIR" "$LOG_DIR" \
   "$QUEUE_DIR/queued" "$QUEUE_DIR/claimed" "$QUEUE_DIR/done" "$QUEUE_DIR/failed"
@@ -45,6 +57,9 @@ ensure_wsl_interop() {
 
 # Pull MOONSHOT_API_KEY from Windows User env into memory if unset (never stored on disk)
 load_moonshot_key_if_needed() {
+  if [[ "${PI_FREE_MODE:-0}" == "1" || "$BUDGET_CAP" =~ ^0+(\.0+)?$ ]]; then
+    return
+  fi
   if [[ -z "${MOONSHOT_API_KEY:-}" ]] && [[ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]]; then
     ensure_wsl_interop || true
     local win_key
@@ -387,9 +402,10 @@ pane_launch_cmd() {
   local purpose="$8"
   local lead_strict="${9:-0}"
 
-  local free_flag=""
-  if [[ "$mode" == "free" || "$model" == "fallback/free" ]]; then
+  local free_flag="" key_guard=""
+  if [[ "$mode" == "free" || "$model" == "fallback/free" || "${PI_FREE_MODE:-0}" == "1" || "$budget" =~ ^0+(\.0+)?$ ]]; then
     free_flag="PI_FREE_MODE=1"
+    key_guard="unset MOONSHOT_API_KEY MISTRAL_API_KEY;"
   fi
 
   local lead_env=""
@@ -407,9 +423,9 @@ pane_launch_cmd() {
   safe_prompt="$(sanitize_inline "$prompt_file" 240)"
 
   if [[ "$role" == "shell" ]]; then
-    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=shell; echo \"=== [SHELL] Tests & Lint | Task: $safe_task | Dir: $safe_dir ===\"; git status -sb 2>/dev/null || true; exec bash -l'"
+    echo "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=shell; echo \"=== [SHELL] Tests & Lint | Task: $safe_task | Dir: $safe_dir ===\"; git status -sb 2>/dev/null || true; exec bash -l'"
   else
-    echo "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" ${free_flag} ${lead_env}; echo \"=== [${role^^}] Model: $safe_model | Task: $safe_task | Mode: $mode ===\"; exec pi --model \"$safe_model\" ${pi_extra_flags} --append-system-prompt \"$safe_prompt\"'"
+    echo "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_flag} ${lead_env}; echo \"=== [${role^^}] Model: $safe_model | Task: $safe_task | Mode: $mode ===\"; exec pi --model \"$safe_model\" ${pi_extra_flags} --append-system-prompt \"$safe_prompt\"'"
   fi
 }
 
@@ -429,7 +445,7 @@ create_wall_session() {
   task_id="$(sanitize_id "$task_id" 40)"
   [[ -z "$task_id" ]] && task_id="default"
 
-  if [[ "$mode" != "free" ]]; then
+  if [[ "$mode" != "free" && ! "$budget" =~ ^0+(\.0+)?$ ]]; then
     load_moonshot_key_if_needed
   fi
 
@@ -496,7 +512,7 @@ respawn_wall_in_place() {
   local m_w2="${10}"
   local lead_strict="${11:-1}"
 
-  if [[ "$mode" != "free" ]]; then
+  if [[ "$mode" != "free" && ! "$budget" =~ ^0+(\.0+)?$ ]]; then
     load_moonshot_key_if_needed
   fi
 
@@ -993,14 +1009,16 @@ case "$cmd" in
     safe_purpose="$(sanitize_inline "$purpose" 180)"
     safe_model="$(sanitize_inline "$model" 80)"
     free_env=""
+    key_guard=""
     eff_budget="$BUDGET_CAP"
-    if [[ "$safe_model" == "fallback/free" || "${PI_FREE_MODE:-0}" == "1" ]]; then
+    if [[ "$safe_model" == "fallback/free" || "${PI_FREE_MODE:-0}" == "1" || "$eff_budget" =~ ^0+(\.0+)?$ ]]; then
       free_env="PI_FREE_MODE=1"
+      key_guard="unset MOONSHOT_API_KEY MISTRAL_API_KEY;"
       eff_budget="0"
     fi
 
     tmux new-window -t "$SESSION" -n "$win_name" -c "$wt_path" \
-      "bash -lc 'export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
+      "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
     tmux pipe-pane -t "$SESSION:$win_name" -o "cat >> '$log_file'"
     echo "[OK] Spawned $win_name in $wt_path (branch pi/$task_id, log: $log_file)"
     ;;

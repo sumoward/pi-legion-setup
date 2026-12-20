@@ -4,6 +4,20 @@
 
 version: 2
 
+tier_policy:
+  default: tier0
+  tier0:
+    models: ["basalt/qwen4", "ollama/qwen3.5:9b", "ollama/qwen3.8:27b"]
+  tier1:
+    opt_in: true
+    model: "mistral/mistral-5-nano-2612"
+  tier2:
+    opt_in: true
+    model: "mistral/mistral-5-flash-2612"
+  tier3:
+    opt_in: true
+    model: "moonshot/kimi-k3.1-pro"
+
 hardware_profile:
   gpu: "NVIDIA GeForce RTX 5070 Ti Laptop GPU (12GB VRAM)"
   ram: "64GB (63.3GB usable)"

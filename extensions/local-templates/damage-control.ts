@@ -540,6 +540,29 @@ function resolveCostLedgerPath(): string {
   return process.env.PI_COST_LEDGER_PATH || path.join(os.homedir(), "pi-logs", "cost-ledger.jsonl");
 }
 
+function resolveDailyLedgerPath(now = new Date().toISOString()): string {
+  const dir = process.env.PI_DAILY_LEDGER_DIR || path.dirname(resolveCostLedgerPath());
+  return path.join(dir, `daily-spend-${now.slice(0, 10)}.jsonl`);
+}
+
+function readLedgerSpend(file: string, taskId?: string): number {
+  try {
+    let spend = 0;
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      if (taskId && entry.taskId !== taskId) continue;
+      if (typeof entry.costUsd !== "number" || !Number.isFinite(entry.costUsd) || entry.costUsd < 0) {
+        return Infinity;
+      }
+      spend += entry.costUsd;
+    }
+    return roundUsd(spend);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? 0 : Infinity;
+  }
+}
+
 function resolveSwarmStateFiles(taskId?: string, cwd?: string): string[] {
   const id = (taskId || process.env.PI_TASK_ID || "").trim();
   if (!id) return [];
@@ -594,13 +617,14 @@ export function readSharedTaskCost(taskId?: string, cwd?: string): number {
 }
 
 function roundUsd(n: number): number {
-  return Math.round(n * 1_000_000) / 1_000_000;
+  return Math.round(n * 1_000_000_000_000) / 1_000_000_000_000;
 }
 
 export function recordTurnCost(params: {
   provider: string;
   model?: string;
   tokensIn?: number;
+  cachedTokensIn?: number;
   tokensOut?: number;
   totalTokens?: number;
   costUsd: number;
@@ -613,24 +637,34 @@ export function recordTurnCost(params: {
   const role = (params.role ?? process.env.PI_ROLE ?? "").trim().toLowerCase();
   const safeCost = Number.isFinite(params.costUsd) && params.costUsd > 0 ? roundUsd(params.costUsd) : 0;
 
-  // 1. Append structured entry to ~/pi-logs/cost-ledger.jsonl
-  try {
-    const ledgerPath = resolveCostLedgerPath();
-    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
-    const entry = {
-      ts: now,
-      taskId: taskId || null,
-      role: role || null,
-      provider: params.provider || "unknown",
-      model: params.model || "unknown",
-      tokensIn: Number.isFinite(params.tokensIn) ? params.tokensIn : 0,
-      tokensOut: Number.isFinite(params.tokensOut) ? params.tokensOut : 0,
-      totalTokens: Number.isFinite(params.totalTokens) ? params.totalTokens : 0,
-      costUsd: safeCost,
-    };
-    fs.appendFileSync(ledgerPath, `${JSON.stringify(entry)}\n`, "utf8");
-  } catch {
-    // Non-fatal
+  const tokens = {
+    tokensIn: params.tokensIn ?? 0,
+    cachedTokensIn: params.cachedTokensIn ?? 0,
+    tokensOut: params.tokensOut ?? 0,
+    totalTokens: params.totalTokens ?? 0,
+  };
+  for (const key of Object.keys(tokens) as (keyof typeof tokens)[]) {
+    if (!Number.isSafeInteger(tokens[key]) || tokens[key] < 0) tokens[key] = 0;
+  }
+  const entry = {
+    ts: now,
+    taskId: taskId || null,
+    role: role || null,
+    provider: params.provider || "unknown",
+    model: params.model || "unknown",
+    ...tokens,
+    cached_input_tokens: tokens.cachedTokensIn,
+    costUsd: safeCost,
+  };
+  const ledgerPaths = [resolveCostLedgerPath()];
+  if (safeCost > 0) ledgerPaths.push(resolveDailyLedgerPath(now));
+  for (const ledgerPath of new Set(ledgerPaths)) {
+    try {
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+      fs.appendFileSync(ledgerPath, `${JSON.stringify(entry)}\n`, "utf8");
+    } catch (error) {
+      if (safeCost > 0) throw error;
+    }
   }
 
   // 2. Atomically update .cost and .workers[role].cost in .swarm/<task-id>.json
@@ -644,11 +678,18 @@ export function recordTurnCost(params: {
         const prevTotal = Number(data?.cost ?? 0);
         const nextTotal = roundUsd((Number.isFinite(prevTotal) ? prevTotal : 0) + safeCost);
         data.cost = nextTotal;
+        data.costUsd = nextTotal;
+        for (const [key, value] of Object.entries(tokens)) data[key] = (Number(data[key]) || 0) + value;
+        data.cached_input_tokens = data.cachedTokensIn;
         data.updated_at = now;
         if (role && data.workers && typeof data.workers === "object" && data.workers[role]) {
           const prevRoleCost = Number(data.workers[role].cost ?? 0);
-          data.workers[role].cost = roundUsd((Number.isFinite(prevRoleCost) ? prevRoleCost : 0) + safeCost);
-          data.workers[role].updated_at = now;
+          const worker = data.workers[role];
+          worker.cost = roundUsd((Number.isFinite(prevRoleCost) ? prevRoleCost : 0) + safeCost);
+          worker.costUsd = worker.cost;
+          for (const [key, value] of Object.entries(tokens)) worker[key] = (Number(worker[key]) || 0) + value;
+          worker.cached_input_tokens = worker.cachedTokensIn;
+          worker.updated_at = now;
         }
         const serialized = `${JSON.stringify(data, null, 2)}\n`;
         for (const sf of stateFiles) {
@@ -670,20 +711,20 @@ export function recordTurnCost(params: {
   return updatedTaskCost;
 }
 
-function isPaidProvider(provider: string): boolean {
+export function isPaidProvider(provider: string, modelId = ""): boolean {
   const p = provider.trim().toLowerCase();
   if (!p) return false;
-  if (p === "ollama" || p === "local") return false;
+  if (["ollama", "basalt", "local"].includes(p) || (p === "fallback" && modelId === "free")) return false;
   return true;
 }
 
-function parseBudgetCapUsd(): number {
-  const raw = process.env.PI_BUDGET_CAP_USD;
+function parseBudgetCapUsd(variable: string, fallback: number): number {
+  const raw = process.env[variable];
   if (raw === undefined || raw.trim() === "") {
-    return 0.5;
+    return fallback;
   }
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : 0.5;
+  return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
 /**
@@ -693,17 +734,36 @@ export default function registerDamageControl(pi: {
   on?: (event: string, handler: (...args: any[]) => any) => void;
 }) {
   let cumulativePaidUsd = 0;
+  let lastPaidModel = false;
+  let accountingFailed = false;
+
+  function budgetBlock(cwd?: string): string | undefined {
+    if (["1", "true"].includes(process.env.PI_FREE_MODE ?? "")) {
+      return "[Damage Control] Paid provider blocked by PI_FREE_MODE.";
+    }
+    const taskId = process.env.PI_TASK_ID?.trim();
+    const jobSpend = Math.max(cumulativePaidUsd, readSharedTaskCost(taskId, cwd),
+      taskId ? readLedgerSpend(resolveCostLedgerPath(), taskId) : 0);
+    const dailySpend = readLedgerSpend(resolveDailyLedgerPath());
+    for (const [variable, cap, spend] of [
+      ["PI_BUDGET_CAP_USD", parseBudgetCapUsd("PI_BUDGET_CAP_USD", 0.5), jobSpend],
+      ["PI_DAILY_BUDGET_CAP_USD", parseBudgetCapUsd("PI_DAILY_BUDGET_CAP_USD", 1), dailySpend],
+    ] as const) {
+      if (accountingFailed || spend >= cap) {
+        return `[Damage Control] Paid provider blocked by ${variable} ($${spend.toFixed(4)} / $${cap.toFixed(2)}). Switch to a free local model or wait for Brian's approval.`;
+      }
+    }
+  }
 
   if (typeof pi?.on === "function") {
     pi.on("before_provider_request", (ev: any, ctx: any) => {
-      const budgetCapUsd = parseBudgetCapUsd();
       const model = ev?.model ?? ctx?.model;
       const provider = String(model?.provider || "");
       const modelId = String(model?.id || "");
-      if (budgetCapUsd === 0 && isPaidProvider(provider) && !(provider === "fallback" && modelId === "free")) {
-        throw new Error(
-          `[Damage Control] Budget cap is $0.00 (PI_BUDGET_CAP_USD=0). Blocked paid provider request to ${provider}/${modelId}. Switch to local Ollama or /free.`
-        );
+      lastPaidModel = isPaidProvider(provider, modelId);
+      if (lastPaidModel) {
+        const reason = budgetBlock(ctx?.cwd);
+        if (reason) throw new Error(reason);
       }
     });
 
@@ -714,41 +774,34 @@ export default function registerDamageControl(pi: {
       const model = String(msg?.model || "");
       const usage = msg?.usage || {};
       const turnCost = Number(usage?.cost?.total ?? 0);
-      const paidCost = isPaidProvider(provider) && Number.isFinite(turnCost) && turnCost > 0 ? turnCost : 0;
+      lastPaidModel = isPaidProvider(provider, model);
+      const paidCost = lastPaidModel && Number.isFinite(turnCost) && turnCost > 0 ? turnCost : 0;
 
       if (paidCost > 0) {
         cumulativePaidUsd = roundUsd(cumulativePaidUsd + paidCost);
       }
 
-      const sharedTotal = recordTurnCost({
-        provider,
-        model,
-        tokensIn: Number(usage?.input ?? usage?.promptTokens ?? 0),
-        tokensOut: Number(usage?.output ?? usage?.completionTokens ?? 0),
-        totalTokens: Number(usage?.totalTokens ?? 0),
-        costUsd: paidCost,
-      });
-
-      if (sharedTotal > cumulativePaidUsd) {
-        cumulativePaidUsd = sharedTotal;
+      try {
+        recordTurnCost({
+          provider,
+          model,
+          tokensIn: Number(usage?.promptTokens ?? usage?.prompt_tokens ??
+            (Number(usage?.input ?? 0) + Number(usage?.cacheRead ?? 0) + Number(usage?.cacheWrite ?? 0))),
+          cachedTokensIn: Number(usage?.cacheRead ?? usage?.cached_input_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? 0),
+          tokensOut: Number(usage?.output ?? usage?.completionTokens ?? usage?.completion_tokens ?? 0),
+          totalTokens: Number(usage?.totalTokens ?? usage?.total_tokens ?? 0),
+          costUsd: paidCost,
+        });
+      } catch {
+        accountingFailed = true;
       }
     });
 
-    pi.on("tool_call", (ev: ToolCallEvent) => {
-      const budgetCapUsd = parseBudgetCapUsd();
-      const sharedCost = readSharedTaskCost(undefined, ev?.cwd);
-      const effectiveSpend = Math.max(cumulativePaidUsd, sharedCost);
-
-      const budgetExceeded =
-        Number.isFinite(budgetCapUsd) &&
-        budgetCapUsd >= 0 &&
-        (budgetCapUsd === 0 ? effectiveSpend > 0 : effectiveSpend >= budgetCapUsd);
-
-      if (budgetExceeded) {
-        return {
-          block: true,
-          reason: `[Damage Control] Budget cap reached ($${effectiveSpend.toFixed(4)} / $${budgetCapUsd.toFixed(2)}). Switch to free local Ollama or wait for Brian's approval.`,
-        };
+    pi.on("tool_call", (ev: ToolCallEvent, ctx: any) => {
+      const model = ctx?.model;
+      if (model ? isPaidProvider(model.provider || "", model.id) : lastPaidModel) {
+        const reason = budgetBlock(ctx?.cwd ?? ev?.cwd);
+        if (reason) return { block: true, reason };
       }
 
       const decision = evaluateToolCall(ev);

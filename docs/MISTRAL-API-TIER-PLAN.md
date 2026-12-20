@@ -1,8 +1,8 @@
-# Prompt 13: Mistral 5 Nano/Flash API Tier Plan (Plan Only)
+# Prompt 13: Mistral 5 Nano/Flash API Tier Plan
 
-**Status: PLAN ONLY — not authorised for implementation, signup, or spend.**
+**Status: Repo-side implementation and mocked-API tests complete; live signup, key, spend and Legion Pi Eval pending Brian and Muse.**
 
-No Mistral account has been created, no API key exists in this repo or environment, no money has been spent, and **no code path or provider config in this repository calls any Mistral cloud endpoint**. Live Lenovo Legion state and live runs of Prompts 8–12 are **unverified** from this repository/VM; Muse runs all live Legion verification steps.
+This implementation did not create an account, use a real key, spend money, or call the live Mistral API. No Mistral model is a default. Live Lenovo Legion state and live runs of Prompts 8–12 are **unverified** from this repository/VM. [The runbook](MISTRAL-API-TIER-RUNBOOK.md) is for Brian and Muse to execute after live approval.
 
 ---
 
@@ -40,7 +40,7 @@ Relative to the `$2.00 / $10.00` Kimi K3.1 Pro baseline, Mistral 5 Nano and Flas
 
 ---
 
-## 3. Planned Design (Not Implemented Yet)
+## 3. Tier Design
 
 ### 3.1 Provider configuration (config-only, opt-in)
 - Add a `mistral` provider block to Pi's OpenAI-compatible provider configs (`config/models.basalt.example.json`, `config/models.wsl.json`, `config/models.windows.json`) with:
@@ -124,11 +124,11 @@ Any tier that fails the gate stays opt-in/experimental or is dropped. Record the
 
 ---
 
-## 5. Decisions & Approvals Required from Brian Before Building
+## 5. Decisions & Approvals for Live Rollout
 
-Nothing in Section 3 or Section 4 will be implemented, signed up for, or spent until Brian explicitly decides and approves:
+Repo-only work is approved. Signup, a real key, spend, and adoption still require Brian's separate approval:
 
-1. **Build approval (repo-only vs. stay parked):** Whether to authorise implementing the repo side (config templates, tier routing, daily cap, mocked-API tests — `$0` spend) or keep Prompt 13 as plan-only for now.
+1. **Repo-only scope:** Config templates, tier routing, daily cap, and mocked-API tests do not authorize live steps.
 2. **Sequence gate sign-off:** Whether live Legion verification of Prompt 8 (formal Basalt benchmark) and Prompt 9 (fail-closed `wsl/pi_local.py` Free Mode) must be completed by Muse first, or if the 2026-12-20 Basalt trial is sufficient to begin repo-side implementation.
 3. **Mistral account, terms & key:** Explicit approval (and Brian's self-service action) to create a Mistral account, confirm Mistral's API data-retention / training opt-out terms, set a provider-side spend limit, and store `MISTRAL_API_KEY` in Windows User env.
 4. **Spend caps & eval budget:** Exact per-job cap (default `$0.50`), daily spend cap (trial suggestion: `$1.00/day`), and maximum one-off budget authorised for the Step 3.4 live eval run.

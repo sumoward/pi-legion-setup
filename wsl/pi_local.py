@@ -123,7 +123,8 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke):
     return [
         bwrap, "--unshare-all", "--disable-userns", "--cap-drop", "ALL", "--new-session",
         "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
-        "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+        "--ro-bind-try", "/lib", "/lib",
         "--ro-bind-try", "/lib64", "/lib64", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
         "--tmpfs", "/tmp", "--dir", "/home/pi", "--dir", "/home/pi/agent",
         "--ro-bind", str(config), "/home/pi/agent/models.json",

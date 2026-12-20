@@ -37,6 +37,12 @@ class FreeModeTest(unittest.TestCase):
         self.assertIn("--no-extensions", args[boundary:])
         self.assertEqual(args[-2:], ["--models", "basalt/qwen4"])
 
+    def test_sandbox_exposes_bin_shebangs_via_mounted_usr(self):
+        args = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                "/only/bridge", "/new/models.json", "basalt", False)
+        symlink = args.index("--symlink")
+        self.assertEqual(args[symlink + 1:symlink + 3], ["usr/bin", "/bin"])
+
     def test_relay_denies_other_endpoints_models_and_redirects(self):
         requests = []
 

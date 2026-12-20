@@ -52,6 +52,12 @@ class SetupTest(unittest.TestCase):
                 (home / ".pi/agent/models.json").read_bytes(),
                 (ROOT / "config/models.wsl.json").read_bytes(),
             )
+            rules = home / ".pi/damage-control-rules.yaml"
+            custom_rules = b"bashDenyPatterns:\n  - custom-operator-rule\n"
+            rules.write_bytes(custom_rules)
+            result = subprocess.run(cmd, cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(rules.read_bytes(), custom_rules)
 
     def test_direct_node_dependencies_and_ci_actions_are_exact(self):
         for path in ("package.json", "meeting-recorder/package.json", "plugins/pi-swarm-voice/package.json"):

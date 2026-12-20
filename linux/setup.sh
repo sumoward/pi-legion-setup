@@ -44,7 +44,10 @@ install -m 0755 "$ROOT/wsl/pi-swarm.sh" "$HOME/pi-swarm.sh"
 install -m 0755 "$ROOT/wsl/pi-worktree.sh" "$HOME/pi-worktree.sh"
 cp "$ROOT/config/models.wsl.json" "$HOME/.pi/agent/models.json"
 cp "$ROOT/config/model-fallback.json" "$HOME/.pi/agent/model-fallback.json"
-cp "$ROOT/config/damage-control-rules.yaml" "$HOME/.pi/damage-control-rules.yaml"
+rules="$HOME/.pi/damage-control-rules.yaml"
+if [[ ! -e "$rules" && ! -L "$rules" ]]; then
+  cp "$ROOT/config/damage-control-rules.yaml" "$rules"
+fi
 cp "$ROOT"/extensions/local-templates/*.ts "$HOME/.pi/agent/extensions/"
 say "Done. Start the swarm with: ~/pi-swarm.sh start"
 say "Fail-closed local-only launch: python3 wsl/pi_local.py ollama"

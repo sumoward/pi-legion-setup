@@ -243,7 +243,9 @@ class MistralTierTest(unittest.TestCase):
         script = (tier.ROOT / "wsl/pi-swarm.sh").read_text()
         source = script.split("\ncreate_wall_session()", 1)[0]
         invocation = '\npane_launch_cmd worker1 job ollama/qwen3.5:9b /prompt /work hybrid 0.50 purpose'
-        for value, expected in (("", "1.00"), ("0.25", "0.25"), ("invalid'budget", "0")):
+        for value, expected in (("", "1.00"), ("1.", "1."), (".5", ".5"), ("0.25", "0.25"),
+                                (" \t0.25 ", "0.25"), ("1.00", "1.00"), ("0", "0"),
+                                ("invalid'budget", "1.00")):
             with self.subTest(value=value):
                 result = subprocess.run(["bash", "-c", source + invocation],
                                         env=dict(os.environ, HOME=str(self.out), PI_DAILY_BUDGET_CAP_USD=value),

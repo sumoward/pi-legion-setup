@@ -23,8 +23,10 @@ WORKER2_MODEL="${PI_WORKER2_MODEL:-fallback/builder}"
 DEFAULT_MODEL="${PI_DEFAULT_MODEL:-fallback/builder}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
 DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
-if [[ ! "$DAILY_BUDGET_CAP" =~ ^[+-]?[0-9]*\.?[0-9]+([eE][+-]?[0-9]+)?$ ]]; then
-  DAILY_BUDGET_CAP=0
+DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP#"${DAILY_BUDGET_CAP%%[![:space:]]*}"}"
+DAILY_BUDGET_CAP="${DAILY_BUDGET_CAP%"${DAILY_BUDGET_CAP##*[![:space:]]}"}"
+if [[ ! "$DAILY_BUDGET_CAP" =~ ^[+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]]; then
+  DAILY_BUDGET_CAP=1.00
 fi
 MAX_PARALLEL="${PI_MAX_PARALLEL:-2}"
 

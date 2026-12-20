@@ -72,3 +72,27 @@ the same local-first stack. No fear marketing.
 4. Installer + USB update pack with checksums/signatures.
 5. Compare-and-borrow review of N.O.M.A.D. modules under their
    licences; do not fork the bundle wholesale.
+
+## Competitor borrow list (respect licences; borrow ideas, not content)
+
+- **Project N.O.M.A.D.**: command-center bundle pattern — Kiwix,
+  Kolibri, ProtoMaps, Ollama+Qdrant, CyberChef — hardware
+  tiers/benchmarking, LAN browser access. Improve on its no-auth
+  caveat with pairing/trust (machines.py).
+- **Kiwix**: ZIM content packs, `kiwix-serve`, hotspot mode.
+- **Internet-in-a-Box**: Wi-Fi learning-hub model for a room/
+  community, not just one user.
+- **Survival LLM**: cited passages, source-licence tracking, bring-
+  your-own files, hardware-based model choice, safety eval that
+  drops unsafe small models, simple installer.
+- **Commercial USBs (PortableMind/Docket/DrAcher class)**:
+  plug-and-run, encryption, voice/vision, maps/GPS, Faraday-bag
+  kits, update packs — the packaging bar, at OSS-core prices.
+- **Prepper Disk**: Raspberry Pi Wi-Fi library appliance shape.
+
+**Pi Swarm differentiator:** multi-agent build/repair/organise
+(not just chat over documents), machine linking across whatever
+hardware is present, and ledger/eval evidence for what the local
+models can actually do. Licence rule: reuse code/content only
+within its licence (Apache/MIT/CC as applicable), attribute, and
+never copy commercial content packs.

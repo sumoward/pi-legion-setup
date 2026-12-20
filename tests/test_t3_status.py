@@ -278,22 +278,36 @@ class T(unittest.TestCase):
         self.assertFalse(any('truncated at 500' in w for w in out['warnings']))
 
     def test_held_result_status_is_not_runnable(self):
-        out = self.build(queue_files=[
-            ('queued/conflict.json',
-             {'id': 'conflict', 'title': 'Conflict',
-              'createdAt': '2026-12-20T19:00:00Z',
-              'result': {'status': 'held', 'reason': 'conflicting_payloads'}}),
-            ('queued/next.json',
-             {'id': 'next', 'title': 'Next',
-              'createdAt': '2026-12-20T20:00:00Z'}),
-        ])
-        held = [i for i in out['queue']['queued'] if i['id'] == 'conflict'][0]
-        self.assertTrue(held['held'])
+        survivor = {'id': 'conflict', 'title': 'Conflict',
+                    'createdAt': '2026-12-20T19:00:00Z',
+                    'result': {'status': 'held',
+                               'reason': 'conflicting_payloads'}}
+        rival = {'id': 'conflict', 'title': 'Different payload',
+                 'createdAt': '2026-12-20T19:30:00Z',
+                 'result': {'status': 'held',
+                            'reason': 'conflicting_payloads'}}
+        nxt = {'id': 'next', 'title': 'Next',
+               'createdAt': '2026-12-20T20:00:00Z'}
+        # Both conflicting copies present: live hold, not runnable.
+        out = self.build(queue_files=[('queued/conflict.json', survivor),
+                                      ('queued/rival.json', rival),
+                                      ('queued/next.json', nxt)])
+        held = [i for i in out['queue']['queued'] if i['id'] == 'conflict']
+        self.assertTrue(all(i['held'] for i in held))
         self.assertEqual(out['nextQueued']['id'], 'next')
         self.assertEqual(out['state'], 'blocked')
         entry = [b for b in out['blocked'] if b['id'] == 'conflict'][0]
         self.assertTrue(entry['actionable'])
         self.assertEqual(entry['reason'], 'conflicting_payloads')
+        # Rival removed: stale receipt alone must not hide runnable work.
+        out = self.build(queue_files=[('queued/conflict.json', survivor),
+                                      ('queued/next.json', nxt)])
+        item = [i for i in out['queue']['queued']
+                if i['id'] == 'conflict'][0]
+        self.assertNotIn('held', item)
+        self.assertEqual(out['nextQueued']['id'], 'conflict')
+        self.assertEqual(out['blocked'], [])
+        self.assertEqual(out['state'], 'queued')
 
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',
@@ -379,6 +393,23 @@ class T(unittest.TestCase):
         self.assertEqual(out['summary']['blocked'], 0)
         self.assertEqual(out['state'], 'unknown')
         self.assertTrue(any('unavailable' in w for w in out['warnings']))
+
+    def test_detached_checkouts_are_drift_blockers(self):
+        for detach in ('worker', 'base'):
+            repo, wt, candidate = git_fixture(self)
+            sha = candidate['sha']
+            target = wt if detach == 'worker' else repo
+            subprocess.run(['git', 'switch', '--detach', 'HEAD'],
+                           cwd=target, check=True, capture_output=True)
+            out = self.build(job_files=[('job1.json', job(
+                repo, wt, candidate=candidate,
+                review=receipt('worker2', sha),
+                test=receipt('shell', sha)))])
+            self.assertFalse(out['jobs'][0]['prReady'], detach)
+            self.assertEqual(out['jobs'][0]['candidateState'], 'drift',
+                             detach)
+            self.assertEqual(out['state'], 'blocked', detach)
+            self.assertTrue(out['blocked'][0]['actionable'], detach)
 
     def test_git_status_no_optional_locks_and_nul_cwd(self):
         calls = []

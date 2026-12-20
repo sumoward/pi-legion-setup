@@ -158,9 +158,14 @@ def _queue_item(state, path, data):
     }
     if reason:
         item["reason"] = reason
-    if state == "queued" and (data.get("held") is True
-                              or result.get("status") == "held"
-                              or reason.startswith(("profile_unavailable", "held"))):
+    # A conflicting_payloads receipt is not a live hold by itself:
+    # build_status recomputes it from the currently queued copies,
+    # so removing the conflicting copy makes the survivor runnable
+    # (matching the supervisor, which can then dispatch it).
+    if state == "queued" and reason != "conflicting_payloads" and (
+            data.get("held") is True
+            or result.get("status") == "held"
+            or reason.startswith(("profile_unavailable", "held"))):
         item["held"] = True
     model = _text(data.get("localProfile") or data.get("model"), 80)
     if model:
@@ -201,6 +206,26 @@ def _git(*args, cwd):
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+def _git_ref(cwd):
+    """(kind, ref): kind is "ref", "detached", or "unavailable".
+
+    ``git symbolic-ref --quiet HEAD`` exits 1 for a detached HEAD and
+    128 for a missing/non-repository path, so detachment (drift, per
+    the merge gate) is distinguishable from a failed lookup.
+    """
+    try:
+        out = subprocess.run(["git", "symbolic-ref", "--quiet", "HEAD"],
+                             cwd=cwd, capture_output=True, text=True,
+                             timeout=10, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "unavailable", None
+    if out.returncode == 0:
+        return "ref", out.stdout.strip()
+    if out.returncode == 1:
+        return "detached", None
+    return "unavailable", None
+
+
 def _malformed(value):
     return isinstance(value, str) and "\x00" in value
 
@@ -235,12 +260,19 @@ def _candidate_live(job, candidate):
         return "drift"
     if "revision" not in candidate:
         return "unavailable"
-    worker_ref = _git("symbolic-ref", "HEAD", cwd=worktree)
-    if worker_ref is None:
+    worker_kind, worker_ref = _git_ref(worktree)
+    if worker_kind == "detached":
+        return "drift"
+    if worker_kind != "ref":
         return "unavailable"
     if worker_ref != "refs/heads/" + branch:
         return "drift"
-    identity = (_git("symbolic-ref", "HEAD", cwd=repo),
+    base_kind, base_ref = _git_ref(repo)
+    if base_kind == "detached":
+        return "drift"
+    if base_kind != "ref":
+        return "unavailable"
+    identity = (base_ref,
                 _git("rev-parse", "HEAD", cwd=repo),
                 _git("rev-parse", "HEAD", cwd=worktree))
     if any(v is None for v in identity):
@@ -376,6 +408,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
 
     queue = {state: [] for state in QUEUE_STATES}
     queue_handoffs = []
+    queued_raw = []
     # Scan the full valid set (per-file size limits still apply in
     # _read_json): active work and counts must not hide behind older
     # files. Output lists are capped at MAX_ITEMS after filtering
@@ -388,6 +421,8 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                 continue
             item = _queue_item(state, path, data)
             queue[state].append(item)
+            if state == "queued":
+                queued_raw.append((data, item))
             attempts = data.get("attempts") if isinstance(data.get("attempts"), list) else []
             for attempt in attempts:
                 if isinstance(attempt, dict) and isinstance(attempt.get("handoff"), dict):
@@ -397,6 +432,30 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
             if claim_handoff:
                 queue_handoffs.append({"jobId": item["id"], **claim_handoff})
         queue[state].sort(key=lambda i: i["updatedAt"], reverse=True)
+
+    # Live conflicting-payload holds, recomputed exactly as the
+    # supervisor groups pending drops: normalized task ID, payload
+    # excluding private/result/attempts/cancel fields, ID substituted.
+    def _norm_id(value):
+        if not isinstance(value, str):
+            return ""
+        value = re.sub(r"[^a-z0-9._-]+", "-", value.lower()).strip("-")[:40].rstrip("-")
+        return value if value not in {".", ".."} else ""
+
+    groups = {}
+    for data, item in queued_raw:
+        key = _norm_id(data.get("id"))
+        if key:
+            payload = {k: v for k, v in data.items()
+                       if not k.startswith("_")
+                       and k not in {"result", "attempts", "cancel"}}
+            payload["id"] = key
+            groups.setdefault(key, []).append((payload, item))
+    for entries in groups.values():
+        if any(payload != entries[0][0] for payload, _ in entries[1:]):
+            for _, item in entries:
+                item["held"] = True
+                item["reason"] = "conflicting_payloads"
 
     jobs = []
     if swarm_dir.is_dir():

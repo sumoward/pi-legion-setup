@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -10,6 +12,24 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from typing import Any
+
+SAFE_PATCH_IMPORTS = frozenset(
+    {
+        "collections",
+        "dataclasses",
+        "enum",
+        "functools",
+        "ipaddress",
+        "itertools",
+        "json",
+        "math",
+        "re",
+        "typing",
+    }
+)
+BLOCKED_PATCH_CALLS = frozenset(
+    {"__import__", "breakpoint", "compile", "eval", "exec", "getattr", "globals", "locals", "open", "vars"}
+)
 
 
 @dataclass
@@ -60,6 +80,14 @@ def validate_tool_call(
     """Validate tool call JSON, schema compliance, and silent argument corruption."""
     if not tool_calls:
         return ToolEvalResult(False, False, False, "no tool call returned")
+
+    if len(tool_calls) != 1:
+        return ToolEvalResult(
+            valid=False,
+            schema_valid=False,
+            silent_arg_corruption=True,
+            reason=f"expected exactly 1 tool call, got {len(tool_calls)}",
+        )
 
     call = tool_calls[0]
     fn = call.get("function") if isinstance(call, dict) else None
@@ -267,6 +295,42 @@ def extract_patched_code(original_code: str, response_text: str) -> tuple[str | 
     return None, "none"
 
 
+def _audit_patch_ast(source: str) -> str | None:
+    """Reject model-generated patches that import non-allowlisted modules or call unsafe builtins."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return f"patch syntax error: {exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod not in SAFE_PATCH_IMPORTS:
+                    return f"disallowed import in patch: {alias.name!r}"
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".")[0]
+            if node.level != 0 or root_mod not in SAFE_PATCH_IMPORTS:
+                return f"disallowed import-from in patch: {node.module!r}"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_PATCH_CALLS:
+                return f"disallowed builtin call in patch: {node.func.id!r}"
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
+            return f"disallowed dunder attribute access in patch: {node.attr!r}"
+    return None
+
+
+def _minimal_subprocess_env() -> dict[str, str]:
+    """Return a stripped environment so operator secrets are not exposed to patch verification."""
+    env: dict[str, str] = {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+    for key in ("PATH", "SYSTEMROOT", "WINDIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
 def evaluate_patch(
     response_text: str,
     patch_spec: dict[str, Any],
@@ -279,16 +343,23 @@ def evaluate_patch(
     if patched is None:
         return PatchEvalResult(False, False, mode, "could not extract valid diff or python code block")
 
+    audit_err = _audit_patch_ast(patched)
+    if audit_err is not None:
+        return PatchEvalResult(False, False, mode, audit_err)
+
     with tempfile.TemporaryDirectory(prefix="basalt-patch-") as tmp:
         tmp_dir = pathlib.Path(tmp)
         target = tmp_dir / patch_spec["filename"]
         target.write_text(patched, encoding="utf-8")
         test_file = tmp_dir / "verify_patch.py"
-        test_file.write_text(patch_spec["test_code"], encoding="utf-8")
+        # Prepend tmp_dir inside the test harness because python -I omits CWD from sys.path.
+        wrapped_test = f"import sys\nsys.path.insert(0, {str(tmp_dir)!r})\n" + patch_spec["test_code"]
+        test_file.write_text(wrapped_test, encoding="utf-8")
         try:
             proc = subprocess.run(
-                [sys.executable, "-B", str(test_file)],
+                [sys.executable, "-I", "-B", str(test_file)],
                 cwd=str(tmp_dir),
+                env=_minimal_subprocess_env(),
                 capture_output=True,
                 text=True,
                 timeout=timeout_sec,

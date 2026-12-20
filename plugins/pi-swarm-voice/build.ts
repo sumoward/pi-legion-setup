@@ -1200,8 +1200,8 @@ const html = `<!DOCTYPE html>
         <label>Repo <code>~/code/</code><input id="swarmRepoInput" type="text" placeholder="auto-from-spec (e.g. swarm-test-stats)" style="width:200px;" /></label>
         <label>Routing
           <select id="swarmFanOutSelect">
-            <option value="auto" selected>Auto (Direct Clauses &rarr; Lead Must-Delegate)</option>
-            <option value="lead-only">Lead Must-Delegate Only</option>
+            <option value="auto" selected>Auto (Direct Clauses or Lead Planning)</option>
+            <option value="lead-only">Lead Plans; Operator Delegates</option>
             <option value="direct-clauses">Direct Multi-Pane Clauses</option>
           </select>
         </label>

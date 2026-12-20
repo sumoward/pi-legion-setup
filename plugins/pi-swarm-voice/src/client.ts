@@ -382,10 +382,10 @@ function updateParserPreview(): void {
     const hasClauses = /(?:worker\s*(?:1|one|2|two)|w[12])\s*[,:\-–]/i.test(input);
     const routeLabel =
       fanOut === "lead-only"
-        ? "Lead Must-Delegate"
+        ? "Lead Plans; Operator Delegates"
         : fanOut === "direct-clauses" || hasClauses
           ? "Option B: Direct Multi-Pane Fan-Out"
-          : "Option B: Lead Must-Delegate";
+          : "Lead Plans; Operator Delegates";
 
     if (!input.trim()) {
       preview.innerHTML = `<span class="muted">Swarm Task Mode ready — creates fresh <code>~/code/${escapeHtml(repoInput)}</code> worktrees + <code>.swarm</code> state, respawns panes cleanly, never auto-merges.</span>`;

@@ -1442,7 +1442,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "dispatch_swarm_task",
       title: "Launch Multi-Pane Swarm Task",
       description:
-        "Start a fresh orchestrated Swarm Task across lead, worker1, worker2, and shell WITHOUT killing tmux: runs pi-swarm.sh job-init (fresh git repo/worktrees/checkpoint/.swarm v2 JSON + in-place pane respawn), enforces Free Mode ($0 local Qwen) when active, and either fans out explicit role clauses (Option B) or sends a strict must-delegate prompt to lead. Never auto-merges or pushes.",
+        "Start a fresh orchestrated Swarm Task across lead, worker1, worker2, and shell WITHOUT killing tmux: runs pi-swarm.sh job-init (fresh git repo/worktrees/checkpoint/.swarm v2 JSON + in-place pane respawn), enforces Free Mode ($0 local Qwen) when active, and either fans out explicit role clauses (Option B) or sends lead a planning prompt for the operator to delegate. Never auto-merges or pushes.",
       inputSchema: {
         type: "object",
         required: ["spec"],
@@ -1450,7 +1450,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           spec: {
             type: "string",
             description:
-              "Full task spec. If it names explicit clauses (e.g. 'Lead, plan... Worker one, build... Worker two, review... Shell, run tests'), Option B fans them out directly; otherwise hands off to lead with a must-delegate prompt.",
+              "Full task spec. If it names explicit clauses (e.g. 'Lead, plan... Worker one, build... Worker two, review... Shell, run tests'), Option B fans them out directly; otherwise lead plans assignments for the operator to delegate.",
           },
           repoName: {
             type: "string",

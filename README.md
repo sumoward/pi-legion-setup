@@ -149,11 +149,14 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 # Start 4-pane tmux swarm (lead / worker1 / worker2 / shell + ops)
 ~/pi-swarm.sh start
 
-# Swarm Task Mode ($0.00 Free Mode): checkpoint + real worktrees + v2 .swarm JSON + strict lead
+# Structured Swarm Task Mode ($0.00, local): plan, build, freeze, review and test
 ~/pi-swarm.sh job-init ~/code/my-project my-project free 0 "Build feature and unit tests"
-~/pi-swarm.sh delegate worker1 "Implement feature and unit tests in wt1; commit to pi/my-project-worker1"
-~/pi-swarm.sh delegate worker2 "Review worker1 diff and update README in wt2; commit to pi/my-project-worker2"
-~/pi-swarm.sh delegate shell "python3 -m unittest discover -v"
+~/pi-swarm.sh delegate lead "Plan feature and tests"
+~/pi-swarm.sh delegate worker1 "Implement feature, docs and unit tests"
+# Operator commits worker1's changes in the worktree shown by 'state my-project'.
+~/pi-swarm.sh job-freeze my-project
+~/pi-swarm.sh delegate worker2 "Review the frozen candidate independently"
+~/pi-swarm.sh delegate shell '["python3","-m","unittest","discover","-v"]'
 ~/pi-swarm.sh job-done my-project "All tests green; ready for human merge"
 
 # Human-only interactive merge gate (hard-refuses if PI_ROLE is set; requires /dev/tty [y/N])
@@ -164,6 +167,9 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 ~/pi-swarm.sh check-vram ollama/qwen3.8:27b
 ~/pi-swarm.sh attach
 ```
+
+See the [Muse runbook](docs/QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion)
+for stage limits, revision recovery and receipt locations.
 
 ### From Windows PowerShell
 ```powershell

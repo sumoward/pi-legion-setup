@@ -44,6 +44,8 @@ if key == "test-failed":
     sys.exit(65)
 if key == "uncertain":
     sys.exit(1)
+if key == "role-cap":
+    sys.exit(76)
 emit("end")
 """)
         helper = self.root / "worktree"
@@ -96,6 +98,21 @@ emit("end")
         self.command("once")
         self.assertEqual(self.event_list().count(["completed", "start", "basalt"]), 1)
         self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_role_stop_is_a_single_acknowledged_handoff_without_retry(self):
+        self.submit("role-cap", idempotent=True)
+        self.command("once")
+        entry = self.receipt("failed", "role-cap")
+        self.assertEqual(entry["result"]["reason"], "role_stopped")
+        self.assertEqual(len(entry["attempts"]), 1)
+        attempt = entry["attempts"][0]
+        record = attempt["handoff"]
+        self.assertEqual((record["task"], record["stage"], record["revision"], record["owner"]),
+                         ("role-cap", "build", attempt["lease"], "worker1"))
+        self.assertEqual(record["status"], "stopped")
+        self.assertIn("acknowledgedAt", record)
+        self.assertIn("completedAt", record)
+        self.assertEqual(self.event_list(), [["role-cap", "start", "basalt"]])
 
     def test_cancel_by_payload_id_preserves_renamed_pending_drops(self):
         self.submit("cancel-me")

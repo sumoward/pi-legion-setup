@@ -1,0 +1,360 @@
+"""Structured local Swarm stages and the frozen-candidate merge gate."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell"}
+REVIEW_PASS = "REVIEW: PASS"
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def handoff(task, stage, revision, owner, summary):
+    return dict(task=task, stage=stage, revision=revision, owner=owner,
+                summary=summary[:280], acknowledgedAt=now(), status="running")
+
+
+def complete(record, revision, owner, status, **result):
+    if (record["revision"], record["owner"], record["status"]) != (revision, owner, "running"):
+        raise ValueError("duplicate, wrong-owner or stale stage completion")
+    record.update(status=status, completedAt=now(), **result)
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def clean(repo):
+    if git(repo, "status", "--porcelain"):
+        raise ValueError("commit or clear worktree changes before proceeding")
+
+
+class Job:
+    def __init__(self, path):
+        self.path = path
+        self.repo = None
+
+    @contextmanager
+    def locked(self):
+        with self.path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.path.read_text())
+            self.repo = state["repo"]
+            yield state
+
+    def save(self, state):
+        state["updated_at"] = now()
+        paths = [self.path]
+        mirror = Path(self.repo) / ".swarm"
+        if mirror.is_dir() and mirror.resolve() != self.path.parent.resolve():
+            paths.append(mirror / self.path.name)
+        for path in paths:
+            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+                tmp = Path(out.name)
+                try:
+                    json.dump(state, out, indent=2)
+                    out.write("\n")
+                    out.close()
+                    tmp.replace(path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+    def current(self, state):
+        revision = state.get("revision")
+        if not revision:
+            raise ValueError("initialize a structured task with job-init")
+        return state["handoffs"][str(revision)]
+
+    @contextmanager
+    def stage_lock(self, stage):
+        with self.path.with_suffix(f".{stage}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield lock.fileno()
+
+    def git_identity(self, state):
+        wt = state["worktrees"]["worker1"]
+        branch = "refs/heads/" + state["branches"]["worker1"]
+        if git(wt, "symbolic-ref", "HEAD") != branch:
+            raise ValueError("worker1 must use its assigned branch")
+        return (git(self.repo, "symbolic-ref", "HEAD"), git(self.repo, "rev-parse", "HEAD"),
+                git(wt, "rev-parse", "HEAD"))
+
+    def freeze(self, state):
+        stages = self.current(state)
+        if stages.get("build", {}).get("status") != "passed" or state.get("candidate"):
+            raise ValueError("freeze requires a completed build and no existing candidate")
+        clean(state["worktrees"]["worker1"])
+        base_branch, base, sha = self.git_identity(state)
+        if sha == base or git(self.repo, "merge-base", base, sha) != base:
+            raise ValueError("worker1 must commit a candidate based on the current base")
+        state["candidate"] = dict(sha=sha, base=base, baseBranch=base_branch,
+                                  revision=state["revision"])
+        self.save(state)
+        print(f"Frozen candidate: {sha}")
+
+    def candidate(self, state):
+        candidate = state.get("candidate")
+        if not candidate or candidate.get("invalidatedAt"):
+            raise ValueError("no valid frozen candidate; revise after drift")
+        expected = candidate["baseBranch"], candidate["base"], candidate["sha"]
+        try:
+            same = self.git_identity(state) == expected
+            clean(state["worktrees"]["worker1"])
+        except (ValueError, subprocess.CalledProcessError):
+            same = False
+        if not same:
+            self.invalidate(state)
+            state.update(status="blocked", merge_recommendation="", merge_approved=False)
+            self.save(state)
+            raise ValueError("candidate or base drift: receipts invalidated; revise")
+        return candidate
+
+    def invalidate(self, state):
+        candidate = state.get("candidate")
+        if candidate and not candidate.get("invalidatedAt"):
+            candidate["invalidatedAt"] = now()
+            for stage in ("review", "test"):
+                receipt = self.current(state).get(stage, {}).get("receipt")
+                if receipt:
+                    receipt["invalidatedAt"] = candidate["invalidatedAt"]
+
+    def revise(self, state):
+        stages = self.current(state)
+        if state["status"] == "merged":
+            raise ValueError("cannot revise after merge")
+        if not stages:
+            raise ValueError("revision has no handoffs")
+        for stage, record in stages.items():
+            if record["status"] == "running":
+                try:
+                    with self.stage_lock(stage):
+                        complete(record, state["revision"], OWNERS[stage], "stopped",
+                                 reason="stage interrupted; inspect worktree and log", exitCode=None)
+                except BlockingIOError as exc:
+                    raise ValueError(f"{stage} is still running") from exc
+        self.invalidate(state)
+        state["revision"] += 1
+        state["handoffs"][str(state["revision"])] = {}
+        state.update(candidate=None, status="planning", merge_recommendation="", merge_approved=False)
+        for worker in state["workers"].values():
+            worker.update(status="idle", updated_at=now())
+        self.save(state)
+
+    def stage(self, stage, summary, runner, logs, test_argv, lease):
+        if os.environ.get("PI_ROLE"):
+            raise ValueError("stage dispatch is operator-only")
+        owner = OWNERS[stage]
+        with self.locked() as state:
+            stages = self.current(state)
+            if state["status"] in ("blocked", "done", "merged") or stage in stages:
+                raise ValueError("blocked or duplicate stage; inspect the handoff and revise if needed")
+            previous = {"build": "plan", "review": "build", "test": "build"}.get(stage)
+            if previous and stages.get(previous, {}).get("status") != "passed":
+                raise ValueError(f"{previous} must complete first")
+            pinned = self.candidate(state) if stage in ("review", "test") else None
+            revision = state["revision"]
+            profile = state["roles"][owner if stage != "test" else "worker1"]
+            if profile not in {"local/basalt", "local/ollama"}:
+                raise ValueError(f"{owner} requires a verified local profile")
+            if stage == "test" and not test_argv:
+                raise ValueError("test requires a nonempty operator-specified argv")
+            record = handoff(state["id"], stage, revision, owner, summary)
+            log = logs / f"{state['id']}-{stage}-r{revision}.log"
+            record["logFile"] = str(log)
+            stages[stage] = record
+            state["status"] = "running"
+            state["workers"][owner].update(status="busy", updated_at=now())
+            self.save(state)
+        rc, reason = 1, "stage error; inspect log"
+        try:
+            with log.open("x") as out:
+                if stage == "build":
+                    tree = state["worktrees"]["worker1"]
+                    prompt = ("Implement and test in /workspace only. Leave changes for the operator to commit. "
+                              f"Never access secrets, push, merge or publish.\n{summary}")
+                    rc = self.run(runner, profile, stage, tree, out, prompt, lease=lease)
+                    if rc == 0 and (git(tree, "rev-parse", "HEAD") == git(self.repo, "rev-parse", "HEAD")
+                                    and not git(tree, "status", "--porcelain")):
+                        rc, reason = 1, "no progress: build produced no candidate changes"
+                else:
+                    sha = pinned["sha"] if pinned else git(self.repo, "rev-parse", "HEAD")
+                    with tempfile.TemporaryDirectory(dir=logs, prefix="snapshot-") as root:
+                        tree = Path(root) / "tree"
+                        git(self.repo, "worktree", "add", "--detach", str(tree), sha)
+                        try:
+                            prompt = f"Plan only. Give a concise implementation and test handoff.\n{summary}"
+                            if stage == "review":
+                                prompt = (f"Independently review {pinned['base']}..{sha}. Cite findings and evidence. "
+                                          f"End with {REVIEW_PASS} on its own line only if acceptable; otherwise "
+                                          f"end with REVIEW: FAIL.\n{summary}")
+                            rc = self.run(runner, profile, stage, tree, out, prompt, test_argv, lease=lease)
+                            if stage == "test" and (git(tree, "rev-parse", "HEAD") != sha or
+                                                   git(tree, "status", "--porcelain", "-uno")):
+                                rc, reason = 1, "test modified the candidate"
+                        finally:
+                            git(self.repo, "worktree", "remove", "--force", str(tree))
+            if stage == "review" and rc == 0 and not review_passed(log):
+                rc, reason = 1, "independent review did not pass"
+            elif rc == 76:
+                reason = "role limit or no progress; hand off to operator"
+            elif stage == "test" and rc == 65:
+                reason = "test command failed"
+            elif rc == 0:
+                reason = "completed"
+        finally:
+            with self.locked() as current:
+                if current["revision"] != revision:
+                    raise ValueError("stale stage completion")
+                record = self.current(current)[stage]
+                if pinned:
+                    try:
+                        if self.candidate(current) != pinned:
+                            raise ValueError("candidate changed")
+                    except ValueError as exc:
+                        rc, reason = 1, str(exc)
+                complete(record, revision, owner, "passed" if rc == 0 else "stopped",
+                         reason=reason, exitCode=rc)
+                if pinned and rc == 0:
+                    record["receipt"] = dict(candidate=pinned["sha"], owner=owner,
+                                             logFile=str(log), exitCode=0)
+                    if stage == "test":
+                        record["receipt"]["argv"] = test_argv
+                if rc:
+                    current["status"] = "blocked"
+                current["workers"][owner].update(status=record["status"], updated_at=now())
+                self.save(current)
+        print(f"{stage}: {reason}; log: {log}")
+        return rc
+
+    @staticmethod
+    def run(runner, profile, stage, tree, out, prompt, test_argv=None, *, lease):
+        argv = [sys.executable, runner, profile.removeprefix("local/")]
+        if stage == "test":
+            argv += ["--test-only", json.dumps(test_argv)]
+        else:
+            argv += ["--headless", "--role-limit", OWNERS[stage]]
+            if stage != "build":
+                argv += ["--lead-strict"]
+        with subprocess.Popen(argv, cwd=tree, stdin=subprocess.PIPE, stdout=out, stderr=out,
+                              text=True, start_new_session=True, pass_fds=(lease,)) as child:
+            try:
+                child.communicate(prompt, timeout=1200)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.communicate()
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                return 76
+            return child.returncode
+
+    def gate(self, state, action, note):
+        if state["status"] == "merged":
+            raise ValueError("task has already merged")
+        candidate = self.candidate(state)
+        stages = self.current(state)
+        for stage in ("review", "test"):
+            record = stages.get(stage, {})
+            receipt = record.get("receipt", {})
+            if (record.get("status") != "passed" or record.get("revision") != state["revision"] or
+                    receipt.get("candidate") != candidate["sha"] or receipt.get("owner") != OWNERS[stage] or
+                    receipt.get("exitCode") != 0 or receipt.get("invalidatedAt")):
+                raise ValueError("separate passing review and test receipts are required")
+        sha, base = candidate["sha"], candidate["base"]
+        if action == "ready":
+            if state["status"] != "running":
+                raise ValueError("approval already requested or task is not ready")
+            state.update(status="done", merge_recommendation=note)
+            self.save(state)
+            print(f"Ready for Brian to review and approve candidate {sha}.")
+            return
+        if state["status"] != "done" or os.environ.get("PI_ROLE"):
+            raise ValueError("approval is human-only and requires job-done")
+        clean(self.repo)
+        print(f"Candidate: {sha}\nLead note: {state['merge_recommendation']}")
+        print(git(self.repo, "diff", "--stat", base, sha))
+        for stage in ("review", "test"):
+            print(f"{stage}: {stages[stage]['receipt']['logFile']}")
+        with open("/dev/tty", "r") as terminal, open("/dev/tty", "w") as output:
+            output.write("Approve --no-ff merge of this exact candidate? [y/N]: ")
+            output.flush()
+            if terminal.readline().strip().lower() not in {"y", "yes"}:
+                print("Merge cancelled by human.")
+                return
+        self.candidate(state)
+        clean(self.repo)
+        print(git(self.repo, "merge", "--no-ff", "-m", f"merge(pi-swarm): approve {state['id']}", sha))
+        state.update(status="merged", merge_approved=True, merged_at=now())
+        self.save(state)
+
+
+def review_passed(log):
+    last = ""
+    for line in log.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "message_end":
+            continue
+        message = event.get("message", {})
+        if isinstance(message, dict) and message.get("role") == "assistant" and message.get("stopReason") == "stop":
+            content = message.get("content")
+            last = "\n".join(item["text"] for item in content if isinstance(item, dict)
+                             and item.get("type") == "text" and isinstance(item.get("text"), str)).strip() \
+                if isinstance(content, list) else ""
+    return bool(last and last.splitlines()[-1] == REVIEW_PASS)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("state", type=Path)
+    parser.add_argument("action", choices=(*OWNERS, "freeze", "revise", "ready", "approve"))
+    parser.add_argument("value", nargs="?", default="")
+    parser.add_argument("--runner")
+    parser.add_argument("--logs", type=Path)
+    args = parser.parse_args()
+    try:
+        job = Job(args.state)
+        if args.action in OWNERS:
+            test_argv = json.loads(args.value) if args.action == "test" else None
+            if args.action == "test" and (not isinstance(test_argv, list) or not test_argv or
+                                          not all(isinstance(arg, str) and arg for arg in test_argv)):
+                raise ValueError("test requires a nonempty JSON string array")
+            try:
+                with job.stage_lock(args.action) as lease:
+                    return job.stage(args.action, "Run operator-specified tests" if test_argv else args.value,
+                                     args.runner, args.logs, test_argv, lease)
+            except BlockingIOError as exc:
+                raise ValueError("this stage is already running") from exc
+        if os.environ.get("PI_ROLE"):
+            raise ValueError("gate commands are operator-only")
+        with job.locked() as state:
+            job.current(state)
+            if args.action in ("freeze", "revise"):
+                getattr(job, args.action)(state)
+            else:
+                job.gate(state, args.action, args.value)
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"Swarm handoff: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

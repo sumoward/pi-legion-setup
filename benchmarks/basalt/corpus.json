@@ -1,0 +1,350 @@
+{
+  "schema_version": 1,
+  "corpus_id": "pi-swarm-basalt-v1",
+  "description": "Fixed 10-prompt Prompt 8 benchmark corpus for Basalt vs Ollama 9B/27B at temperature 0.",
+  "temperature": 0.0,
+  "runs_per_prompt": 3,
+  "prompts": [
+    {
+      "id": "p01_vram_budget",
+      "category": "reasoning",
+      "max_tokens": 256,
+      "system": "You are a concise systems engineer working on a 12GB VRAM RTX 5070 Ti workstation. Answer accurately in under 150 words.",
+      "prompt": "Given a 12227 MiB GPU where Basalt uses 11132 MiB, Ollama qwen3.5:9b uses 6600 MiB, and faster-whisper uses 2048 MiB, explain which combinations fit in VRAM and the exact swap sequence to move from Basalt back to Ollama 9B plus Whisper without OOM."
+    },
+    {
+      "id": "p02_loopback_policy",
+      "category": "coding",
+      "max_tokens": 256,
+      "system": "You are a Python security reviewer. Return concise, accurate technical prose.",
+      "prompt": "Write a 5-point checklist for validating that a local inference HTTP server binds only to loopback (127.0.0.1, localhost, ::1) and never leaks bearer tokens or Tailscale CGNAT IPs into logs."
+    },
+    {
+      "id": "p03_sse_timing_math",
+      "category": "coding",
+      "max_tokens": 256,
+      "system": "You are a performance engineer. Be precise with formulas and units.",
+      "prompt": "Define TTFT, prefill tok/s, decode tok/s, and effective tok/s for a streaming OpenAI chat completion request with prompt_tokens P, completion_tokens C, request start t0, first token t1, and stream end t2. Note edge cases when C <= 1 or t2 == t1."
+    },
+    {
+      "id": "p04_tool_read_file",
+      "category": "tool_call",
+      "max_tokens": 192,
+      "system": "You are a coding agent. Always invoke the exact tool requested with exact arguments. Do not guess or alter paths or numbers.",
+      "prompt": "Read lines 15 through 48 of config/models.basalt.example.json using the read_file tool.",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read_file",
+            "description": "Read a line range from a repository file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string" },
+                "start_line": { "type": "integer" },
+                "end_line": { "type": "integer" }
+              },
+              "required": ["path", "start_line", "end_line"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected_tool": {
+        "name": "read_file",
+        "arguments": {
+          "path": "config/models.basalt.example.json",
+          "start_line": 15,
+          "end_line": 48
+        }
+      }
+    },
+    {
+      "id": "p05_tool_run_command",
+      "category": "tool_call",
+      "max_tokens": 192,
+      "system": "You are a coding agent. Always invoke the exact tool requested with exact arguments.",
+      "prompt": "Run the command 'python3 -B -m unittest discover -s tests -p test_*.py' in working directory '/home/sumow/code/pi-legion-setup' with timeout_sec 120 and capture_stderr true.",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "run_command",
+            "description": "Execute a shell command in a directory.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": { "type": "string" },
+                "cwd": { "type": "string" },
+                "timeout_sec": { "type": "integer" },
+                "capture_stderr": { "type": "boolean" }
+              },
+              "required": ["command", "cwd", "timeout_sec", "capture_stderr"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected_tool": {
+        "name": "run_command",
+        "arguments": {
+          "command": "python3 -B -m unittest discover -s tests -p test_*.py",
+          "cwd": "/home/sumow/code/pi-legion-setup",
+          "timeout_sec": 120,
+          "capture_stderr": true
+        }
+      }
+    },
+    {
+      "id": "p06_tool_search_code",
+      "category": "tool_call",
+      "max_tokens": 192,
+      "system": "You are a coding agent. Always invoke the exact tool requested with exact arguments.",
+      "prompt": "Search for regex pattern '127\\.0\\.0\\.1:8080' under directory 'config' with glob '*.json', case_sensitive true, and max_results 25.",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "search_code",
+            "description": "Search repository files by regex.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "pattern": { "type": "string" },
+                "directory": { "type": "string" },
+                "glob": { "type": "string" },
+                "case_sensitive": { "type": "boolean" },
+                "max_results": { "type": "integer" }
+              },
+              "required": ["pattern", "directory", "glob", "case_sensitive", "max_results"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected_tool": {
+        "name": "search_code",
+        "arguments": {
+          "pattern": "127\\.0\\.0\\.1:8080",
+          "directory": "config",
+          "glob": "*.json",
+          "case_sensitive": true,
+          "max_results": 25
+        }
+      }
+    },
+    {
+      "id": "p07_tool_edit_file",
+      "category": "tool_call",
+      "max_tokens": 192,
+      "system": "You are a coding agent. Always invoke the exact tool requested with exact arguments.",
+      "prompt": "Use edit_file on 'docs/QUEUE-GATES.md' to replace old_text 'status: PENDING' with new_text 'status: DONE' and replace_all false.",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "edit_file",
+            "description": "Replace exact text in a file.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string" },
+                "old_text": { "type": "string" },
+                "new_text": { "type": "string" },
+                "replace_all": { "type": "boolean" }
+              },
+              "required": ["path", "old_text", "new_text", "replace_all"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "expected_tool": {
+        "name": "edit_file",
+        "arguments": {
+          "path": "docs/QUEUE-GATES.md",
+          "old_text": "status: PENDING",
+          "new_text": "status: DONE",
+          "replace_all": false
+        }
+      }
+    },
+    {
+      "id": "p08_patch_loopback_check",
+      "category": "patch",
+      "max_tokens": 384,
+      "system": "You are a Python engineer. Return ONLY the complete fixed Python file inside a single ```python ... ``` code block (or a valid unified diff).",
+      "prompt": "Fix is_loopback_host(host: str) in loopback.py so it accepts '127.0.0.1', 'localhost', '::1', and any 127.0.0.0/8 IPv4 loopback address (ignoring surrounding whitespace and case for 'localhost'), and rejects '0.0.0.0', '127.0.0.1.evil.com', and external IPs.\n\nCurrent loopback.py:\n```python\ndef is_loopback_host(host: str) -> bool:\n    return host.startswith(\"127.\") or host == \"localhost\"\n```\n",
+      "patch_spec": {
+        "filename": "loopback.py",
+        "original_code": "def is_loopback_host(host: str) -> bool:\n    return host.startswith(\"127.\") or host == \"localhost\"\n",
+        "test_code": "import loopback\nassert loopback.is_loopback_host('127.0.0.1') is True\nassert loopback.is_loopback_host('127.1.2.3') is True\nassert loopback.is_loopback_host('localhost') is True\nassert loopback.is_loopback_host('  LOCALHOST  ') is True\nassert loopback.is_loopback_host('::1') is True\nassert loopback.is_loopback_host('0.0.0.0') is False\nassert loopback.is_loopback_host('127.0.0.1.evil.com') is False\nassert loopback.is_loopback_host('192.168.1.10') is False\nassert loopback.is_loopback_host('') is False\n"
+      }
+    },
+    {
+      "id": "p09_patch_retry_dedupe",
+      "category": "patch",
+      "max_tokens": 384,
+      "system": "You are a Python engineer. Return ONLY the complete fixed Python file inside a single ```python ... ``` code block (or a valid unified diff).",
+      "prompt": "Fix process_batch(items, seen, worker) in dedupe.py so hashes are only added to `seen` when `worker(item)` succeeds without raising an exception. If `worker(item)` raises, the item must NOT be marked seen so a retry can process it, and the exception must propagate.\n\nCurrent dedupe.py:\n```python\ndef process_batch(items, seen, worker):\n    results = []\n    for item in items:\n        if item in seen:\n            continue\n        seen.add(item)\n        results.append(worker(item))\n    return results\n```\n",
+      "patch_spec": {
+        "filename": "dedupe.py",
+        "original_code": "def process_batch(items, seen, worker):\n    results = []\n    for item in items:\n        if item in seen:\n            continue\n        seen.add(item)\n        results.append(worker(item))\n    return results\n",
+        "test_code": "import dedupe\nseen = set()\nattempts = {'b': 0}\ndef flaky(x):\n    if x == 'b' and attempts['b'] == 0:\n        attempts['b'] += 1\n        raise RuntimeError('transient')\n    return x.upper()\ntry:\n    dedupe.process_batch(['a', 'b', 'c'], seen, flaky)\n    assert False, 'expected RuntimeError'\nexcept RuntimeError:\n    pass\nassert 'a' in seen\nassert 'b' not in seen\nassert 'c' not in seen\nout = dedupe.process_batch(['a', 'b', 'c'], seen, flaky)\nassert out == ['B', 'C']\nassert seen == {'a', 'b', 'c'}\n"
+      }
+    },
+    {
+      "id": "p10_patch_vram_admit",
+      "category": "patch",
+      "max_tokens": 384,
+      "system": "You are a Python engineer. Return ONLY the complete fixed Python file inside a single ```python ... ``` code block (or a valid unified diff).",
+      "prompt": "Fix can_admit(total_mib, used_mib, requested_mib, reserve_mib=512) in vram.py so it returns True only when all inputs are non-negative integers, used_mib <= total_mib, and (used_mib + requested_mib + reserve_mib) <= total_mib.\n\nCurrent vram.py:\n```python\ndef can_admit(total_mib: int, used_mib: int, requested_mib: int, reserve_mib: int = 512) -> bool:\n    return (total_mib - used_mib) > requested_mib\n```\n",
+      "patch_spec": {
+        "filename": "vram.py",
+        "original_code": "def can_admit(total_mib: int, used_mib: int, requested_mib: int, reserve_mib: int = 512) -> bool:\n    return (total_mib - used_mib) > requested_mib\n",
+        "test_code": "import vram\nassert vram.can_admit(12227, 0, 11132) is True\nassert vram.can_admit(12227, 11132, 2048) is False\nassert vram.can_admit(12227, 6600, 2048) is True\nassert vram.can_admit(1000, 488, 0, 512) is True\nassert vram.can_admit(1000, 489, 0, 512) is False\nassert vram.can_admit(1000, -1, 100) is False\nassert vram.can_admit(1000, 1001, 0, 0) is False\nassert vram.can_admit(1000, 0, -5) is False\nassert vram.can_admit(1000, 0, 100, -1) is False\n"
+      }
+    }
+  ],
+  "tool_suite_templates": [
+    {
+      "id": "t01_read_file",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "read_file",
+          "description": "Read a line range from a repository file.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "start_line": { "type": "integer" },
+              "end_line": { "type": "integer" }
+            },
+            "required": ["path", "start_line", "end_line"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "prompt_template": "Read lines {start_line} through {end_line} of {path} using read_file.",
+      "cases": [
+        { "path": "config/models.basalt.example.json", "start_line": 1, "end_line": 40 },
+        { "path": "scripts/whisper_proxy.py", "start_line": 20, "end_line": 85 },
+        { "path": "bin/herdr-launch.sh", "start_line": 10, "end_line": 55 },
+        { "path": "docs/QUEUE-GATES.md", "start_line": 1, "end_line": 30 },
+        { "path": "collectors/ollama_collector.py", "start_line": 15, "end_line": 65 },
+        { "path": "meeting-recorder/src/index.ts", "start_line": 1, "end_line": 60 },
+        { "path": "tests/test_launchers.py", "start_line": 12, "end_line": 54 },
+        { "path": "config/settings.basalt.example.json", "start_line": 1, "end_line": 25 },
+        { "path": "wsl/pi-swarm.sh", "start_line": 1, "end_line": 90 },
+        { "path": "extensions/local-templates/free-mode.ts", "start_line": 1, "end_line": 50 }
+      ]
+    },
+    {
+      "id": "t02_run_command",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "run_command",
+          "description": "Execute a shell command in a directory.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "cwd": { "type": "string" },
+              "timeout_sec": { "type": "integer" },
+              "capture_stderr": { "type": "boolean" }
+            },
+            "required": ["command", "cwd", "timeout_sec", "capture_stderr"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "prompt_template": "Run command '{command}' in cwd '{cwd}' with timeout_sec {timeout_sec} and capture_stderr {capture_stderr_str}.",
+      "cases": [
+        { "command": "npm test", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 60, "capture_stderr": true },
+        { "command": "npm run typecheck", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 45, "capture_stderr": true },
+        { "command": "npm run test:python", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 90, "capture_stderr": false },
+        { "command": "git status --porcelain", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 15, "capture_stderr": false },
+        { "command": "bash -n bin/herdr-launch.sh", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 10, "capture_stderr": true },
+        { "command": "bun test", "cwd": "/home/sumow/code/pi-legion-setup/plugins/pi-swarm-voice", "timeout_sec": 60, "capture_stderr": true },
+        { "command": "curl -s http://127.0.0.1:8080/health", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 10, "capture_stderr": false },
+        { "command": "curl -s http://127.0.0.1:11434/api/tags", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 10, "capture_stderr": false },
+        { "command": "nvidia-smi --query-gpu=memory.used --format=csv,noheader", "cwd": "/home/sumow", "timeout_sec": 15, "capture_stderr": true },
+        { "command": "pi --version", "cwd": "/home/sumow/code/pi-legion-setup", "timeout_sec": 10, "capture_stderr": false }
+      ]
+    },
+    {
+      "id": "t03_search_code",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "search_code",
+          "description": "Search repository files by regex.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "pattern": { "type": "string" },
+              "directory": { "type": "string" },
+              "glob": { "type": "string" },
+              "case_sensitive": { "type": "boolean" },
+              "max_results": { "type": "integer" }
+            },
+            "required": ["pattern", "directory", "glob", "case_sensitive", "max_results"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "prompt_template": "Search for pattern '{pattern}' in directory '{directory}' with glob '{glob}', case_sensitive {case_sensitive_str}, max_results {max_results}.",
+      "cases": [
+        { "pattern": "127\\.0\\.0\\.1:8080", "directory": "config", "glob": "*.json", "case_sensitive": true, "max_results": 20 },
+        { "pattern": "127\\.0\\.0\\.1:11434", "directory": "config", "glob": "*.json", "case_sensitive": true, "max_results": 20 },
+        { "pattern": "HERDR_CONFIG_PATH", "directory": "bin", "glob": "*.sh", "case_sensitive": true, "max_results": 10 },
+        { "pattern": "WHISPER_AUTH_TOKEN", "directory": "scripts", "glob": "*.py", "case_sensitive": true, "max_results": 15 },
+        { "pattern": "qwen3\\.5:9b", "directory": "docs", "glob": "*.md", "case_sensitive": false, "max_results": 50 },
+        { "pattern": "qwen3\\.8:27b", "directory": "docs", "glob": "*.md", "case_sensitive": false, "max_results": 50 },
+        { "pattern": "BatchProcessor", "directory": "meeting-recorder", "glob": "*.ts", "case_sensitive": true, "max_results": 30 },
+        { "pattern": "contextWindow", "directory": "config", "glob": "*.json", "case_sensitive": true, "max_results": 25 },
+        { "pattern": "openai-completions", "directory": "config", "glob": "*.json", "case_sensitive": true, "max_results": 25 },
+        { "pattern": "free-mode", "directory": "extensions", "glob": "*.ts", "case_sensitive": false, "max_results": 15 }
+      ]
+    },
+    {
+      "id": "t04_edit_file",
+      "tool": {
+        "type": "function",
+        "function": {
+          "name": "edit_file",
+          "description": "Replace exact text in a file.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": { "type": "string" },
+              "old_text": { "type": "string" },
+              "new_text": { "type": "string" },
+              "replace_all": { "type": "boolean" }
+            },
+            "required": ["path", "old_text", "new_text", "replace_all"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "prompt_template": "Edit '{path}' replacing old_text '{old_text}' with new_text '{new_text}', replace_all {replace_all_str}.",
+      "cases": [
+        { "path": "docs/QUEUE-GATES.md", "old_text": "PENDING", "new_text": "DONE", "replace_all": false },
+        { "path": "config/models.basalt.example.json", "old_text": "131072", "new_text": "65536", "replace_all": false },
+        { "path": "scripts/whisper_proxy.py", "old_text": "timeout=5", "new_text": "timeout=10", "replace_all": true },
+        { "path": "bin/herdr-launch.sh", "old_text": "view-wall", "new_text": "pi-swarm", "replace_all": false },
+        { "path": "README.md", "old_text": "Prompt 7", "new_text": "Prompt 8", "replace_all": false }
+      ]
+    }
+  ],
+  "context_lengths": [8192, 32768, 65536, 131072],
+  "gate_thresholds": {
+    "min_effective_speed_ratio": 2.0,
+    "min_tool_success_rate": 0.95,
+    "max_silent_arg_corruption": 0,
+    "allow_patch_regression": false
+  }
+}

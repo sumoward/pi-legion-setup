@@ -137,7 +137,8 @@ def summarize_attempts(events):
     successes = len({row["task_id"] for row in rows if row["outcome"] == "success"})
     cost = _sum_known(row["actual_cost_usd"] for row in rows)
     kimi = _sum_known(
-        2 * row["input_tokens"] + 10 * row["output_tokens"]
+        2 * (row["input_tokens"] + (row["cache_read_tokens"] or 0) + (row["cache_write_tokens"] or 0))
+        + 10 * row["output_tokens"]
         for row in rows if row["input_tokens"] is not None and row["output_tokens"] is not None
     )
     return {

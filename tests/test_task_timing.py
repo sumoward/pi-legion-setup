@@ -70,11 +70,16 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(report["attempts_with_known_cost"], 2)
         self.assertEqual(report["actual_cost_usd"], 0.04)
         self.assertEqual(report["cost_per_successful_task_usd"], 0.04)
-        self.assertEqual(report["uncached_kimi_counterfactual_usd"], 0.00055)
+        self.assertEqual(report["uncached_kimi_counterfactual_usd"], 0.00074)
         self.assertEqual(report["phase_times"]["total_ms"], {"p50": 10, "p95": 20})
         self.assertEqual(report["phase_times"]["tool_time_ms"], {"p50": None, "p95": None})
         self.assertEqual(events[1]["cache_read_tokens"], 75)
         self.assertEqual(events[1]["cache_write_tokens"], 20)
+
+    def test_uncached_kimi_includes_cache_reads_and_writes(self):
+        row = timing.build_attempt_event("cached", 1, input_tokens=10, output_tokens=3,
+                                         cache_read_tokens=90, cache_write_tokens=15)
+        self.assertEqual(timing.summarize_attempts([row])["uncached_kimi_counterfactual_usd"], 0.00026)
 
     def test_report_no_samples_or_success(self):
         report = timing.summarize_attempts([])

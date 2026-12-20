@@ -3,7 +3,7 @@
 .SYNOPSIS
     Step 03: Idempotently configures Windows & WSL models.json, model-fallback.json,
     safety rules & local extensions (UTF-8 no BOM, LF), installs tmux/git/curl/openssh/Node/Pi
-    in WSL2 Ubuntu, installs audited Pi npm extensions, configures Muse SSH pubkey, and
+    in WSL2 Ubuntu, installs pinned Pi npm extensions, configures SSH only when explicitly requested, and
     verifies WSL -> Windows Ollama connectivity (ONE Ollama on Windows, no duplicate).
 .PARAMETER WindowsOnly
     Only validate/write Windows Pi configs & extensions and skip WSL steps.
@@ -16,6 +16,7 @@
 param(
     [switch]$WindowsOnly,
     [switch]$SkipNpmExtensions,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
     [string]$PiVersion = "1.10.0"
 )
 
@@ -26,6 +27,7 @@ $RepoRoot  = Split-Path -Parent $ScriptDir
 
 Refresh-SessionPath
 Write-StepHeader "03-wsl-pi-tmux-ssh.ps1 — Models, Extensions, WSL Pi, tmux & SSH"
+$extensionPins = @("@erikenz/pi-model-fallback@0.1.1", "@gotgenes/pi-permission-system@54.1.0")
 
 # -------------------------------------------------------------------------
 # 1. Windows Pi models.json, model-fallback.json, safety rules & local extensions (UTF-8 NO BOM)
@@ -93,9 +95,12 @@ if (Test-Path $extSrcDir) {
 # Optional idempotent Windows npm extension install (audited packages only)
 if (-not $SkipNpmExtensions -and (Get-Command pi -ErrorAction SilentlyContinue)) {
     $winInstalled = (& pi list 2>&1) -join "`n"
-    foreach ($pkg in @("@erikenz/pi-model-fallback", "@gotgenes/pi-permission-system")) {
+    foreach ($pkg in $extensionPins) {
+        $packageName = $pkg.Substring(0, $pkg.LastIndexOf("@"))
         if ($winInstalled -match [regex]::Escape($pkg)) {
             Write-CheckResult -Name "Win Pi ext: $pkg" -Status "PASS" -Detail "Already installed"
+        } elseif ($winInstalled -match [regex]::Escape($packageName)) {
+            throw "Unpinned or different Windows Pi extension $packageName. Review and migrate it before running setup."
         } else {
             & pi install "npm:$pkg"
             if ($LASTEXITCODE -eq 0) {
@@ -127,40 +132,27 @@ if (-not (Test-WslUbuntuInitialized)) {
 Write-CheckResult -Name "WSL Distro" -Status "PASS" -Detail $distro
 
 # -------------------------------------------------------------------------
-# 3. Detect WSL -> Windows Ollama URL (mirrored localhost first, then NAT host IP)
+# 3. Probe the mirrored loopback connection
 # -------------------------------------------------------------------------
-$ollamaUrl = "http://localhost:11434/v1"
-$probeCmd = @'
-if curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-  echo "OK:http://localhost:11434/v1"
-else
-  HOST_IP=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
-  if [ -n "$HOST_IP" ] && curl -fsS --max-time 3 "http://${HOST_IP}:11434/api/tags" >/dev/null 2>&1; then
-    echo "OK:http://${HOST_IP}:11434/v1"
-  else
-    echo "FAIL:${HOST_IP:-unknown}"
-  fi
-fi
-'@
-$probeOut = ((Invoke-WslBash -Distro $distro -Script $probeCmd -LoginShell 2>&1) | Select-Object -Last 1).ToString().Trim()
-
-if ($probeOut -like "OK:*") {
-    $ollamaUrl = $probeOut.Substring(3)
-    Write-CheckResult -Name "WSL -> Ollama" -Status "PASS" -Detail "Reachable at $ollamaUrl (single Windows Ollama)"
+$probeCmd = 'curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1'
+Invoke-WslBash -Distro $distro -Script $probeCmd -LoginShell
+if ($LASTEXITCODE -eq 0) {
+    Write-CheckResult -Name "WSL -> Ollama" -Status "PASS" -Detail "Reachable on 127.0.0.1:11434"
 } else {
-    Write-CheckResult -Name "WSL -> Ollama" -Status "WARN" -Detail "Not reachable yet ($probeOut). Defaulting models.json to $ollamaUrl."
-    Write-Host "  TIP: Enable mirrored networking in %USERPROFILE%\.wslconfig (see config\wslconfig.example)," -ForegroundColor Yellow
-    Write-Host "       OR set Windows user env OLLAMA_HOST=0.0.0.0:11434, restart Ollama, and allow Private firewall port 11434." -ForegroundColor Yellow
+    Write-CheckResult -Name "WSL -> Ollama" -Status "WARN" -Detail "Loopback probe failed. Start Ollama and verify mirrored networking; do not add a network listener."
 }
 
 # -------------------------------------------------------------------------
-# 4. Install WSL packages, Node.js (if missing), Pi (pinned), Muse SSH key
+# 4. Install WSL packages, Pi (pinned) and optional SSH access
 # -------------------------------------------------------------------------
-# Muse SSH PUBLIC key only (no private keys or secrets; override via $env:PI_SSH_PUBKEY)
-$musePubKey = if ($env:PI_SSH_PUBKEY) {
-    $env:PI_SSH_PUBKEY.Trim()
-} else {
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMbjenV34JLL46vgve3xIN2HZGLIKLyepFKhJjYDElUT hatch"
+# Explicit opt-in via a reviewed SSH public key; never accept private key material.
+$sshKeyB64 = ''
+if ($env:PI_SSH_PUBKEY) {
+    $sshKey = $env:PI_SSH_PUBKEY.Trim()
+    if ($sshKey -notmatch '\Assh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\r\n]+)?\z') {
+        throw 'PI_SSH_PUBKEY must contain one ssh-ed25519 public key.'
+    }
+    $sshKeyB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sshKey))
 }
 $skipNpmFlag = if ($SkipNpmExtensions) { "1" } else { "0" }
 
@@ -170,19 +162,18 @@ set -euo pipefail
 echo "[WSL] Updating apt & installing core packages..."
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  tmux git curl openssh-server jq ripgrep fd-find ca-certificates gnupg
+  tmux git curl jq ripgrep fd-find ca-certificates gnupg
 
-# Ensure native Linux Node.js >= 20 is installed inside WSL (avoid slow /mnt/c Windows node)
+# Require native WSL Node before installing Pi.
 NODE_BIN="$(command -v node || true)"
-if [ -z "$NODE_BIN" ] || [[ "$NODE_BIN" == /mnt/* ]] || [ "$(node -v | sed 's/^v//' | cut -d. -f1)" -lt 20 ]; then
-  echo "[WSL] Installing Node.js 22 LTS..."
-  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
+if [ -z "$NODE_BIN" ] || [[ "$NODE_BIN" == /mnt/* ]] || ! command -v npm >/dev/null; then
+  echo "[WSL] Install the reviewed native Node.js and npm versions before setup." >&2
+  exit 1
 fi
 
 # Configure user-local npm global prefix so npm -g needs no sudo
 mkdir -p "$HOME/.npm-global/bin"
-export PATH="$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:$PATH"
+export PATH="$HOME/.npm-global/bin:$PATH"
 hash -r
 npm config set prefix "$HOME/.npm-global"
 if ! grep -q '\.npm-global/bin' "$HOME/.bashrc" 2>/dev/null; then
@@ -212,9 +203,12 @@ mkdir -p "$HOME/.pi/agent/extensions" \
 # Idempotently install audited Pi npm extensions unless skipped
 if [ "__SKIP_NPM_EXT__" != "1" ]; then
   INSTALLED_EXT="$("$HOME/.npm-global/bin/pi" list 2>&1 || true)"
-  for pkg in "@erikenz/pi-model-fallback" "@gotgenes/pi-permission-system"; do
+  for pkg in __EXTENSION_PINS__; do
     if printf '%s' "$INSTALLED_EXT" | grep -qF "$pkg"; then
       echo "[WSL] Pi extension already installed: $pkg"
+    elif printf '%s' "$INSTALLED_EXT" | grep -qF "${pkg%@*}"; then
+      echo "[WSL] Unpinned or different Pi extension ${pkg%@*}. Review and migrate it before running setup." >&2
+      exit 1
     else
       echo "[WSL] Installing audited Pi extension: $pkg"
       "$HOME/.npm-global/bin/pi" install "npm:$pkg" || echo "[WARN] Could not install $pkg right now"
@@ -222,28 +216,27 @@ if [ "__SKIP_NPM_EXT__" != "1" ]; then
   done
 fi
 
-# Configure Muse SSH public key idempotently
-mkdir -p "$HOME/.ssh"
-chmod 700 "$HOME/.ssh"
-touch "$HOME/.ssh/authorized_keys"
-chmod 600 "$HOME/.ssh/authorized_keys"
-MUSE_KEY='__MUSE_PUB_KEY__'
-if [ -n "$MUSE_KEY" ] && ! grep -qxF "$MUSE_KEY" "$HOME/.ssh/authorized_keys"; then
-  echo "$MUSE_KEY" >> "$HOME/.ssh/authorized_keys"
-  echo "[WSL] Added SSH public key."
-else
-  echo "[WSL] SSH public key already present."
+# Do not install or start SSH for local-only setup.
+if [ -n '__SSH_KEY_B64__' ]; then
+  SSH_KEY="$(printf '%s' '__SSH_KEY_B64__' | base64 -d)"
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+  mkdir -p "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  touch "$HOME/.ssh/authorized_keys"
+  chmod 600 "$HOME/.ssh/authorized_keys"
+  if ! grep -qxF -- "$SSH_KEY" "$HOME/.ssh/authorized_keys"; then
+    printf '%s\n' "$SSH_KEY" >> "$HOME/.ssh/authorized_keys"
+  fi
+  sudo service ssh start
 fi
-
-# Start SSH service (idempotent)
-sudo service ssh start || true
 
 echo "[WSL] Done: user=$(whoami) host=$(hostname) node=$(node -v) pi=$(pi --version) tmux=$(tmux -V)"
 '@
 
 $wslSetupScript = $wslSetupTemplate.
     Replace('__PI_VERSION__', $PiVersion).
-    Replace('__MUSE_PUB_KEY__', $musePubKey).
+    Replace('__SSH_KEY_B64__', $sshKeyB64).
+    Replace('__EXTENSION_PINS__', ($extensionPins -join ' ')).
     Replace('__SKIP_NPM_EXT__', $skipNpmFlag)
 
 Invoke-WslBash -Distro $distro -Script $wslSetupScript -LoginShell
@@ -255,7 +248,7 @@ if ($LASTEXITCODE -ne 0) {
 # 5. Write WSL models.json, model-fallback.json, damage-control-rules.yaml & extensions/*.ts (LF, no BOM)
 # -------------------------------------------------------------------------
 $wslTemplatePath = Join-Path $RepoRoot "config\models.wsl.json"
-$wslModelsJson = ([System.IO.File]::ReadAllText($wslTemplatePath)) -replace "http://localhost:11434/v1", $ollamaUrl
+$wslModelsJson = [System.IO.File]::ReadAllText($wslTemplatePath)
 $wslModelsJsonLF = $wslModelsJson -replace "`r`n", "`n"
 $null = $wslModelsJsonLF | ConvertFrom-Json
 
@@ -264,7 +257,7 @@ $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($wslModel
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to write WSL ~/.pi/agent/models.json"
 }
-Write-CheckResult -Name "WSL models.json" -Status "PASS" -Detail "Written to ~/.pi/agent/models.json (baseUrl: $ollamaUrl, UTF-8 no BOM)"
+Write-CheckResult -Name "WSL models.json" -Status "PASS" -Detail "Written to ~/.pi/agent/models.json (127.0.0.1:11434, UTF-8 no BOM)"
 
 if (Test-Path $fallbackSrc) {
     $fbLF = ([System.IO.File]::ReadAllText($fallbackSrc)) -replace "`r`n", "`n"

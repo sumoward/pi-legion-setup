@@ -2,7 +2,7 @@
   "$schema": "https://pi.dev/schemas/models.schema.json",
   "providers": {
     "ollama": {
-      "baseUrl": "http://localhost:11434/v1",
+      "baseUrl": "http://127.0.0.1:11434/v1",
       "api": "openai-completions",
       "apiKey": "ollama",
       "compat": {

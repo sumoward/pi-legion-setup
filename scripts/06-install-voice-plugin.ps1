@@ -6,7 +6,7 @@
 .DESCRIPTION
     Copies version-controlled source files from plugins/pi-swarm-voice/ into the target
     Antigravity plugin folder, resolves the local Bun executable path in mcp_config.json
-    (UTF-8 no BOM, LF), runs `bun install` (if needed) + `bun run build`, and runs unit tests.
+    (UTF-8 no BOM, LF), runs a frozen dependency install + `bun run build`, and runs unit tests.
 .PARAMETER TargetDir
     Destination plugin directory (default: %USERPROFILE%\.gemini\config\plugins\pi-swarm-voice).
 .PARAMETER SkipBuild
@@ -90,11 +90,9 @@ if (-not $bunCmd) {
 
 Push-Location $TargetDir
 try {
-    if (-not (Test-Path (Join-Path $TargetDir "node_modules"))) {
-        Write-Host "Installing pi-swarm-voice dependencies via bun install..." -ForegroundColor Cyan
-        & bun install --frozen-lockfile
-        if ($LASTEXITCODE -ne 0) { throw "bun install failed with exit code $LASTEXITCODE" }
-    }
+    Write-Host "Installing pi-swarm-voice dependencies from bun.lock..." -ForegroundColor Cyan
+    & bun install --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "bun install failed with exit code $LASTEXITCODE" }
 
     & bun run build
     if ($LASTEXITCODE -ne 0) { throw "bun run build failed with exit code $LASTEXITCODE" }

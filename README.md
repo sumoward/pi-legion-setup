@@ -4,9 +4,11 @@ I built this because I wanted the power of several AI coding agents working in p
 
 Give it a job and a lead agent breaks it down and delegates. Workers build and review in separate git worktrees so they cannot trample each other. A shell pane runs the tests. I stay the human in charge — I approve the merge, I set the budget, and I can see exactly what each agent did and what it cost.
 
-**Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports a move to Basalt and Herdr on the Legion, with Ollama and tmux kept for rollback. Current live state is unverified. The installation steps and command examples below still describe the repository's Ollama/tmux setup; they do not reproduce the Basalt/Herdr deployment.
+**Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as the Legion defaults, with Ollama and tmux kept for rollback. Current live state is unverified. The stock installer below provisions the Ollama/tmux layout, not the Basalt/Herdr deployment. See the [Legion acceptance and upgrade runbook](docs/LEGION-HARDENING-RUNBOOK.md) before changing an existing installation.
 
 ## Watch the swarm running
+
+The animation and walkthrough are illustrative, not evidence of current Legion state.
 
 ![Pi Legion Swarm — animated preview](docs/assets/swarm-animated-preview.gif)
 
@@ -17,7 +19,7 @@ https://github.com/user-attachments/assets/e833c153-4536-498b-aa95-339985ed296a
 ## Why I built it this way
 
 - **Parallel, not serial.** One agent planning, two building and reviewing, one verifying — at the same time, in isolated worktrees, instead of one agent doing everything slowly in a single thread.
-- **Local first, cloud when it earns it.** A single Ollama on my machine runs local Qwen models for free. Kimi is there for heavier work, with automatic fallback — and a `/free` mode that keeps everything local and costs nothing.
+- **Local first, cloud only by choice.** Basalt or Ollama runs local Qwen models. The supported fail-closed Free Mode launcher is `python3 wsl/pi_local.py basalt` (or `ollama`); the legacy `/free` hook is model selection, not network isolation.
 - **One model server, no duplication.** Pi runs in WSL2 (or natively on Linux) and talks to one Ollama instance. No second install, no duplicate model downloads, no wasted VRAM.
 - **I can see it and stop it.** The whole swarm lives in a four-pane tmux wall — lead, worker1, worker2, shell — plus a voice/control dashboard. No hidden agents doing hidden things.
 - **Guardrails by design.** The lead plans and delegates; it cannot edit code itself. Budget caps, secret-read blocking and a human-only merge gate are enforced, not just promised.
@@ -36,6 +38,20 @@ That is the value: a small AI team on my own hardware, working in parallel, cost
 None of this is radical, and that is the point. I combined good, open, inspectable tools in a way that suits how I work, rather than betting on one closed product. If a better model or harness appears, I swap that piece and keep the rest.
 
 ## Architecture
+
+Windows runs the GPU services on IPv4 loopback: Basalt `127.0.0.1:8080`, Ollama
+`127.0.0.1:11434`, and Whisper `127.0.0.1:8765`, as residency permits. WSL runs Pi
+and the panes, using mirrored networking without opening a LAN port. The
+**lead** plans and delegates, **worker1** builds in its own worktree,
+**worker2** independently reviews in another, the **shell** runs checks, and
+**Brian** decides what merges. Herdr is the reported Legion terminal; the
+stock launch/dispatch scripts below are tmux-only.
+
+The [backend profile switch](docs/BACKEND-PROFILE-RUNBOOK.md) manages Basalt-only
+and Ollama 9B + Whisper rollback. The [VRAM scheduler](docs/VRAM-SCHEDULER-RUNBOOK.md)
+adds explicit residency modes and local evidence. [Strata](docs/STRATA-TRIAL-RUNBOOK.md)
+is a separate pinned, opt-in trial, not an automatic fallback. The diagram
+shows the **stock Ollama/tmux layout**, including its optional paid route.
 
 ```mermaid
 flowchart LR
@@ -88,7 +104,7 @@ sequenceDiagram
     CLI->>Human: merged into main
 ```
 
-- **Windows Pi (`1.10.0`)** = Direct desktop chat interface with **`Win+H`** voice typing, connected to local Ollama (`qwen3.5:9b` daily / `qwen3.8:27b` heavy), Kimi-first failover (`fallback/builder`), and one-command local-only **Free Mode** (`/free` -> `fallback/free`).
+- **Windows Pi (`1.10.0`)** = Direct desktop chat, with **`Win+H`** as a separate OS dictation option. Native Pi and the optional Kimi-first route (`fallback/builder`) are not isolated; launch fail-closed Free Mode through WSL.
 - **WSL2 Ubuntu Pi + `tmux`** = 4-pane multi-agent swarm (`~/pi-swarm.sh`: `lead`, `worker1`, `worker2`, `shell` + `ops`) with immutable `@pi_role` pane tagging, engine-enforced orchestrator mode on `lead` (`--exclude-tools write,edit` + `PI_LEAD_STRICT=1`; opt-out `PI_LEAD_ALLOW_EDITS=1`), real git worktrees (`~/code/.worktrees/`), pre-dispatch checkpoint tags, and atomic v2 `.swarm/<task-id>.json` state files.
 - **ONE Ollama, on Windows** (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) — shared into WSL2 over mirrored networking (no second Ollama install, no duplicate 17 GB downloads) with a 12 GB VRAM admission guard (`check-vram`).
 - **Local Whisper Dictation (`127.0.0.1:8765`)** — Resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
@@ -99,11 +115,13 @@ sequenceDiagram
 
 ## One-Click Setup (`RUN-ALL.bat`)
 
-Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShell). All steps are **idempotent** and safe to re-run:
+On a fresh setup, provision the reviewed native WSL Node/npm and Windows
+Ollama releases first. Then run **[RUN-ALL.bat](RUN-ALL.bat)** (or
+`.\RUN-ALL.ps1` in PowerShell). Back up before rerunning on an existing host:
 
 1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale (redacted), and BOM diagnostics.
 2. `scripts/02-install-wsl-ubuntu.ps1` — Self-elevates via UAC **only** if Ubuntu is missing. Restart if asked, launch Ubuntu once to create your non-root Linux user, then re-run `RUN-ALL.bat`.
-3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL `models.json`, `model-fallback.json`, `damage-control-rules.yaml`, and `extensions/local-templates/*.ts` (**UTF-8 without BOM, LF**); installs `tmux`/`git`/`curl`/`openssh-server`/Node/pinned Pi `1.10.0`, creates `~/code`, installs audited npm extensions (`-SkipNpmExtensions` to skip), configures SSH public key, and probes WSL -> Windows Ollama.
+3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL Pi config and local extensions, installs Ubuntu packages and pinned Pi `1.10.0`, optionally installs the pinned npm extensions (`-SkipNpmExtensions` to skip), and probes mirrored Ollama loopback. SSH setup is opt-in via `PI_SSH_PUBKEY`.
 4. `scripts/04-tmux-launcher.ps1` — Deploys `~/pi-swarm.sh`, `~/pi-worktree.sh`, `~/pi-github-dispatch.sh`, `~/pi-supervisor.sh`, `~/.tmux.conf`, `model-fallback.json`, `damage-control-rules.yaml`, local `.ts` extensions, and systemd user units (`-EnableSupervisorTimer` to enable timer).
 5. `scripts/05-verify.ps1` — End-to-end verification checklist (including extensions & `model-fallback.json`); writes a secret-free summary to `output.txt`.
 6. *(Optional)* `scripts/06-install-voice-plugin.ps1` — Syncs, builds, and tests `plugins/pi-swarm-voice/` into `~/.gemini/config/plugins/pi-swarm-voice` while preserving `data/state.json`.
@@ -115,8 +133,8 @@ Double-click **[RUN-ALL.bat](RUN-ALL.bat)** (or run `.\RUN-ALL.ps1` in PowerShel
 I also run this natively on Linux, with no Windows or WSL involved:
 
 ```bash
-./linux/setup.sh --check
-./linux/setup.sh
+bash linux/setup.sh --check
+bash linux/setup.sh
 ~/pi-swarm.sh start
 ```
 
@@ -190,6 +208,8 @@ Environment overrides supported across scripts:
 ## Documentation & GitHub Wiki
 
 - **[Backend profile and Free Mode runbook](docs/BACKEND-PROFILE-RUNBOOK.md)** — Switch Basalt/Ollama, verify isolated Pi, and restore Whisper on rollback.
+- **[Legion acceptance and upgrade](docs/LEGION-HARDENING-RUNBOOK.md)** — Fresh setup, config backup/restore, migration + re-benchmark, and evidence to collect.
+- **[Supply-chain and security audit](docs/SUPPLY-CHAIN.md)** — What is pinned, what Muse must verify on the host, and settings for Brian.
 - **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
 - **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
 
@@ -197,7 +217,7 @@ Treat [`docs/wiki/`](docs/wiki/) as the source of truth if the published wiki la
 
 ## Run the CI tests locally
 
-With Node.js 22, Python 3.12, and Bun 1.5.0:
+With Node.js 22.24.0, Python 3.12.16, and Bun 1.5.0:
 
 ```bash
 npm ci

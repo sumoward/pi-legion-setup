@@ -6,9 +6,18 @@ CHECK=0; YES=0; SKIP_OLLAMA=0; PI_VERSION="${PI_VERSION:-1.10.0}"
 for a in "$@"; do case "$a" in
   --check) CHECK=1;; --yes|-y) YES=1;; --skip-ollama) SKIP_OLLAMA=1;;
   -h|--help) sed -n '2,4p' "$0"; exit 0;; *) echo "Unknown option: $a" >&2; exit 2;; esac; done
+if [[ ! "$PI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "PI_VERSION must be an exact x.y.z release." >&2; exit 2
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PI_PREFIX="$HOME/.npm-global"
 say(){ printf '%s\n' "$*"; }
 need(){ command -v "$1" >/dev/null 2>&1; }
+pinned_pi_installed(){
+  [ -f "$PI_PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" ] &&
+    [ -x "$PI_PREFIX/bin/pi" ] &&
+    [ "$("$PI_PREFIX/bin/pi" --version 2>/dev/null)" = "$PI_VERSION" ]
+}
 missing=()
 for c in git tmux curl node npm; do need "$c" || missing+=("$c"); done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -21,28 +30,31 @@ if [ "${#missing[@]}" -gt 0 ]; then
   else echo "No apt/dnf/pacman found; install git tmux curl node npm manually." >&2; exit 1; fi
 fi
 say "git: $(git --version)"; say "tmux: $(tmux -V)"; say "node: $(node --version)"
+if [ "$SKIP_OLLAMA" != 1 ] && ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+  say "Ollama is not reachable at 127.0.0.1:11434. Provision the reviewed release separately, or use --skip-ollama."
+  [ "$CHECK" = 1 ] || exit 1
+fi
 if [ "$CHECK" = 1 ]; then
-  need pi && say "pi: $(pi --version 2>/dev/null || echo present)" || say "pi: not installed (setup would install @earendil-works/pi-coding-agent@$PI_VERSION)"
-  curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1 && say "ollama: reachable at localhost:11434" || say "ollama: not reachable (setup can install it, or use --skip-ollama)"
+  pinned_pi_installed && say "pi: $PI_VERSION in $PI_PREFIX" ||
+    say "pi: setup would install @earendil-works/pi-coding-agent@$PI_VERSION in $PI_PREFIX"
   say "Check only: nothing changed."; exit 0
 fi
-mkdir -p "$HOME/.npm-global/bin" "$HOME/.pi/agent" "$HOME/code"
-export PATH="$HOME/.npm-global/bin:$PATH"
-npm config set prefix "$HOME/.npm-global"
+mkdir -p "$PI_PREFIX/bin" "$HOME/.pi/agent/extensions" "$HOME/code"
+export PATH="$PI_PREFIX/bin:$PATH"
+npm config set prefix "$PI_PREFIX"
 grep -q '.npm-global/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> "$HOME/.bashrc"
-if ! need pi || [ "$(pi --version 2>/dev/null || true)" != "$PI_VERSION" ]; then
+if ! pinned_pi_installed; then
   npm install -g "@earendil-works/pi-coding-agent@$PI_VERSION"
 fi
 # Swarm scripts (same orchestrator as the WSL path; it is plain bash + tmux)
 install -m 0755 "$ROOT/wsl/pi-swarm.sh" "$HOME/pi-swarm.sh"
 install -m 0755 "$ROOT/wsl/pi-worktree.sh" "$HOME/pi-worktree.sh"
-[ -f "$ROOT/config/models.wsl.json" ] && cp "$ROOT/config/models.wsl.json" "$HOME/.pi/agent/models.json"
-for f in model-fallback.json damage-control-rules.yaml; do
-  [ -f "$ROOT/config/$f" ] && cp "$ROOT/config/$f" "$HOME/.pi/agent/$f" || true
-done
-if [ "$SKIP_OLLAMA" != 1 ] && ! curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-  if need ollama; then say "Ollama installed but not responding; start it with: ollama serve"
-  else say "Installing Ollama (official installer)..."; curl -fsSL https://ollama.com/install.sh | sh; fi
+cp "$ROOT/config/models.wsl.json" "$HOME/.pi/agent/models.json"
+cp "$ROOT/config/model-fallback.json" "$HOME/.pi/agent/model-fallback.json"
+rules="$HOME/.pi/damage-control-rules.yaml"
+if [[ ! -e "$rules" && ! -L "$rules" ]]; then
+  cp "$ROOT/config/damage-control-rules.yaml" "$rules"
 fi
+cp "$ROOT"/extensions/local-templates/*.ts "$HOME/.pi/agent/extensions/"
 say "Done. Start the swarm with: ~/pi-swarm.sh start"
-say "Local-only free mode inside Pi: /free"
+say "Fail-closed local-only launch: python3 wsl/pi_local.py ollama"

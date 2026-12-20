@@ -3,8 +3,6 @@ import { WhisperProcessor, WhisperTranscriptResult } from "./whisper-processor.j
 import { ConsentDialog } from "./consent-dialog.js";
 import { OutputFormatter, FormatterResult } from "./output-formatter.js";
 import { BatchProcessor, BatchResult } from "./batch-processor.js";
-import { HashDedupeQueue } from "./hash-dedupe-queue.js";
-import { existsSync, readdir, stat as fsStat } from "fs";
 import { join } from "path";
 import { defaultConfig as DEFAULT_CONFIG, Config } from "./config.js";
 
@@ -103,143 +101,45 @@ export function displayActionItems(result: ExtractionResult): void {
 
 export interface BatchProcessOptions {
   watchDirectories?: string[];
+  outputDirectory?: string;
+  whisper?: WhisperProcessor;
 }
 
 export class MeetingRecorderSystem {
-  
-  private config: Partial<Config>;
-  private whisper: WhisperProcessor;
-  private actionItemExtractor: ActionItemExtractor;
-  private consentDialog: ConsentDialog;
-  private outputFormatter: OutputFormatter;
-  private hashDedupeQueue: HashDedupeQueue | null;
-  private watchDirectories: string[] = [];
-  
-  constructor(options?: Partial<BatchProcessOptions>) {
-    this.config = getConfig();
-    this.whisper = new WhisperProcessor();
-    this.actionItemExtractor = new ActionItemExtractor();
-    this.consentDialog = new ConsentDialog();
-    this.outputFormatter = new OutputFormatter();
-    this.hashDedupeQueue = null;
-    
-    if (options && options.watchDirectories) {
-      this.watchDirectories = options.watchDirectories || [];
-    }
-  }
-  
-  async init(): Promise<void> {
-    console.log("Initializing Meeting Recorder System...");
-    
-    // Initialize hash dedupe queue if enabled (use process env for simplicity)
-    const hashEnabled = process.env.MEETING_HASH_DEDUPE_ENABLED === "true";
-    if (hashEnabled) {
-      this.hashDedupeQueue = new HashDedupeQueue(1000);
-    }
-    
-    console.log("System initialized.");
+  private readonly batch: BatchProcessor;
+
+  constructor(options: BatchProcessOptions = {}) {
+    const config = getConfig();
+    this.batch = new BatchProcessor({
+      watchDirectories: options.watchDirectories ?? config.watchDirectories,
+      outputDirectory: options.outputDirectory ?? config.outputDirectory,
+      hashDedupeEnabled: config.hashDedupeEnabled,
+      whisper: options.whisper,
+    });
   }
 
-  async processWatchDirectories(): Promise<BatchResult> {
-    const results: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
-    
-    console.log(`Processing watch directories:`);
-    for (const dir of this.watchDirectories) {
-      console.log(`  - ${dir}`);
-    }
-    
-    if (!this.hashDedupeQueue) {
-      console.log("Hash deduplication disabled in current run.");
-    }
+  init(): Promise<void> {
+    return this.batch.init();
+  }
 
-    for (const dir of this.watchDirectories) {
-      if (!existsSync(dir)) continue;
-      
-      const entries = await this.readDirectoryEntries(dir);
-      // Filter to only include valid audio files (non-null entries)
-      const audioFiles = entries.filter((e): e is NonNullable<typeof e> => !!e);
-      
-      console.log(`\nFound ${audioFiles.length} audio files in ${dir}:`);
-      
-      for (const file of audioFiles) {
-        try {
-          const fullPath = join(dir, file.name);
-          
-          console.log(`  ✓ Processing: ${file.name}`);
-          const transcript = await this.whisper.processFile(fullPath);
-          
-          results.processedFiles++;
-          results.totalDuration += transcript.duration;
-          results.transcripts.push(transcript);
-          
-        } catch (error) {
-          console.error(`  ✗ Error processing ${file.name}:`, error);
-        }
-      }
-    }
-    
-    return results;
+  processWatchDirectories(): Promise<BatchResult> {
+    return this.batch.processWatchDirectories();
   }
 
   async handleDictationMode(): Promise<void> {
     console.log("\n=== Dictation Mode ===");
     // In actual implementation, would await transcription first
   }
-
-  private async readDirectoryEntries(dir: string): Promise<Array<{name: string; stats?: any}>> {
-    const entries: Array<{name: string; stats?: any}> = [];
-    
-    return new Promise((resolve) => {
-      readdir(dir, (error, filenames) => {
-        if (error) {
-          resolve(entries);
-          return;
-        }
-        
-        for (const file of filenames) {
-          fsStat(join(dir, file), (err, stats) => {
-            if (!err) entries.push({ name: file, stats });
-            
-            if (entries.length === filenames.length) {
-              resolve(entries);
-            } else {
-              // Wait for more stats to complete before resolving
-              setTimeout(() => this.readDirectoryEntries(dir).then(resolve), 50);
-            }
-          });
-        }
-      });
-    });
-  }
-
-  private isAudioFile(entry: {name: string; stats?: any}): boolean {
-    if (!entry) return false;
-    
-    const name = entry.name.toLowerCase();
-    const validExtensions = [".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".wma", ".webm", ".mka"];
-    
-    if (name.endsWith(".mkv") || name.endsWith(".avi")) return false;
-    
-    // Check file extension first, then fallback to stats check
-    const ext = name.slice((name.lastIndexOf(".") - 1 >>> 0) + 2);
-    return validExtensions.includes("." + ext) || 
-           name.startsWith("audio") || 
-           entry.stats?.size && entry.stats.size < 10 * 1024 * 1024;
-  }
-
 }
 
-export function getConfig(): Partial<Config> {
-  const config: Partial<Config> = DEFAULT_CONFIG;
-  
+export function getConfig(): Config {
+  const config = { ...DEFAULT_CONFIG };
   if (process.env.MEETING_WHISPER_MODEL) {
-    config.whisperModel = process.env.MEETING_WHISPER_MODEL as string;
+    config.whisperModel = process.env.MEETING_WHISPER_MODEL;
   }
-  
   if (process.env.MEETING_HASH_DEDUPE_ENABLED !== undefined) {
     config.hashDedupeEnabled = process.env.MEETING_HASH_DEDUPE_ENABLED === "true";
   }
-  
   return config;
 }
 

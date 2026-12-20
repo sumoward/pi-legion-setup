@@ -19,7 +19,7 @@ All four core guardrails are self-authored, zero-dependency TypeScript extension
    - Enforces per-task budget caps (`PI_BUDGET_CAP_USD=0.50` default; `$0.00` blocks paid cloud calls while allowing `$0` local Ollama), logs every turn to `~/pi-logs/cost-ledger.jsonl`, and atomically syncs shared spend to `.swarm/<task-id>.json` so `lead` and `worker2` share one cap.
 2. **Free Mode (`free-mode.ts`)**
    - `/free` (or `/free on|off|status` / `PI_FREE_MODE=1`) forces local-only Ollama execution (`fallback/free` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`).
-   - Hard-blocks Moonshot and all cloud providers across `model_select`, `before_agent_start`, and `before_provider_request`, displays a `FREE $0` badge, and logs `$0` turns to `~/.pi/agent/free-mode-cost.jsonl`.
+   - Selects the local-only fallback, displays a `FREE $0` badge, and logs `$0` turns to `~/.pi/agent/free-mode-cost.jsonl`. The hooks are guardrails, not a network boundary: Pi 1.10.0 catches request-hook exceptions, so a throw cannot be relied on to cancel a cloud call. Keep paid providers out of local-only configurations.
 3. **Purpose Gate (`purpose-gate.ts`)**
    - Reads `PI_PURPOSE` from `~/pi-swarm.sh` or `/purpose <goal>` and pins the declared purpose to the system prompt (`PI_PURPOSE_GATE=1` enables strict tool gating).
 4. **Tilldone (`tilldone.ts`)**

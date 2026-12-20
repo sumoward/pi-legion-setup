@@ -1,27 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
 describe('Omniarchy VoxType Paste Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('should handle paste message with token auth', async () => {
     const authTokens: string[] = [
       'valid-token-12345',
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
     ];
-
-    // Simulate paste request with valid token
-    vi.mock('fs', async () => {
-      return {
-        readFileSync: vi.fn((path: string) => {
-          if (path === '/config/token_auth') {
-            return JSON.stringify({ allowed_tokens: authTokens });
-          }
-          return '';
-        }),
-      };
-    });
 
     // Valid authentication should proceed
     expect(authTokens).toContain('valid-token-12345');
@@ -30,17 +14,6 @@ describe('Omniarchy VoxType Paste Handler', () => {
   it('should reject paste message with invalid token', async () => {
     const authTokens: string[] = ['valid-token-12345'];
     
-    vi.mock('fs', async () => {
-      return {
-        readFileSync: vi.fn((path: string) => {
-          if (path === '/config/token_auth') {
-            return JSON.stringify({ allowed_tokens: authTokens });
-          }
-          return '';
-        }),
-      };
-    });
-
     const requestToken = 'invalid-token';
     expect(authTokens).not.toContain(requestToken);
   });
@@ -112,14 +85,6 @@ describe('Omniarchy VoxType Paste Handler', () => {
   it('should write logs to configured path', async () => {
     const logPath: string = '/logs/voxtype.log';
     
-    // Mock writing to log file
-    vi.mock('fs', async () => {
-      return {
-        writeFile: vi.fn(),
-        writeFileSync: vi.fn(),
-      };
-    });
-
     expect(logPath).toBe('/logs/voxtype.log');
   });
 

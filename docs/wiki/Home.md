@@ -2,6 +2,8 @@
 
 Welcome to the operational wiki for **Pi Legion Setup** — a self-owned, audit-first multi-agent coding swarm running on Windows 11 + WSL2 Ubuntu + `tmux`, backed by **one Windows Ollama instance** (`qwen3.5:9b` / `qwen3.8:27b`), Kimi-first automatic failover (`fallback/builder`), engine-enforced `lead` delegation (`--exclude-tools write,edit`), one-command `$0.00` **Free Mode** (`/free` -> `fallback/free`), and the bundled **Pi Swarm Voice** MCP App (`plugins/pi-swarm-voice/`).
 
+These guides describe the repo's stock Ollama/tmux setup. The [20 Dec deployment record](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as Legion defaults, with Ollama and tmux retained for rollback. Current live state is unverified.
+
 ## Architecture at a Glance
 
 ```mermaid

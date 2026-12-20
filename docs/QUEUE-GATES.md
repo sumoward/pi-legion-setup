@@ -25,23 +25,16 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 
 ## 3. Current Queue Status
 
-| Item | Artifact                      | Branch                                                                                   | Status   | Notes                                                                                        |
-|------|-------------------------------|------------------------------------------------------------------------------------------|----------|------------------------------------------------------------------------------------------------|
-| 2    | AGENTS.md                     | pi/dhh-push-agents                                                                       | DONE     | Commit ec73005                                                                                |
-| 3    | docs/QUEUE-GATES.md           | pi/dhh-push-gates                                                                        | DONE     | Commit 1c22648                                                                                 |
-| 4    | collectors                    | pi/dhh-push-collectors                                                                   | DONE     | Commit 4a3a4df                                                                                 |
-| 5    | herdr plan                    | pi/dhh-push-herdr                                                                        | DONE     | Commit 25a5c24                                                                                 |
-| 6    | Prompt                         | pi/prompt6-omarchy-android-whisper-worker1 (0474211), pi/prompt6-omarchy-android-whisper-worker2 (36524c6) | BLOCKED | 6 type errors, 0.0.0.0 + fallback token print, fal.ai cloud refs, no device/offline/no-public-exposure evidence |
-
-### Item 6 Blocker Details
-- Typecheck FAILS: 6 errors remain
-- Bind address 0.0.0.0 with fallback token print detected
-- Worker2 config contains fal.ai cloud references (violates local-only rule)
-- No device/offline/no-public-exposure verification evidence collected
+| Work | Repository status | Remaining evidence |
+|------|-------------------|--------------------|
+| DHH rules, queue gates, Ollama collector, Herdr trial plan | On GitHub in `bf7f7e2` | Worker-branch SHAs are not part of the GitHub snapshot. |
+| Prompt 6: Omarchy and Android Whisper | Snapshot `2994367`; CI scan correction [PR #1](https://github.com/sumoward/pi-legion-setup/pull/1) merged in `87e8b35`. The abandoned worker drafts are not the implementation on main. | Omarchy paste, offline S24 dictation, phone-to-Legion, and live network exposure remain unverified. See [device steps](BRIAN-DEVICE-STEPS.txt). |
+| Prompt 7: Basalt | `a2f6b29` contains sample configs and [the reported trial and default decision](BASALT-DEFAULT-2026-12-20.md). | Current Legion state and raw benchmark data are unverified; this is not the formal Prompt 8 benchmark. |
+| Prompt 7B: Herdr | Same snapshot contains the launcher and [trial artifacts](../herdr-trial-evidence.txt). The handover reports adoption on the Legion; the checked-in swarm and installer still use tmux. | Verify the actual Herdr workspace, panes and tmux fallback on the Legion. |
 
 ## 4. Rules (Always Apply)
 
-- Free/local models only: ollama qwen3.5:9b, never silent cloud calls
+- Prefer free local models; Free Mode is local only. Never silently escalate to cloud.
 - Secrets never in files: use env vars, never commit secrets
 - No merge without human gate approval
 - Always show command + output before claims

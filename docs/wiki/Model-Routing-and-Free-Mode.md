@@ -11,11 +11,11 @@ Check failover state anytime with `/fallback` or clear cooldowns with `/fallback
 
 ## 2. Free Mode (`/free`)
 
-`extensions/local-templates/free-mode.ts` is a self-authored, zero-dependency Pi extension for guaranteed `$0` local-only runs:
+`extensions/local-templates/free-mode.ts` selects and checks the stock Ollama-only route:
 
 - **Commands**: `/free` (toggle), `/free on`, `/free off`, `/free status`.
-- **Headless / Swarm env var**: Set `PI_FREE_MODE=1` (or `PI_BUDGET_CAP_USD=0`) to enforce local-only execution on startup.
-- **Hard Cloud Block**: Intercepts `model_select`, `before_agent_start`, and `before_provider_request` to block Moonshot and all cloud providers while active.
+- **Headless / Swarm env var**: Set `PI_FREE_MODE=1` and choose the local-only `fallback/free` chain. `PI_BUDGET_CAP_USD=0` sets the budget; it does not enable the Free Mode extension.
+- **Limits**: Treat these hooks as guardrails, not a network boundary. Pi 1.10.0 catches request-hook exceptions and returns the payload, so do not rely on a throw to stop cloud traffic. Keep paid providers out of a local-only configuration. Stock Free Mode does not yet recognize Basalt.
 - **Visibility & Ledger**: Displays a `FREE $0` status badge and appends `$0` cost entries to `~/.pi/agent/free-mode-cost.jsonl`.
 
 ## 3. 12 GB VRAM Discipline & Admission Guard
@@ -31,6 +31,6 @@ One Windows native Ollama (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) se
 
 ## 4. Shared Cost Controls & Ledger
 
-- **Shared Per-Task Budget Cap**: `damage-control.ts` enforces `$0.50` per task in hybrid mode (`PI_BUDGET_CAP_USD=0.50`) and `$0.00` in Free Mode (`PI_BUDGET_CAP_USD=0`, blocking any paid cloud request or spend `> $0` while permitting `$0` Ollama turns).
+- **Shared Per-Task Budget**: `damage-control.ts` tracks paid turns and applies its tool gate at `PI_BUDGET_CAP_USD` (`$0.50` by default). Budget tracking is not a provider-side spend limit.
 - **Live Sync Across Panes**: Every `turn_end` appends to `~/pi-logs/cost-ledger.jsonl` and atomically updates `.cost` and `.workers[PI_ROLE].cost` in `~/code/.swarm/<task-id>.json` (and `<repo>/.swarm/<task-id>.json`), so `lead` and `worker2` share one cap across separate Pi processes.
 - **Secrets Hygiene**: `MOONSHOT_API_KEY` lives strictly in Windows User environment variables, forwards dynamically via `WSLENV=MOONSHOT_API_KEY` (with `/run/WSL/*_interop` auto-discovery over SSH/systemd), and is never stored on disk in WSL.

@@ -4,7 +4,7 @@
     "ollama": {
       "baseUrl": "http://localhost:11434/v1",
       "api": "openai-completions",
-      "apiKey": "<your-key-here>",
+      "apiKey": "ollama",
       "compat": {
         "supportsDeveloperRole": false,
         "supportsReasoningEffort": false
@@ -19,7 +19,7 @@
             "image"
           ],
           "contextWindow": 262144,
-          "maxTokens": "<your-key-here>",
+          "maxTokens": 32768,
           "cost": {
             "input": 0,
             "output": 0,
@@ -36,7 +36,7 @@
             "image"
           ],
           "contextWindow": 262144,
-          "maxTokens": "<your-key-here>",
+          "maxTokens": 32768,
           "cost": {
             "input": 0,
             "output": 0,
@@ -50,8 +50,8 @@
       "name": "Moonshot AI (Kimi)",
       "baseUrl": "https://api.moonshot.ai/v1",
       "api": "openai-completions",
-      "apiKey": "<your-key-here>",
-      "authHeader": "<your-key-here>",
+      "apiKey": "$MOONSHOT_API_KEY",
+      "authHeader": true,
       "models": [
         {
           "id": "kimi-k3.1-pro",
@@ -62,7 +62,7 @@
             "image"
           ],
           "contextWindow": 262144,
-          "maxTokens": "<your-key-here>",
+          "maxTokens": 32768,
           "cost": {
             "input": 0.6,
             "output": 2.5,
@@ -79,7 +79,7 @@
             "image"
           ],
           "contextWindow": 262144,
-          "maxTokens": "<your-key-here>",
+          "maxTokens": 32768,
           "cost": {
             "input": 0.3,
             "output": 1.2,
@@ -92,7 +92,7 @@
     "basalt": {
       "baseUrl": "http://127.0.0.1:8080/v1",
       "api": "openai-completions",
-      "apiKey": "<your-key-here>",
+      "apiKey": "basalt",
       "compat": {
         "supportsDeveloperRole": false,
         "supportsReasoningEffort": false
@@ -106,7 +106,7 @@
             "text"
           ],
           "contextWindow": 131072,
-          "maxTokens": "<your-key-here>",
+          "maxTokens": 32768,
           "cost": {
             "input": 0,
             "output": 0,

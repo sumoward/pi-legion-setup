@@ -22,6 +22,10 @@ WORKER1_MODEL="${PI_WORKER1_MODEL:-ollama/qwen3.5:9b}"
 WORKER2_MODEL="${PI_WORKER2_MODEL:-fallback/builder}"
 DEFAULT_MODEL="${PI_DEFAULT_MODEL:-fallback/builder}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
+DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
+if [[ ! "$DAILY_BUDGET_CAP" =~ ^[+-]?[0-9]*\.?[0-9]+([eE][+-]?[0-9]+)?$ ]]; then
+  DAILY_BUDGET_CAP=0
+fi
 MAX_PARALLEL="${PI_MAX_PARALLEL:-2}"
 
 if [[ "${PI_FREE_MODE:-0}" == "1" || "$BUDGET_CAP" =~ ^0+(\.0+)?$ ]]; then
@@ -417,7 +421,7 @@ pane_launch_cmd() {
   if [[ "$role" == "shell" ]]; then
     echo "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=shell; echo \"=== [SHELL] Tests & Lint | Task: $safe_task | Dir: $safe_dir ===\"; git status -sb 2>/dev/null || true; exec bash -l'"
   else
-    echo "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" ${free_flag} ${lead_env}; echo \"=== [${role^^}] Model: $safe_model | Task: $safe_task | Mode: $mode ===\"; exec pi --model \"$safe_model\" ${pi_extra_flags} --append-system-prompt \"$safe_prompt\"'"
+    echo "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$safe_task\" PI_ROLE=\"$role\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_flag} ${lead_env}; echo \"=== [${role^^}] Model: $safe_model | Task: $safe_task | Mode: $mode ===\"; exec pi --model \"$safe_model\" ${pi_extra_flags} --append-system-prompt \"$safe_prompt\"'"
   fi
 }
 
@@ -1010,7 +1014,7 @@ case "$cmd" in
     fi
 
     tmux new-window -t "$SESSION" -n "$win_name" -c "$wt_path" \
-      "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
+      "bash -lc '$key_guard export PATH=\"\$HOME/.npm-global/bin:\$PATH\" PI_TASK_ID=\"$task_id\" PI_PURPOSE=\"$safe_purpose\" PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\" ${free_env}; echo \"=== Agent: $win_name | Branch: pi/$task_id | Model: $safe_model ===\"; exec pi --model \"$safe_model\"'"
     tmux pipe-pane -t "$SESSION:$win_name" -o "cat >> '$log_file'"
     echo "[OK] Spawned $win_name in $wt_path (branch pi/$task_id, log: $log_file)"
     ;;

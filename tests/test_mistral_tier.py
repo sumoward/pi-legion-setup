@@ -222,6 +222,18 @@ class MistralTierTest(unittest.TestCase):
                                          env=env, text=True, capture_output=True)
                     self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_swarm_panes_forward_the_daily_budget(self):
+        script = (tier.ROOT / "wsl/pi-swarm.sh").read_text()
+        source = script.split("\ncreate_wall_session()", 1)[0]
+        invocation = '\npane_launch_cmd worker1 job ollama/qwen3.5:9b /prompt /work hybrid 0.50 purpose'
+        for value, expected in (("", "1.00"), ("0.25", "0.25"), ("invalid'budget", "0")):
+            with self.subTest(value=value):
+                result = subprocess.run(["bash", "-c", source + invocation],
+                                        env=dict(os.environ, HOME=str(self.out), PI_DAILY_BUDGET_CAP_USD=value),
+                                        check=True, capture_output=True, text=True)
+                self.assertIn(f'PI_DAILY_BUDGET_CAP_USD="{expected}"', result.stdout)
+        self.assertIn(r'PI_BUDGET_CAP_USD=\"$eff_budget\" PI_DAILY_BUDGET_CAP_USD=\"$DAILY_BUDGET_CAP\"', script)
+
 
 if __name__ == "__main__":
     unittest.main()

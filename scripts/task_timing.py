@@ -253,6 +253,10 @@ def _parse_basalt_json_metrics(body):
     for key in result:
         if (value := _number(metrics.get(key))) is not None:
             result[key] = value
+    accepted = result["draft_accepted_tokens"]
+    proposed = result["draft_proposed_tokens"]
+    if _number(metrics.get("draft_acceptance_rate")) is None and accepted is not None and proposed is not None:
+        result["draft_acceptance_rate"] = _number(accepted / proposed) if proposed > 0 else None
     return result
 
 

@@ -255,6 +255,12 @@ basalt_draft_proposed_tokens 8
                 Handler.content_type = "text/plain"
                 self.assertEqual(timing.fetch_basalt_metrics(base), result)
                 Handler.content_type = "application/json"
+                Handler.body = b'{"draft_accepted_tokens": 6, "draft_proposed_tokens": 8}'
+                self.assertEqual(timing.fetch_basalt_metrics(base)["draft_acceptance_rate"], 0.75)
+                Handler.body = b'{"draft_accepted_tokens": 6, "draft_proposed_tokens": 0}'
+                self.assertIsNone(timing.fetch_basalt_metrics(base)["draft_acceptance_rate"])
+                Handler.body = b'{"draft_accepted_tokens": 6, "draft_proposed_tokens": 8, "draft_acceptance_rate": 0.5}'
+                self.assertEqual(timing.fetch_basalt_metrics(base)["draft_acceptance_rate"], 0.5)
                 Handler.body = b"[]"
                 with self.assertRaisesRegex(ValueError, "expected a Basalt metrics JSON object"):
                     timing.fetch_basalt_metrics(base)

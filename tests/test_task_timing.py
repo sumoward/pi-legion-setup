@@ -163,6 +163,28 @@ basalt_draft_proposed_tokens 8
             self.assertIsNone(result[key])
         self.assertTrue(all(value is None for value in timing.parse_basalt_prometheus_metrics("").values()))
 
+    def test_exported_prefix_cache_and_speculative_aliases(self):
+        for cache, accepted, proposed in (
+            ("prefix_cache_hit_tokens", "draft_tokens_accepted", "draft_tokens_proposed"),
+            ("prefix_cache_hits_tokens", "spec_accepted_tokens", "spec_proposed_tokens"),
+            ("cache_hit_tokens", "speculative_accepted_tokens", "speculative_proposed_tokens"),
+        ):
+            with self.subTest(cache=cache):
+                result = timing.parse_basalt_prometheus_metrics(
+                    f"basalt_{cache}_total 16\nbasalt_{accepted}_total 6\nbasalt_{proposed}_total 8\n"
+                    "basalt_draft_acceptance_rate 0.25\n"
+                )
+                self.assertEqual(result["cached_prompt_tokens"], 16)
+                self.assertEqual(result["draft_accepted_tokens"], 6)
+                self.assertEqual(result["draft_proposed_tokens"], 8)
+                self.assertEqual(result["draft_acceptance_rate"], 0.75)
+                self.assertIsNone(result["prompt_tokens"])
+        for gauge in ("draft_acceptance_rate", "spec_acceptance_rate"):
+            result = timing.parse_basalt_prometheus_metrics(f"basalt_{gauge} 0.5\n")
+            self.assertEqual(result["draft_acceptance_rate"], 0.5)
+            self.assertIsNone(result["draft_accepted_tokens"])
+            self.assertIsNone(result["draft_proposed_tokens"])
+
     def test_fetch_loopback_and_refuse_redirect(self):
         class Handler(BaseHTTPRequestHandler):
             status = 200

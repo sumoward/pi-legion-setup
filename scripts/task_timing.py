@@ -211,15 +211,28 @@ def _summarize_basalt_samples(samples):
     queue = total / count if total is not None and count else (
         sum(gauges) / len(gauges) if gauges else None
     )
-    accepted = counter("basalt_draft_accepted_tokens")
-    proposed = counter("basalt_draft_proposed_tokens")
+    accepted = counter("basalt_draft_accepted_tokens", "basalt_draft_tokens_accepted",
+                       "basalt_spec_accepted_tokens", "basalt_speculative_accepted_tokens")
+    proposed = counter("basalt_draft_proposed_tokens", "basalt_draft_tokens_proposed",
+                       "basalt_spec_proposed_tokens", "basalt_speculative_proposed_tokens")
+    acceptance = None
+    if accepted is None or proposed is None:
+        for name in ("basalt_draft_acceptance_rate", "basalt_spec_acceptance_rate"):
+            if values := samples.get(name):
+                acceptance = _number(sum(values) / len(values))
+                break
+    elif proposed > 0:
+        acceptance = _number(accepted / proposed)
     return {
         "queue_wait_ms": _number(queue * 1000) if queue is not None else None,
-        "cached_prompt_tokens": counter("basalt_prompt_cache_hit_tokens", "basalt_cached_prompt_tokens"),
+        "cached_prompt_tokens": counter(
+            "basalt_prompt_cache_hit_tokens", "basalt_cached_prompt_tokens",
+            "basalt_prefix_cache_hit_tokens", "basalt_prefix_cache_hits_tokens", "basalt_cache_hit_tokens",
+        ),
         "prompt_tokens": counter("basalt_prompt_tokens"),
         "draft_accepted_tokens": accepted,
         "draft_proposed_tokens": proposed,
-        "draft_acceptance_rate": accepted / proposed if accepted is not None and proposed else None,
+        "draft_acceptance_rate": acceptance,
     }
 
 

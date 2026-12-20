@@ -33,7 +33,14 @@ if sys.argv[2] == "--headless":
         self.stub("tmux", """
 printf 'tmux %s\n' "$*" >> "$CALLS"
 case "$1" in
-  has-session) exit 1 ;;
+  has-session) [[ "${MOCK_OLLAMA_WALL:-}" == 1 ]] ;;
+  list-panes)
+    if [[ "$*" == *'#{@pi_local_profile}'* ]]; then
+      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nshell|\n'
+    else
+      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%4|shell\n'
+    fi
+    ;;
   new-session|split-window|new-window) echo %1 ;;
 esac
 """)
@@ -83,6 +90,15 @@ esac
                 self.assertNotIn("tmux new-session", commands)
                 self.assertNotIn("git ", commands)
                 self.assertNotIn("--headless", commands)
+
+    def test_reset_keeps_ollama_wall_without_an_explicit_override(self):
+        result = self.launch("pi-swarm.sh", "reset-wall", str(self.repo), "fresh", "all",
+                             PI_LOCAL_PROFILE="", MOCK_OLLAMA_WALL="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.calls.read_text()
+        self.assertIn("runner ollama --check", commands)
+        self.assertNotIn("runner basalt --check", commands)
+        self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 3)
 
     def test_github_host_git_and_headless_runner_have_separate_paths(self):
         result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="mock-dispatch")

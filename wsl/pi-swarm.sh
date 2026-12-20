@@ -134,6 +134,20 @@ check_wall_profiles() {
   done
 }
 
+tag_pane_profile() {
+  tmux set-option -p -t "$1" @pi_local_profile "$(requested_profile "$2" "$3" "$4")"
+}
+
+wall_reset_model() {
+  local role="$1" profile
+  profile="$(printf '%s\n' "$wall_profiles" | awk -F'|' -v role="$role" '$1 == role {print $2; exit}')"
+  case "$profile" in
+    basalt|ollama) ;;
+    *) profile="$LOCAL_PROFILE" ;;
+  esac
+  printf 'local/%s\n' "${PI_LOCAL_PROFILE:-$profile}"
+}
+
 usage() {
   cat <<'EOF'
 Pi Legion tmux Swarm Launcher & Orchestrator (WSL2 Ubuntu — ~/code ext4)
@@ -552,6 +566,9 @@ create_wall_session() {
   tmux set-option -p -t "$p_w1_id" @pi_role "worker1"
   tmux set-option -p -t "$p_w2_id" @pi_role "worker2"
   tmux set-option -p -t "$p_shell_id" @pi_role "shell"
+  tag_pane_profile "$p_lead_id" "$m_lead" "$mode" "$budget"
+  tag_pane_profile "$p_w1_id" "$m_w1" "$mode" "$budget"
+  tag_pane_profile "$p_w2_id" "$m_w2" "$mode" "$budget"
   tmux select-pane -t "$p_lead_id" -T "lead"
   tmux select-pane -t "$p_w1_id" -T "worker1"
   tmux select-pane -t "$p_w2_id" -T "worker2"
@@ -638,9 +655,12 @@ respawn_wall_in_place() {
   cmd_shell="$(pane_launch_cmd shell "$task_id" "bash" "" "$wt1" "$mode" "$budget" "$purpose" "0")"
 
   tmux respawn-pane -k -t "$pid_lead" -c "$repo" "$cmd_lead"
+  tag_pane_profile "$pid_lead" "$m_lead" "$mode" "$budget"
   if [[ "$scope" != lead ]]; then
     tmux respawn-pane -k -t "$pid_w1" -c "$wt1" "$cmd_w1"
+    tag_pane_profile "$pid_w1" "$m_w1" "$mode" "$budget"
     tmux respawn-pane -k -t "$pid_w2" -c "$wt2" "$cmd_w2"
+    tag_pane_profile "$pid_w2" "$m_w2" "$mode" "$budget"
     tmux respawn-pane -k -t "$pid_shell" -c "$wt1" "$cmd_shell"
   fi
 
@@ -685,11 +705,18 @@ case "$cmd" in
     task_id="$(sanitize_id "${3:-fresh}" 40)"
     scope="${4:-all}"
     [[ -n "$task_id" && ( "$scope" == all || "$scope" == lead ) ]] || { usage; exit 1; }
-    model="local/$LOCAL_PROFILE"
-    check_wall_profiles free 0 "$model"
+    wall_profiles="$(tmux list-panes -t "$SESSION:wall" -F '#{@pi_role}|#{@pi_local_profile}' 2>/dev/null || true)"
+    lead_model="$(wall_reset_model lead)"
+    w1_model="$(wall_reset_model worker1)"
+    w2_model="$(wall_reset_model worker2)"
+    if [[ "$scope" == lead && -n "$wall_profiles" ]]; then
+      check_wall_profiles free 0 "$lead_model"
+    else
+      check_wall_profiles free 0 "$lead_model" "$w1_model" "$w2_model"
+    fi
     mkdir -p "$repo"
     respawn_wall_in_place "$repo" "$task_id" "$repo" "$repo" "Interactive local project" free 0 \
-      "$model" "$model" "$model" 0 "$scope"
+      "$lead_model" "$w1_model" "$w2_model" 0 "$scope"
     if [[ "$scope" == all ]]; then
       rm -f "$SWARM_DIR/ACTIVE"
     fi

@@ -2009,6 +2009,7 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
       },
     });
     return {
+      isError: !res.ok,
       content: [
         {
           type: "text",

@@ -1496,9 +1496,10 @@ async function callPaneControl(
       name: "send_pane_control",
       arguments: args,
     });
+    const text = (res.content?.[0] as any)?.text || (res.isError ? "Control failed" : "Done");
     if (res.structuredContent) {
       snap = res.structuredContent as unknown as SwarmSnapshot;
-      if (action === "new_project") {
+      if (action === "new_project" && !res.isError) {
         ($("dispatchInput") as HTMLTextAreaElement).value = "";
         const repoEl = $("swarmRepoInput") as HTMLInputElement | null;
         if (repoEl) repoEl.value = extra?.projectName || "";
@@ -1510,9 +1511,8 @@ async function callPaneControl(
         );
       }
       renderAll();
-      const text = (res.content?.[0] as any)?.text || "Done";
-      showToast(text);
     }
+    showToast(text, res.isError === true);
   } catch (err) {
     showToast(`Control failed: ${err instanceof Error ? err.message : String(err)}`, true);
   } finally {

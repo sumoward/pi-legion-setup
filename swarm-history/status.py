@@ -235,7 +235,8 @@ def _job_item(path, job):
 
 
 
-def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
+def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
+                 ledger_kwargs=None):
     """Build the versioned, read-only status payload. Pure file reads."""
     queue_root = Path(os.path.expanduser(str(queue_root)))
     swarm_dir = Path(os.path.expanduser(str(swarm_dir)))
@@ -366,7 +367,21 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                         if name == "queue" else len(value) > MAX_ITEMS)
                  for name, value in lists.items()}
 
+    # Build/model ledger summary (queue item 3): imported from the
+    # existing cost ledger / queue / eval sources plus explicit
+    # build-ledger records. Optional so status stays usable alone.
+    build_ledger = None
+    try:
+        import build_ledger as _ledger
+        kwargs = dict(queue_root=queue_root)
+        kwargs.update(ledger_kwargs or {})
+        build_ledger = _ledger.payload(**kwargs)["summary"]
+        build_ledger.pop("recent", None)
+    except Exception:
+        build_ledger = None
+
     return {
+        "buildLedger": build_ledger,
         "schemaVersion": SCHEMA_VERSION,
         "generatedAt": (now or datetime.now(timezone.utc)).isoformat(),
         "state": state,

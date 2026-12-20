@@ -56,3 +56,9 @@ For fail-closed local-only Pi, use the [backend profile and isolated WSL launch]
 ```json
 {"ts":"2026-12-16T09:00:00Z","taskId":"feat-cli","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":14200,"tokensOut":2100,"totalTokens":16300,"costUsd":0.0348}
 ```
+
+---
+
+## 6. Planned Future Tier (Plan Only — Not Active)
+
+See **[docs/MISTRAL-API-TIER-PLAN.md](MISTRAL-API-TIER-PLAN.md)** for the Prompt 13 plan covering a proposed Mistral 5 Nano/Flash API tier, daily/per-job spend caps, fail-closed Free Mode compatibility (`wsl/pi_local.py`), and eval criteria. No Mistral provider config, account, key, or cloud call path exists in this repository.

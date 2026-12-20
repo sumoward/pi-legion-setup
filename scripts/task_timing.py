@@ -95,27 +95,32 @@ def build_attempt_event(task_id, attempt, **observations):
 def deduplicate_events(events):
     """Use the latest known observations for each task/attempt; don't erase known values."""
     unique = {}
+    field_sources = {}
     dropped = 0
     for raw in events:
         row = sanitize_event(raw)
         key = row["task_id"], row["attempt"]
+        sources = field_sources.setdefault(key, {})
+        source = SOURCES.index(row["usage_source"])
         if key in unique:
             dropped += 1
             old = unique[key]
-            usage = row
             row = {**old, **{k: v for k, v in row.items() if v is not None and v != "unknown"}}
             if "retries" not in raw:
                 row["retries"] = old["retries"]
-            if old["usage_source"] != usage["usage_source"]:
-                best, other = sorted((old, usage), key=lambda item: SOURCES.index(item["usage_source"]))
-                best_tokens = {field: best[field] for field in TOKEN_FIELDS if best[field] is not None}
-                row.update(best_tokens)
-                row["usage_source"] = best["usage_source"] if best_tokens else other["usage_source"]
             if "basalt_metrics" in old and "basalt_metrics" in row:
                 row["basalt_metrics"] = {
                     **old["basalt_metrics"],
                     **{k: v for k, v in row["basalt_metrics"].items() if v is not None},
                 }
+        for field in TOKEN_FIELDS:
+            if _count(raw.get(field)) is not None:
+                if field in sources and sources[field] < source:
+                    row[field] = unique[key][field]
+                else:
+                    sources[field] = source
+        if sources:
+            row["usage_source"] = SOURCES[min(sources.values())]
         unique[key] = row
     return list(unique.values()), dropped
 

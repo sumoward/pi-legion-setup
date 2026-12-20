@@ -99,6 +99,18 @@ class AttemptTests(unittest.TestCase):
                                          cache_read_tokens=90, cache_write_tokens=15)
         self.assertEqual(timing.summarize_attempts([row])["uncached_kimi_counterfactual_usd"], 0.00026)
 
+    def test_token_source_priority_is_tracked_per_field_across_updates(self):
+        rows = [
+            timing.build_attempt_event("task", 1, usage_source="estimated", input_tokens=10, output_tokens=20),
+            timing.build_attempt_event("task", 1, usage_source="measured", input_tokens=12),
+            timing.build_attempt_event("task", 1, usage_source="estimated", input_tokens=15, output_tokens=25),
+        ]
+        (row,), dropped = timing.deduplicate_events(rows)
+        self.assertEqual(dropped, 2)
+        self.assertEqual(row["usage_source"], "measured")
+        self.assertEqual(row["input_tokens"], 12)
+        self.assertEqual(row["output_tokens"], 25)
+
     def test_report_no_samples_or_success(self):
         report = timing.summarize_attempts([])
         self.assertEqual(report["total_attempts"], 0)

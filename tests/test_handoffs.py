@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from wsl.pi_handoff import Job, complete, git, handoff
+from wsl.pi_handoff import Job, complete, git, handoff, publish_merge
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -215,26 +215,32 @@ sys.exit(int(os.environ.get("STOP", "0")))
                          self.git(self.repo, "rev-parse", sha + "^{tree}"))
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
-    def test_approval_rejects_base_ref_advancing_at_publication(self):
+    def ready_for_approval(self):
         self.freeze()
         self.ok("delegate", "worker2", "Review")
         self.ok("delegate", "shell", '["python3","-c","assert True"]')
         self.ok("job-done", "job", "Ready")
+
+    def approve(self):
         job = Job(self.state_path)
-        advanced = None
-
-        def advance_base(repo, *args, **kwargs):
-            nonlocal advanced
-            if args[0] == "update-ref":
-                git(repo, "commit", "--allow-empty", "-m", "Advance base after validation")
-                advanced = git(repo, "rev-parse", "HEAD")
-            return git(repo, *args, **kwargs)
-
         with patch.dict(os.environ, self.env), \
                 patch("wsl.pi_handoff.open", create=True, side_effect=[io.StringIO("yes"), io.StringIO()]), \
-                patch("wsl.pi_handoff.git", side_effect=advance_base), job.locked() as state:
+                job.locked() as state:
+            job.gate(state, "approve", "")
+
+    def test_approval_rejects_base_ref_advancing_at_publication(self):
+        self.ready_for_approval()
+        advanced = None
+
+        def advance_base(repo, *args):
+            nonlocal advanced
+            git(repo, "commit", "--allow-empty", "-m", "Advance base after validation")
+            advanced = git(repo, "rev-parse", "HEAD")
+            return publish_merge(repo, *args)
+
+        with patch("wsl.pi_handoff.publish_merge", side_effect=advance_base):
             with self.assertRaisesRegex(ValueError, "receipts invalidated"):
-                job.gate(state, "approve", "")
+                self.approve()
         self.assertIsNotNone(advanced)
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), advanced)
         state = self.state()
@@ -243,3 +249,44 @@ sys.exit(int(os.environ.get("STOP", "0")))
         for stage in ("review", "test"):
             self.assertEqual(state["handoffs"]["1"][stage]["receipt"]["invalidatedAt"],
                              state["candidate"]["invalidatedAt"])
+
+    def test_locked_base_index_leaves_approval_retryable(self):
+        self.ready_for_approval()
+        base = self.state()["candidate"]["base"]
+        lock = self.repo / ".git/index.lock"
+        lock.touch()
+        self.addCleanup(lock.unlink, missing_ok=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.approve()
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), base)
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+        self.assertFalse(self.state()["merge_approved"])
+        lock.unlink()
+        self.approve()
+        self.assertTrue(self.state()["merge_approved"])
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_merge_hook_and_signing_config_can_veto_publication(self):
+        self.ready_for_approval()
+        base = self.state()["candidate"]["base"]
+        hook = self.repo / ".git/hooks/pre-merge-commit"
+        signer = self.home / "mock-signer"
+        marker = self.home / "merge-invoked"
+        for program in (hook, signer):
+            program.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+            program.chmod(0o700)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.approve()
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.state()["merge_approved"])
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), base)
+        marker.unlink()
+        hook.unlink()
+        self.env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="commit.gpgSign",
+                        GIT_CONFIG_VALUE_0="true", GIT_CONFIG_KEY_1="gpg.program",
+                        GIT_CONFIG_VALUE_1=str(signer))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.approve()
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.state()["merge_approved"])
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), base)

@@ -32,13 +32,43 @@ def complete(record, revision, owner, status, **result):
     record.update(status=status, completedAt=now(), **result)
 
 
-def git(repo, *args, input=None):
-    return subprocess.check_output(["git", "-C", repo, *args], text=True, input=input).strip()
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
 
 
 def clean(repo):
     if git(repo, "status", "--porcelain"):
         raise ValueError("commit or clear worktree changes before proceeding")
+
+
+def publish_merge(repo, candidate, worker_branch, merged, message):
+    base, branch, sha = candidate["base"], candidate["baseBranch"], candidate["sha"]
+    cmd = ["git", "-C", repo, "update-ref", "-m", message, "--stdin"]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as tx:
+        def send(commands, *responses):
+            tx.stdin.write(commands)
+            tx.stdin.flush()
+            for response in responses:
+                if tx.stdout.readline().strip() != response:
+                    tx.stdin.close()
+                    raise subprocess.CalledProcessError(tx.wait(), cmd)
+
+        try:
+            send(f"start\nverify {worker_branch} {sha}\nupdate {branch} {merged} {base}\nprepare\n",
+                 "start: ok", "prepare: ok")
+            if git(repo, "symbolic-ref", "HEAD") != branch:
+                raise ValueError("base checkout changed")
+            clean(repo)
+            # Ref locks stay held while read-tree checks and updates the index and checkout.
+            git(repo, "read-tree", "-m", "-u", base, merged)
+            try:
+                send("commit\n", "commit: ok")
+            except (OSError, subprocess.CalledProcessError):
+                if git(repo, "rev-parse", "HEAD") == base:
+                    git(repo, "read-tree", "-m", "-u", merged, base)
+                raise
+        finally:
+            tx.stdin.close()
 
 
 class Job:
@@ -320,27 +350,26 @@ class Job:
                 print("Merge cancelled by human.")
                 return
         message = f"merge(pi-swarm): approve {state['id']}"
-        # Freeze requires base to be an ancestor, so the no-ff merge has the candidate's tree.
-        merged = git(self.repo, "commit-tree", sha + "^{tree}", "-p", base, "-p", sha, "-m", message)
+        with tempfile.TemporaryDirectory(prefix="swarm-merge-") as root:
+            tree = Path(root) / "tree"
+            git(self.repo, "worktree", "add", "--detach", str(tree), base)
+            try:
+                git(tree, "merge", "--no-ff", "-m", message, sha)
+                merged = git(tree, "rev-parse", "HEAD")
+                if (git(tree, "show", "-s", "--format=%P", merged) != f"{base} {sha}" or
+                        git(tree, "rev-parse", "HEAD^{tree}") != git(tree, "rev-parse", sha + "^{tree}")):
+                    raise ValueError("merge does not match the reviewed base and candidate")
+            finally:
+                git(self.repo, "worktree", "remove", "--force", str(tree))
         self.candidate(state)
-        clean(self.repo)
         worker_branch = "refs/heads/" + state["branches"]["worker1"]
         try:
-            git(self.repo, "update-ref", "-m", message, "--stdin",
-                input=(f"verify {worker_branch} {sha}\n"
-                       f"update {candidate['baseBranch']} {merged} {base}\n"))
+            publish_merge(self.repo, candidate, worker_branch, merged, message)
         except subprocess.CalledProcessError:
             self.candidate(state)
             raise
         state.update(status="merged", merge_approved=True, merged_at=now())
         self.save(state)
-        try:
-            if (git(self.repo, "symbolic-ref", "HEAD") != candidate["baseBranch"] or
-                    git(self.repo, "rev-parse", "HEAD") != merged):
-                raise ValueError("base checkout changed")
-            git(self.repo, "read-tree", "-m", "-u", base, merged)
-        except (ValueError, subprocess.CalledProcessError) as exc:
-            raise ValueError(f"approved merge {merged} was recorded; inspect the base checkout before continuing") from exc
         print(f"Merged approved candidate {sha} as {merged}.")
 
 

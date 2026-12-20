@@ -1,6 +1,7 @@
 ### Pi Legion Wiki
 
 - **[[Home]]**
+- **[[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]**
 - **[[Architecture & State Schema|Architecture-and-State-Schema]]**
 - **[[End-to-End Walkthrough|End-to-End-Walkthrough]]**
 - **[[Swarm Operations|Swarm-Operations]]**

@@ -1,5 +1,7 @@
 # Swarm Operations & Architecture
 
+The commands below operate the stock tmux swarm. On 2026-12-20 Muse recorded Herdr as the Legion default with tmux retained for rollback; see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] and the [Herdr launcher guide](https://github.com/sumoward/pi-legion-setup/blob/main/README.herdr.md).
+
 ## 1. 4-Pane `tmux` Terminal Wall (`pi:wall`) & Swarm Task Mode
 
 Every pane is tagged with an immutable `tmux` user option `@pi_role` (`lead`, `worker1`, `worker2`, `shell`, `ops`) via `~/pi-swarm.sh tag-panes`, and `config/tmux.conf` enables `extended-keys on`, `history-limit 10000`, `mouse on`, and `allow-rename off` so Pi's OSC title rewrites or swapped pane indices never break routing.

@@ -1,6 +1,6 @@
 # End-to-End Walkthrough ($0.00 Free Mode)
 
-This 3-minute walkthrough runs a complete multi-agent Swarm Task in **Free Mode (`$0.00`)** using only local Windows Ollama (`qwen3.5:9b`), from initializing a repository through parallel build, review, and testing to human-approved `--no-ff` merge.
+This walkthrough runs a Swarm Task on the stock Ollama/tmux path using the local **Free Mode (`$0.00`)** route. That route is not network isolation; for fail-closed WSL inference use the launcher in [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]. For the Legion's Basalt/Herdr deployment, see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]].
 
 ---
 

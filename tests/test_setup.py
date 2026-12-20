@@ -48,6 +48,8 @@ class SetupTest(unittest.TestCase):
             tools.mkdir()
             for name, command in {
                 "tmux": "echo tmux fixture",
+                "bwrap": "exit 0",
+                "socat": "exit 0",
                 "pi": "echo 0.0.0",
                 "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
                 "curl": 'touch "$HOME/unexpected-network"; exit 1',
@@ -102,6 +104,8 @@ class SetupTest(unittest.TestCase):
             version = "1.2.3"
             for name, body in {
                 "tmux": "echo tmux fixture",
+                "bwrap": "exit 0",
+                "socat": "exit 0",
                 "pi": f"echo {version}",
                 "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
             }.items():
@@ -174,7 +178,9 @@ class SetupTest(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], cwd=home, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((home / "extensions").read_text().splitlines(), [f"npm:{pin}" for pin in pins])
-            self.assertNotIn("ssh", (home / "sudo.log").read_text())
+            sudo_log = (home / "sudo.log").read_text()
+            self.assertIn("python3 bubblewrap socat", sudo_log)
+            self.assertNotIn("ssh", sudo_log)
             self.assertFalse((home / ".ssh").exists())
 
     def test_stock_ollama_templates_target_only_ipv4_loopback(self):

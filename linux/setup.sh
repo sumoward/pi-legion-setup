@@ -19,7 +19,7 @@ pinned_pi_installed(){
     [ "$("$PI_PREFIX/bin/pi" --version 2>/dev/null)" = "$PI_VERSION" ]
 }
 missing=()
-for c in git tmux curl node npm; do need "$c" || missing+=("$c"); done
+for c in git tmux curl node npm bwrap socat; do need "$c" || missing+=("$c"); done
 if ! need python3; then
   say "Missing: python3 (required for the pre-setup configuration backup). Install it before setup."
   exit 1
@@ -31,10 +31,10 @@ if [ "${#missing[@]}" -gt 0 ]; then
   say "Missing: ${missing[*]}"
   if [ "$CHECK" = 1 ]; then say "Check only: nothing installed."; exit 1; fi
   if [ "$YES" != 1 ]; then read -r -p "Install missing packages with sudo? [y/N] " r; [ "$r" = y ] || [ "$r" = Y ] || exit 1; fi
-  if need apt-get; then sudo apt-get update && sudo apt-get install -y git tmux curl nodejs npm
-  elif need dnf; then sudo dnf install -y git tmux curl nodejs npm
-  elif need pacman; then sudo pacman -Sy --noconfirm git tmux curl nodejs npm
-  else echo "No apt/dnf/pacman found; install git tmux curl node npm manually." >&2; exit 1; fi
+  if need apt-get; then sudo apt-get update && sudo apt-get install -y git tmux curl nodejs npm bubblewrap socat
+  elif need dnf; then sudo dnf install -y git tmux curl nodejs npm bubblewrap socat
+  elif need pacman; then sudo pacman -Sy --noconfirm git tmux curl nodejs npm bubblewrap socat
+  else echo "No apt/dnf/pacman found; install git tmux curl node npm python3 bubblewrap socat manually." >&2; exit 1; fi
 fi
 say "git: $(git --version)"; say "tmux: $(tmux -V)"; say "node: $(node --version)"
 if [ "$SKIP_OLLAMA" != 1 ] && ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
@@ -56,6 +56,8 @@ fi
 # Swarm scripts (same orchestrator as the WSL path; it is plain bash + tmux)
 install -m 0755 "$ROOT/wsl/pi-swarm.sh" "$HOME/pi-swarm.sh"
 install -m 0755 "$ROOT/wsl/pi-worktree.sh" "$HOME/pi-worktree.sh"
+install -Dm 0644 "$ROOT/wsl/pi_local.py" "$HOME/.local/share/pi-swarm/wsl/pi_local.py"
+install -Dm 0644 "$ROOT/config/models.basalt.example.json" "$HOME/.local/share/pi-swarm/config/models.basalt.example.json"
 cp "$ROOT/config/models.wsl.json" "$HOME/.pi/agent/models.json"
 cp "$ROOT/config/model-fallback.json" "$HOME/.pi/agent/model-fallback.json"
 rules="$HOME/.pi/damage-control-rules.yaml"
@@ -63,5 +65,5 @@ if [[ ! -e "$rules" && ! -L "$rules" ]]; then
   cp "$ROOT/config/damage-control-rules.yaml" "$rules"
 fi
 cp "$ROOT"/extensions/local-templates/*.ts "$HOME/.pi/agent/extensions/"
-say "Done. Start the swarm with: ~/pi-swarm.sh start"
+say "Done. Start the swarm with: PI_LOCAL_PROFILE=ollama ~/pi-swarm.sh start"
 say "Fail-closed local-only launch: python3 wsl/pi_local.py ollama"

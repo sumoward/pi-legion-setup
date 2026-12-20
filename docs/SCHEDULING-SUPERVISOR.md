@@ -44,13 +44,24 @@
 
 ## 4. Queue Lifecycle & Morning Report
 - `~/pi-queue/queued/` — Incoming task JSONs (see `supervisor/task-example.json`).
-- `~/pi-queue/claimed/` — Atomically claimed via `mv -n` (prevents double dispatch).
-- `~/pi-queue/done/` — Completed tasks with PR link + test summary.
-- `~/pi-queue/failed/` — Invalid payloads or failed spawns (never silently dropped).
+- `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. The worker and its immediate child hold the lease; a vanished lease is recorded as an ambiguous failure, not replayed.
+- `~/pi-queue/done/`, `failed/`, `cancelled/` — Receipts retain the reason, attempts, worktree and logs. Duplicate task IDs do not dispatch again; duplicate drop files are retained in `duplicates/`.
+- `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
 - `~/pi-reports/YYYY-MM-DD.md` — Morning summary table viewable with `~/pi-supervisor.sh report`.
 
+Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Only a trusted pre-delivery transport failure can retry, only with `"idempotent": true`, and only twice (2s, then 4s). An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
+
+The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting; it never signals a tmux/Herdr pane and never deletes a worktree or log. Use `status` to see the admission mode and `report` for reasons.
+
 ## 5. Non-Negotiable Guardrails
-- Max 2 parallel agent windows (`PI_MAX_PARALLEL=2`) to respect 12 GB VRAM / 64 GB RAM.
+- Keep `PI_MAX_PARALLEL=2` unchanged. Supervisor jobs are counted by owned leases, not by idle tmux windows; this setting is not a GPU slot count.
 - All repos in WSL ext4 (`~/code/`, backward-compatible with existing `~/repos/`), never `/mnt/c`.
 - Tests must run before opening any PR.
 - **Human approval required** before merge, publish, send, spend, or delete.
+
+## 6. Muse: verify on the Legion (not covered by mocks)
+
+1. In Windows PowerShell, record the source SHA (`git rev-parse HEAD`) and WSL distro (`wsl -l -v`). Before running `.\scripts\04-tmux-launcher.ps1`, stop the old supervisor timer and let any old jobs finish; legacy PID files cannot prove ownership. Verify the deployed scripts and runner match the approved SHA and do not change the backend selection or any admission values.
+2. In WSL, check `export PATH="$PATH:/usr/lib/wsl/lib"; command -v nvidia-smi`. Verify the Windows listener bind addresses for Basalt, Ollama and Whisper with `Get-NetTCPConnection -State Listen -LocalPort 8080,11434,8765`. Run `python3 ~/.local/share/pi-swarm/wsl/pi_local.py basalt --check` for the documented resident Basalt default (or explicitly check `ollama` if that is the approved resident profile). Confirm the other profile holds and never starts an engine. Check the selected profile's `--smoke` from a disposable native WSL worktree; confirm the loopback-only diagnostic and successful tool receipt.
+3. On disposable work, validate Herdr's existing Basalt setup and operator-mediated role handoffs, then independently test the tmux launcher, Windows queue wrapper, and owner-gated GitHub dispatch with draft publication disabled. Verify the active pane and runner, held reason, no external route or credentials in the sandbox, slot/refill behavior, and pause/drain/cancel while a job runs. Confirm unrelated Herdr/tmux panes and worktrees are untouched. Use `~/pi-supervisor.sh status` and `report` for queue receipts.
+4. Put redacted Windows listener output, deployed SHA, launch route/profile, queue task IDs and exact commands/outcomes in the Muse handoff. Reference the original local evidence in `~/pi-queue/`, `~/pi-logs/`, and `~/pi-reports/`; do not post raw prompts, pane histories or credentials. Label each Legion-only check pass/fail/unverified.

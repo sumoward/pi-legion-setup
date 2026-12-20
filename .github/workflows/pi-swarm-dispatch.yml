@@ -13,17 +13,14 @@ on:
         description: "Short task slug (becomes branch pi/<task_id>)"
         required: false
         default: ""
-      model:
-        description: "Pi model or fallback chain"
+      local_profile:
+        description: "Resident local profile (no fallback)"
         required: false
         type: choice
-        default: "fallback/builder"
+        default: basalt
         options:
-          - "fallback/builder"
-          - "fallback/free"
-          - "ollama/qwen3.8:27b"
-          - "ollama/qwen3.5:9b"
-          - "moonshot/kimi-k3.1-pro"
+          - basalt
+          - ollama
       prompt:
         description: "Task instructions for Pi"
         required: true
@@ -67,7 +64,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_REPO: ${{ inputs.repo }}
           INPUT_TASK_ID: ${{ inputs.task_id }}
-          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_PROFILE: ${{ inputs.local_profile }}
           INPUT_PROMPT: ${{ inputs.prompt }}
           INPUT_OPEN_DRAFT_PR: ${{ inputs.open_draft_pr }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
@@ -78,19 +75,32 @@ jobs:
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             TARGET_REPO="${INPUT_REPO:-$GITHUB_REPOSITORY}"
             TASK_ID="${INPUT_TASK_ID:-dispatch-${GITHUB_RUN_NUMBER}}"
-            MODEL="${INPUT_MODEL:-fallback/builder}"
+            PROFILE="${INPUT_PROFILE:-basalt}"
             OPEN_DRAFT_PR="${INPUT_OPEN_DRAFT_PR:-true}"
             PROMPT="$INPUT_PROMPT"
             ISSUE_NUM=""
           else
             # Optional header lines in issue body:
             #   repo: owner/repo
-            #   model: fallback/builder
-            PARSED_REPO="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*repo:[[:space:]]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
-            PARSED_MODEL="$(printf '%s\n' "$ISSUE_BODY" | sed -nE 's/^[[:space:]]*model:[[:space:]]*([A-Za-z0-9._:/-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+            #   local_profile: basalt
+            ISSUE_HEADERS="$(printf '%s\n' "$ISSUE_BODY" | awk '
+              body { next }
+              /^[[:space:]]*$/ { next }
+              tolower($0) ~ /^ ? ? ?(repo|local_profile|model):/ { print; next }
+              { body = 1 }
+            ')"
+            PARSED_REPO="$(printf '%s\n' "$ISSUE_HEADERS" | sed -nE 's/^[[:space:]]*repo:[[:space:]]*([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+            PARSED_PROFILE="$(printf '%s\n' "$ISSUE_HEADERS" | sed -nE 's/^[[:space:]]*local_profile:[[:space:]]*(.*)$/\1/Ip' | head -n 1 || true)"
+            if [[ -z "$PARSED_PROFILE" ]]; then
+              LEGACY_MODEL="$(printf '%s\n' "$ISSUE_HEADERS" | sed -nE 's/^[[:space:]]*model:[[:space:]]*([^[:space:]]*)[[:space:]]*$/\1/Ip' | head -n 1 || true)"
+              case "$LEGACY_MODEL" in
+                ollama/qwen3.5:9b) PARSED_PROFILE=ollama ;;
+                *) PARSED_PROFILE=basalt ;;
+              esac
+            fi
             TARGET_REPO="${PARSED_REPO:-$GITHUB_REPOSITORY}"
             TASK_ID="issue-${ISSUE_NUMBER}"
-            MODEL="${PARSED_MODEL:-fallback/builder}"
+            PROFILE="${PARSED_PROFILE:-basalt}"
             OPEN_DRAFT_PR="true"
             PROMPT="$(printf 'GitHub Issue #%s: %s\n\n%s' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY")"
             ISSUE_NUM="$ISSUE_NUMBER"
@@ -99,27 +109,31 @@ jobs:
           # Strip CR/LF from single-line outputs to prevent GITHUB_OUTPUT key smuggling
           TARGET_REPO="$(printf '%s' "$TARGET_REPO" | tr -d '\r\n')"
           TASK_ID="$(printf '%s' "$TASK_ID" | tr -d '\r\n')"
-          MODEL="$(printf '%s' "$MODEL" | tr -d '\r\n')"
+          PROFILE="$(printf '%s' "$PROFILE" | tr -d '\r' | sed 's/[[:space:]]*$//')"
           OPEN_DRAFT_PR="$(printf '%s' "$OPEN_DRAFT_PR" | tr -d '\r\n')"
           ISSUE_NUM="$(printf '%s' "$ISSUE_NUM" | tr -d '\r\n')"
-          FREE_MODE="0"
-          if [[ "$MODEL" == "fallback/free" ]]; then
-            FREE_MODE="1"
-          fi
+          case "$PROFILE" in
+            basalt|ollama) ;;
+            *) echo "Held: request local_profile basalt or ollama." >&2; exit 69 ;;
+          esac
 
           # Cryptographic random delimiter prevents GITHUB_OUTPUT injection via prompt body
           PROMPT_DELIM="EOF_$(openssl rand -hex 16)"
           {
             echo "target_repo=${TARGET_REPO}"
             echo "task_id=${TASK_ID}"
-            echo "model=${MODEL}"
-            echo "free_mode=${FREE_MODE}"
+            echo "local_profile=${PROFILE}"
             echo "open_draft_pr=${OPEN_DRAFT_PR}"
             echo "issue_number=${ISSUE_NUM}"
             echo "prompt<<${PROMPT_DELIM}"
             printf '%s\n' "$PROMPT"
             echo "${PROMPT_DELIM}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the dispatch runner
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Execute on WSL2 Pi Swarm
         shell: bash
@@ -129,11 +143,11 @@ jobs:
           PI_HAS_CROSS_REPO_PAT: ${{ secrets.PI_GH_PAT != '' && '1' || '0' }}
           PI_TARGET_REPO: ${{ steps.params.outputs.target_repo }}
           PI_TASK_ID: ${{ steps.params.outputs.task_id }}
-          PI_MODEL: ${{ steps.params.outputs.model }}
-          PI_FREE_MODE: ${{ steps.params.outputs.free_mode }}
+          PI_LOCAL_PROFILE: ${{ steps.params.outputs.local_profile }}
+          PI_MODEL: ""
           PI_OPEN_DRAFT_PR: ${{ steps.params.outputs.open_draft_pr }}
           PI_ISSUE_NUMBER: ${{ steps.params.outputs.issue_number }}
           PI_PROMPT: ${{ steps.params.outputs.prompt }}
         run: |
           set -euo pipefail
-          "$HOME/pi-github-dispatch.sh"
+          bash wsl/pi-github-dispatch.sh

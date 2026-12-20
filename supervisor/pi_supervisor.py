@@ -1,0 +1,541 @@
+"""WSL local queue with on-disk claims and exclusive worker leases."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+
+HOME = Path.home()
+PROFILES = {"basalt", "ollama"}
+LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
+HELD, VERIFY_FAILED, TRANSIENT = 69, 65, 75
+MAX_ATTEMPTS = 3
+STATES = ("queued", "claimed", "done", "failed", "cancelled", "duplicates", "rejected")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def task_id(value):
+    if not isinstance(value, str):
+        return ""
+    value = re.sub(r"[^a-z0-9._-]+", "-", value.lower()).strip("-")[:40].rstrip("-")
+    return value if value not in {".", ".."} else ""
+
+
+def submission_payload(task):
+    return {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
+
+
+def validate_pending_metadata(task):
+    attempts = task.get("attempts", [])
+    if not isinstance(attempts, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("reason"), str) for row in attempts):
+        raise ValueError("invalid attempts")
+    if not isinstance(task.get("result", {}), dict):
+        raise ValueError("invalid result")
+    due = task.get("_notBefore", 0)
+    if type(due) not in {int, float} or (type(due) is float and not math.isfinite(due)):
+        raise ValueError("invalid retry deadline")
+    if "_claim" in task:
+        claim = task["_claim"]
+        if not isinstance(claim, dict) or not all(isinstance(claim.get(k), str) for k in ("lease", "at")):
+            raise ValueError("invalid claim")
+
+
+def read(path):
+    if path.is_symlink():
+        raise ValueError("queue entries must not be symlinks")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write(path, value):
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    try:
+        with tmp.open("x", encoding="utf-8") as out:
+            json.dump(value, out, indent=2)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def open_lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    return os.fdopen(fd, "r+")
+
+
+class Queue:
+    def __init__(self):
+        self.root = Path(os.environ.get("PI_QUEUE_DIR", HOME / "pi-queue"))
+        self.logs = Path(os.environ.get("PI_LOG_DIR", HOME / "pi-logs"))
+        self.reports = Path(os.environ.get("PI_REPORT_DIR", HOME / "pi-reports"))
+        self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
+        runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
+        self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
+        self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
+        self.capacity = max(1, int(os.environ.get("PI_MAX_PARALLEL", "2")))
+        for path in (self.root, *(self.root / state for state in STATES)):
+            path.mkdir(parents=True, exist_ok=True)
+            stat = path.stat()
+            if path.is_symlink() or stat.st_uid != os.getuid() or stat.st_mode & 0o022:
+                raise ValueError(f"queue directory must be writable only by its WSL operator: {path}")
+
+    def path(self, state, key):
+        return self.root / state / (key + ".json")
+
+    @contextmanager
+    def locked(self):
+        with open_lock(self.root / ".lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def control(self):
+        path = self.root / "control.json"
+        return read(path) if path.exists() else {"mode": "running"}
+
+    def report(self, key, event, reason):
+        self.reports.mkdir(parents=True, exist_ok=True)
+        path = self.reports / (datetime.now().date().isoformat() + ".md")
+        new = not path.exists()
+        with path.open("a", encoding="utf-8") as out:
+            if new:
+                out.write("| Time | Task ID | Event | Details |\n|---|---|---|---|\n")
+            details = " ".join(reason.replace("|", " ").splitlines())
+            out.write(f"| {now()} | {key} | {event} | {details} |\n")
+
+    def set_mode(self, mode, reason):
+        with self.locked():
+            write(self.root / "control.json", {"mode": mode, "reason": reason, "at": now(),
+                                              "operatorUid": os.getuid()})
+            self.report("-", mode, reason)
+
+    def matching_paths(self, state, key):
+        for path in sorted((self.root / state).glob("*.json")):
+            try:
+                task = read(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(task, dict) and task_id(task.get("id")) == key:
+                yield path
+
+    def unused_path(self, state, key):
+        path = self.path(state, key)
+        while path.exists() or path.is_symlink():
+            path = self.path(state, f"{key}-{uuid.uuid4().hex}")
+        return path
+
+    def submit(self, task):
+        key = task_id(task.get("id")) if isinstance(task, dict) else ""
+        if not key:
+            raise ValueError("submission requires a valid id")
+        task = submission_payload(task)
+        with self.locked():
+            if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
+                print(f"Duplicate submission ignored: {key}")
+                return
+            write(self.unused_path("queued", key), task)
+        print(f"Queued: {key}")
+
+    def cancel(self, key, reason):
+        key = task_id(key)
+        if not key:
+            raise ValueError("cancel requires a valid task ID")
+        with self.locked():
+            claimed = next(self.matching_paths("claimed", key), None)
+            pending = list(self.matching_paths("queued", key))
+            cancelled = next(self.matching_paths("cancelled", key), None)
+            if not (claimed or pending or cancelled):
+                raise ValueError(f"no pending or active task: {key}")
+            if claimed:
+                task = read(claimed)
+                if "_destination" not in task and "cancel" not in task:
+                    task["cancel"] = {"reason": reason, "at": now(), "operatorUid": os.getuid()}
+                    write(claimed, task)
+                    self.report(key, "cancel-requested", reason)
+            for path in pending:
+                if claimed or cancelled:
+                    self.archive_duplicate(path)
+                    continue
+                task = read(path)
+                task["cancel"] = {"reason": reason, "at": now(), "operatorUid": os.getuid()}
+                self.finish(path, task, "cancelled", "cancelled", reason)
+                cancelled = True
+
+    def finish(self, path, task, state, reason, detail, exit_code=None, **evidence):
+        key = task_id(task.get("id")) or path.stem
+        result = dict(status=state, reason=reason, detail=detail, exitCode=exit_code,
+                      completedAt=now(), **evidence)
+        task["result"] = result
+        if "_claim" in task:
+            claim = task.pop("_claim")
+            task.setdefault("attempts", []).append({"lease": claim["lease"], "startedAt": claim["at"], **result})
+        task["_destination"] = "queued" if state in {"held", "retry"} else state
+        write(path, task)
+        self.move_result(path, task)
+        self.report(key, state, f"{reason}: {detail}")
+
+    def move_result(self, path, task):
+        state = task["_destination"]
+        if state not in STATES:
+            raise ValueError("invalid completion state")
+        if (self.root / state) == path.parent:
+            return
+        key = task_id(task.get("id")) or path.stem
+        duplicates = list(self.matching_paths(state, key))
+        if duplicates and state != "queued":
+            self.archive_duplicate(path)
+            return
+        for duplicate in duplicates:
+            self.archive_duplicate(duplicate)
+        path.replace(self.unused_path(state, key))
+
+    def archive_duplicate(self, path):
+        path.rename(self.path("duplicates", f"{path.stem}-{uuid.uuid4().hex}"))
+        self.report(path.stem, "duplicate", "duplicate submission retained without dispatch")
+
+    def lease_file(self, token):
+        return self.root / "claimed" / (token + ".lease")
+
+    def active(self):
+        count = 0
+        for path in sorted((self.root / "claimed").glob("*.json")):
+            task = read(path)
+            if "_destination" in task:
+                self.move_result(path, task)
+                continue
+            token = task.get("_claim", {}).get("lease", "")
+            if re.fullmatch(r"[a-f0-9]{32}", token):
+                with open_lock(self.lease_file(token)) as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        count += 1
+                        continue
+                self.lease_file(token).unlink(missing_ok=True)
+            cancel = task.get("cancel")
+            self.finish(path, task, "cancelled" if cancel else "failed",
+                        "cancelled" if cancel else "ambiguous_side_effect",
+                        cancel["reason"] if cancel else
+                        "stale lease; inspect preserved worktree and logs before any resubmission",
+                        **task.get("_claim", {}).get("evidence", {}))
+        return count
+
+    def claim(self, seen):
+        earliest = None
+        pending = {}
+        for path in sorted((self.root / "queued").glob("*.json")):
+            try:
+                task = read(path)
+                key = task_id(task.get("id")) if isinstance(task, dict) else ""
+                if not key:
+                    raise ValueError("missing task ID")
+                validate_pending_metadata(task)
+            except (OSError, ValueError) as error:
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(path.stem, "rejected",
+                            f"invalid_payload: malformed pending entry preserved as {rejected.name} ({type(error).__name__})")
+                continue
+            pending.setdefault(key, []).append((path, task))
+        for key, entries in pending.items():
+            if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]):
+                for path, _ in entries:
+                    self.archive_duplicate(path)
+                continue
+            claim_path = self.path("claimed", key)
+            if key in seen or claim_path.exists() or claim_path.is_symlink():
+                continue
+            path, task = max(entries, key=lambda entry: len(entry[1].get("attempts", [])))
+            payload = submission_payload(task) | {"id": key}
+            if any(submission_payload(copy) | {"id": key} != payload for _, copy in entries):
+                for entry_path, entry_task in entries:
+                    if entry_task.get("result", {}).get("reason") != "conflicting_payloads":
+                        self.finish(entry_path, entry_task, "held", "conflicting_payloads",
+                                    "pending entries share this task ID but differ; inspect all copies before dispatch")
+                continue
+            for copy_path, _ in entries:
+                if copy_path != path:
+                    self.archive_duplicate(copy_path)
+            if task.get("cancel"):
+                continue
+            due = task.get("_notBefore", 0)
+            if due > time.time():
+                earliest = due if earliest is None else min(earliest, due)
+                continue
+            token = uuid.uuid4().hex
+            lock = open_lock(self.lease_file(token))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                task.pop("_destination", None)
+                task["_claim"] = {"lease": token, "at": now()}
+                write(path, task)
+                path.replace(claim_path)
+                child = subprocess.Popen(
+                    [sys.executable, __file__, "_worker", key, token, str(lock.fileno())],
+                    pass_fds=(lock.fileno(),), start_new_session=True,
+                )
+            finally:
+                lock.close()
+            return (child, key, token), earliest
+        return None, earliest
+
+    def once(self, sync=False):
+        children = {}
+        seen = set()
+        with open_lock(self.root / ".poller") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("A supervisor poller already owns refill.")
+                return
+            while True:
+                due = None
+                with self.locked():
+                    active = self.active()
+                    running = self.control()["mode"] == "running"
+                    if running:
+                        while active < (1 if sync else self.capacity):
+                            job, due = self.claim(seen | {key for _, key, _ in children.values()})
+                            if not job:
+                                break
+                            child, key, token = job
+                            children[child.pid] = (child, key, token)
+                            active += 1
+                if children:
+                    pid, status = os.wait()
+                    child, key, token = children.pop(pid)
+                    child.returncode = os.waitstatus_to_exitcode(status)
+                    if child.returncode == HELD:
+                        seen.add(key)
+                    if child.returncode in {0, HELD}:
+                        self.lease_file(token).unlink(missing_ok=True)
+                elif active:
+                    time.sleep(0.2)
+                elif running and due is not None:
+                    time.sleep(min(0.2, max(0, due - time.time())))
+                else:
+                    return
+
+    def owned_task(self, key, token):
+        path = self.path("claimed", key)
+        task = read(path)
+        if task.get("_claim", {}).get("lease") != token or "_destination" in task:
+            raise ValueError("stale worker completion")
+        return path, task
+
+    def run_child(self, argv, key, token, fd, log, *, timeout, cwd=None, prompt=None, stdout=None):
+        with self.locked():
+            _, task = self.owned_task(key, token)
+            if task.get("cancel"):
+                return None
+            child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
+                                     stdout=log if stdout is None else stdout, stderr=log,
+                                     start_new_session=True,
+                                     pass_fds=(fd,))
+        deadline = time.monotonic() + timeout
+        payload = prompt.encode() if prompt else None
+        while True:
+            try:
+                child.communicate(input=payload, timeout=0.2)
+                return child.returncode
+            except subprocess.TimeoutExpired:
+                payload = None
+            with self.locked():
+                _, task = self.owned_task(key, token)
+                cancelled = bool(task.get("cancel"))
+            if cancelled or time.monotonic() >= deadline:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.communicate()
+                return None if cancelled else 124
+
+    def execute(self, task, key, token, fd, log, evidence):
+        profile = task.get("localProfile")
+        if profile is None:
+            model = task.get("model")
+            if model in (None, "fallback/free"):
+                profile = os.environ.get("PI_LOCAL_PROFILE", "basalt")
+            elif isinstance(model, str):
+                profile = LEGACY.get(model)
+        if not isinstance(profile, str) or profile not in PROFILES or not self.runner.is_file():
+            return "held", "profile_unavailable", "request localProfile basalt or ollama and install the isolated runner", HELD
+        evidence["profile"] = profile
+        repo = task.get("repo")
+        repo = Path(repo).expanduser() if isinstance(repo, str) and repo else None
+        if repo is None or not (repo / ".git").exists():
+            return "failed", "invalid_payload", "missing local Git repository", 1
+        timeout = task.get("timeoutSec", os.environ.get("PI_TASK_TIMEOUT_SEC", "1800"))
+        try:
+            timeout = int(timeout)
+            if timeout <= 0:
+                raise ValueError
+        except (ValueError, TypeError):
+            return "failed", "invalid_payload", "timeoutSec must be positive", 1
+
+        runner = [sys.executable, str(self.runner), profile]
+        rc = self.run_child(runner + ["--check"], key, token, fd, log, timeout=30)
+        if rc is None:
+            return "cancelled", "cancelled", "", None
+        if rc:
+            return "held", "profile_unavailable", "selected local profile did not pass readiness; see log", rc
+        with tempfile.TemporaryFile() as output:
+            rc = self.run_child([self.helper, "create", str(repo), key], key, token, fd,
+                                log, timeout=timeout, stdout=output)
+            output.seek(0)
+            data = output.read().decode(errors="replace")
+            log.write(data.encode())
+        if rc is None:
+            return "cancelled", "cancelled", "", None
+        if rc or not data.strip():
+            return "failed", "worktree_error", "could not prepare worktree; see log", rc
+        worktree = data.splitlines()[-1]
+        evidence.update(worktree=worktree, branch=f"pi/{key}")
+        with self.locked():
+            path, current = self.owned_task(key, token)
+            current["_claim"]["evidence"] = evidence
+            write(path, current)
+        criteria = task.get("acceptanceCriteria") or []
+        if not isinstance(criteria, list):
+            return "failed", "invalid_payload", "acceptanceCriteria must be an array", 1
+        body = task.get("prompt") or task.get("purpose") or task.get("title") or "Queued task"
+        prompt = f"Task ID: {key}\nInstructions: {body}\n"
+        prompt += "".join(f"- {item}\n" for item in criteria)
+        prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
+                   "secrets. Report changes and test receipts for the operator to commit and review.\n")
+        args = runner + ["--headless"]
+        verify = task.get("verifyArgv")
+        if verify is not None:
+            if not isinstance(verify, list) or not verify or not all(isinstance(arg, str) and arg for arg in verify):
+                return "failed", "invalid_payload", "verifyArgv must be a nonempty string array", 1
+            args += ["--verify-argv", json.dumps(verify)]
+        rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
+        if rc is None:
+            return "cancelled", "cancelled", "", None
+        if rc == 0:
+            return "done", "success", "local run complete; see preserved worktree and log", 0
+        if rc == HELD:
+            return "held", "profile_unavailable", "profile lost readiness before execution; see log", rc
+        if rc == VERIFY_FAILED:
+            return "failed", "deterministic_test_failure", "operator-specified sandbox verification failed; see log", rc
+        if rc == TRANSIENT:
+            tries = sum(row["reason"] == "transient_transport" for row in task.get("attempts", [])) + 1
+            if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
+                evidence["retryDelaySec"] = 2 ** tries
+                return "retry", "transient_transport", "no model request was delivered; backing off", rc
+            return "failed", "transient_transport", "retry cap reached or work not marked idempotent; lead review required", rc
+        return "failed", "ambiguous_side_effect", f"runner exit {rc}; lead review required; see log", rc
+
+    def worker(self, key, token, fd):
+        with self.locked():
+            path, task = self.owned_task(key, token)
+            self.logs.mkdir(parents=True, exist_ok=True)
+            log_path = self.logs / f"sup-{key}-{token}.log"
+            evidence = {"logFile": str(log_path)}
+            task["_claim"]["evidence"] = evidence.copy()
+            write(path, task)
+            self.report(key, "claimed", f"lease={token}")
+        with log_path.open("xb", buffering=0) as log:
+            try:
+                outcome = self.execute(task, key, token, fd, log, evidence)
+            except (OSError, ValueError, TypeError) as exc:
+                log.write(f"Supervisor error: {exc}\n".encode())
+                outcome = ("failed", "ambiguous_side_effect", "supervisor error; lead review required", 1)
+        with self.locked():
+            path, task = self.owned_task(key, token)
+            state, reason, detail, rc = outcome
+            if task.get("cancel"):
+                state, reason, detail = "cancelled", "cancelled", task["cancel"]["reason"]
+            if state == "retry":
+                task["_notBefore"] = time.time() + evidence["retryDelaySec"]
+            else:
+                task.pop("_notBefore", None)
+            self.finish(path, task, state, reason, detail, rc, **evidence)
+            try:
+                with self.ledger.open("a", encoding="utf-8") as ledger:
+                    ledger.write(json.dumps(dict(ts=now(), taskId=key, role="supervisor",
+                                                 event="supervisor_complete", mode="free", exitCode=rc,
+                                                 model=f"local/{evidence.get('profile', 'unavailable')}",
+                                                 lease=token, status=state, reason=reason)) + "\n")
+            except OSError as exc:
+                print(f"Supervisor: audit ledger not written: {exc}", file=sys.stderr)
+        return HELD if state == "held" else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("once").add_argument("--sync", action="store_true")
+    for command in ("report", "status", "submit"):
+        commands.add_parser(command)
+    for command in ("pause", "drain", "resume", "cancel"):
+        sub = commands.add_parser(command)
+        if command == "cancel":
+            sub.add_argument("task_id")
+        sub.add_argument("reason")
+    worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
+    worker.add_argument("task_id")
+    worker.add_argument("token")
+    worker.add_argument("fd", type=int)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        queue = Queue()
+        if args.command in (None, "once"):
+            queue.once(getattr(args, "sync", False))
+        elif args.command == "_worker":
+            if not re.fullmatch(r"[a-f0-9]{32}", args.token):
+                raise ValueError("invalid lease token")
+            if not os.path.samestat(os.fstat(args.fd), queue.lease_file(args.token).stat()):
+                raise ValueError("invalid lease descriptor")
+            return queue.worker(args.task_id, args.token, args.fd)
+        elif args.command == "submit":
+            queue.submit(json.load(sys.stdin))
+        elif args.command == "status":
+            with queue.locked():
+                print(f"Active jobs : {queue.active()} / {queue.capacity}")
+                print("Admission   : " + json.dumps(queue.control()))
+                for state in STATES:
+                    print(f"{state.title():12}: {len(list((queue.root / state).glob('*.json')))}")
+        elif args.command == "report":
+            path = queue.reports / (datetime.now().date().isoformat() + ".md")
+            print(path.read_text(encoding="utf-8") if path.exists() else f"No report yet ({path}).")
+        else:
+            reason = args.reason.strip()
+            if not reason:
+                raise ValueError("an operator reason is required")
+            if args.command == "cancel":
+                queue.cancel(args.task_id, reason)
+            else:
+                queue.set_mode({"pause": "paused", "drain": "draining", "resume": "running"}[args.command], reason)
+                if args.command == "drain":
+                    while True:
+                        with queue.locked():
+                            if not queue.active():
+                                break
+                        time.sleep(0.2)
+    except (OSError, ValueError) as exc:
+        print(f"Supervisor: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

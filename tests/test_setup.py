@@ -14,6 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTest(unittest.TestCase):
+    def test_wsl_upgrade_checks_and_installs_supervisor_before_wrappers(self):
+        launcher = (ROOT / "scripts/04-tmux-launcher.ps1").read_text(encoding="utf-8-sig")
+        before_wrappers = launcher.split("$filesToDeploy = @(", 1)[0]
+        self.assertIn("test -x /usr/bin/bwrap && test -x /usr/bin/socat", before_wrappers)
+        self.assertIn('"supervisor/pi_supervisor.py"', before_wrappers)
+        self.assertIn("install -m 0644", before_wrappers)
+        self.assertIn("throw \"Failed to deploy $target\"", before_wrappers)
+
     def test_linux_check_and_setup_require_python_for_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -48,6 +56,8 @@ class SetupTest(unittest.TestCase):
             tools.mkdir()
             for name, command in {
                 "tmux": "echo tmux fixture",
+                "bwrap": "exit 0",
+                "socat": "exit 0",
                 "pi": "echo 0.0.0",
                 "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
                 "curl": 'touch "$HOME/unexpected-network"; exit 1',
@@ -102,6 +112,8 @@ class SetupTest(unittest.TestCase):
             version = "1.2.3"
             for name, body in {
                 "tmux": "echo tmux fixture",
+                "bwrap": "exit 0",
+                "socat": "exit 0",
                 "pi": f"echo {version}",
                 "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
             }.items():
@@ -174,7 +186,9 @@ class SetupTest(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], cwd=home, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((home / "extensions").read_text().splitlines(), [f"npm:{pin}" for pin in pins])
-            self.assertNotIn("ssh", (home / "sudo.log").read_text())
+            sudo_log = (home / "sudo.log").read_text()
+            self.assertIn("python3 bubblewrap socat", sudo_log)
+            self.assertNotIn("ssh", sudo_log)
             self.assertFalse((home / ".ssh").exists())
 
     def test_stock_ollama_templates_target_only_ipv4_loopback(self):

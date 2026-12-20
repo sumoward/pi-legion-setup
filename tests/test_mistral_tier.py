@@ -242,7 +242,7 @@ class MistralTierTest(unittest.TestCase):
     def test_swarm_panes_forward_the_daily_budget(self):
         script = (tier.ROOT / "wsl/pi-swarm.sh").read_text()
         source = script.split("\ncreate_wall_session()", 1)[0]
-        invocation = '\npane_launch_cmd worker1 job ollama/qwen3.5:9b /prompt /work hybrid 0.50 purpose'
+        invocation = '\npane_launch_cmd worker1 job mistral/mistral-nano-4-128b /prompt /work hybrid 0.50 purpose'
         for value, expected in ((None, "1.00"), ("", "1.00"), (" \t ", "1.00"), ("1.", "1."), (".5", ".5"),
                                 ("0.25", "0.25"), (" 0.25 ", "0.25"), (" \t0.25 ", "0.25"),
                                 ("1.00", "1.00"), ("0", "0"),

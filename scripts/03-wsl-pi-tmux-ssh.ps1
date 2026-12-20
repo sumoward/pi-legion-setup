@@ -162,7 +162,7 @@ set -euo pipefail
 echo "[WSL] Updating apt & installing core packages..."
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  tmux git curl jq ripgrep fd-find ca-certificates gnupg
+  tmux git curl jq ripgrep fd-find ca-certificates gnupg python3 bubblewrap socat
 
 # Require native WSL Node before installing Pi.
 NODE_BIN="$(command -v node || true)"

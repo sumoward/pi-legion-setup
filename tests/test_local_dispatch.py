@@ -1,0 +1,135 @@
+"""Exercise dispatch entry points with a fake isolated runner and host commands."""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class LocalDispatchTest(unittest.TestCase):
+    def test_issue_header_selects_only_supported_local_profiles(self):
+        workflow = (ROOT / ".github/workflows/pi-swarm-dispatch.yml").read_text()
+        script = workflow.split("        run: |\n          set -euo pipefail\n          if", 1)[1]
+        script = "set -euo pipefail\nif" + script.split("\n\n      - name:", 1)[0]
+        for header, profile in (
+            ("model: ollama/qwen3.5:9b", "ollama"),
+            ("model: basalt/qwen4", "basalt"),
+            ("local_profile: basalt\nmodel: ollama/qwen3.5:9b", "basalt"),
+            ("model: moonshot/kimi-k2.6", "basalt"),
+            ("local_profile: moonshot", None),
+            ("Example:\n\x60\x60\x60yaml\nmodel: unsupported\n\x60\x60\x60", "basalt"),
+            ("~~~yaml\nmodel: ollama/qwen3.5:9b\nlocal_profile: ollama\n~~~", "basalt"),
+            ("model: ollama/qwen3.5:9b\nDescription:\n" + "x" * 100_000, "ollama"),
+        ):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "outputs"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env=dict(os.environ, EVENT_NAME="issues", ISSUE_BODY=header,
+                                                 ISSUE_NUMBER="1", ISSUE_TITLE="Fixture",
+                                                 GITHUB_REPOSITORY="owner/fixture", GITHUB_OUTPUT=str(output)))
+                if profile:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"local_profile={profile}\n", output.read_text())
+                else:
+                    self.assertEqual(result.returncode, 69, result.stderr)
+                    self.assertFalse(output.exists())
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.bin = self.home / ".local/bin"
+        self.bin.mkdir(parents=True)
+        self.code = self.home / "code"
+        self.repo = self.code / "fixture"
+        (self.repo / ".git").mkdir(parents=True)
+        self.runner = self.home / "pi_local.py"
+        self.runner.write_text("""import os, sys
+with open(os.environ["CALLS"], "a") as log:
+    print("runner", *sys.argv[1:], file=log)
+if sys.argv[2] == "--check" and os.environ.get("HOLD"):
+    sys.exit("Held: fixture profile unavailable")
+if sys.argv[2] == "--headless":
+    assert sys.stdin.read().strip() == "test prompt"
+""")
+        self.stub("pi", 'echo "unexpected ordinary Pi" >&2; exit 98')
+        self.stub("tmux", """
+printf 'tmux %s\n' "$*" >> "$CALLS"
+case "$1" in
+  has-session) [[ "${MOCK_OLLAMA_WALL:-}" == 1 ]] ;;
+  list-panes)
+    if [[ "$*" == *'#{@pi_local_profile}'* ]]; then
+      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nshell|\n'
+    else
+      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%4|shell\n'
+    fi
+    ;;
+  new-session|split-window|new-window) echo %1 ;;
+esac
+""")
+        self.stub("git", """
+printf 'git %s\n' "$*" >> "$CALLS"
+case "$3" in
+  symbolic-ref) echo origin/main ;;
+  status) ;;
+esac
+""")
+        self.stub("worktree", 'printf "%s\\n" "$2"')
+        self.calls = self.home / "calls"
+        self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], CALLS=str(self.calls),
+                        PI_LOCAL_RUNNER=str(self.runner), PI_WORKTREE_HELPER=str(self.bin / "worktree"),
+                        PI_CODE_DIR=str(self.code), PI_LOCAL_PROFILE="basalt", PI_TARGET_REPO="owner/fixture",
+                        PI_OPEN_DRAFT_PR="false", PI_PROMPT="test prompt")
+
+    def stub(self, filename, script):
+        path = self.bin / filename
+        path.write_text("#!/bin/bash\n" + script + "\n")
+        path.chmod(0o755)
+
+    def launch(self, script, *args, **env):
+        return subprocess.run(["bash", ROOT / "wsl" / script, *args], capture_output=True,
+                              text=True, env=self.env | env, timeout=10)
+
+    def test_interactive_wall_validates_then_uses_isolated_runner_for_every_role(self):
+        result = self.launch("pi-swarm.sh", "start", str(self.repo), PI_LEAD_STRICT="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.calls.read_text().splitlines()
+        check = commands.index("runner basalt --check")
+        launches = [i for i, line in enumerate(commands) if "--system-prompt-file" in line]
+        self.assertEqual(len(launches), 3)
+        self.assertTrue(all(i > check and str(self.runner) in commands[i] for i in launches))
+        self.assertIn("--lead-strict", commands[launches[0]])
+        self.assertNotIn("--lead-strict", commands[launches[1]])
+
+    def test_interactive_and_github_hold_instead_of_falling_back(self):
+        for script, args in (("pi-swarm.sh", ("start", str(self.repo))), ("pi-github-dispatch.sh", ())):
+            with self.subTest(script=script):
+                self.calls.unlink(missing_ok=True)
+                result = self.launch(script, *args, HOLD="1", PI_LOCAL_PROFILE="ollama")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Held: fixture profile unavailable", result.stderr)
+                commands = self.calls.read_text()
+                self.assertIn("runner ollama --check", commands)
+                self.assertNotIn("tmux new-session", commands)
+                self.assertNotIn("git ", commands)
+                self.assertNotIn("--headless", commands)
+
+    def test_reset_keeps_ollama_wall_without_an_explicit_override(self):
+        result = self.launch("pi-swarm.sh", "reset-wall", str(self.repo), "fresh", "all",
+                             PI_LOCAL_PROFILE="", MOCK_OLLAMA_WALL="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.calls.read_text()
+        self.assertIn("runner ollama --check", commands)
+        self.assertNotIn("runner basalt --check", commands)
+        self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 3)
+
+    def test_github_host_git_and_headless_runner_have_separate_paths(self):
+        result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="mock-dispatch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.calls.read_text()
+        self.assertLess(commands.index("runner basalt --check"), commands.index(" fetch origin"))
+        self.assertLess(commands.index(" fetch origin"), commands.index("runner basalt --headless"))

@@ -1,0 +1,243 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SUPERVISOR = ROOT / "supervisor/pi-supervisor.sh"
+
+
+class SupervisorTest(unittest.TestCase):
+    def setUp(self):
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.root = Path(base.name)
+        self.queue = self.root / "queue"
+        self.repo = self.root / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        self.events = self.root / "events"
+        self.allow_slow = self.root / "allow"
+        runner = self.root / "runner.py"
+        runner.write_text("""import json, os, pathlib, sys, time
+profile, mode, *_ = sys.argv[1:]
+if mode == "--check":
+    if profile == "ollama":
+        print("Held: fixture profile unavailable")
+        sys.exit(69)
+    sys.exit(0)
+key = sys.stdin.readline().strip().split()[-1]
+def emit(event):
+    with open(os.environ["TEST_EVENTS"], "a") as file:
+        file.write(json.dumps([key, event, profile]) + "\\n")
+emit("start")
+if key == "b-slow":
+    while not pathlib.Path(os.environ["TEST_ALLOW"]).exists():
+        time.sleep(0.02)
+if key.startswith("retry"):
+    sys.exit(75)
+if key == "test-failed":
+    sys.exit(65)
+if key == "uncertain":
+    sys.exit(1)
+emit("end")
+""")
+        helper = self.root / "worktree"
+        helper.write_text('#!/bin/bash\nset -eu\nmkdir -p "$2/$3"\nprintf "%s\\n" "$2/$3"\n')
+        helper.chmod(0o755)
+        self.env = {**os.environ, "PI_QUEUE_DIR": str(self.queue), "PI_REPORT_DIR": str(self.root / "reports"),
+                    "PI_LOG_DIR": str(self.root / "logs"), "PI_LOCAL_RUNNER": str(runner),
+                    "PI_WORKTREE_HELPER": str(helper), "PI_MAX_PARALLEL": "2",
+                    "PI_COST_LEDGER_PATH": str(self.root / "logs/ledger.jsonl"),
+                    "TEST_EVENTS": str(self.events), "TEST_ALLOW": str(self.allow_slow)}
+
+    def command(self, *args, payload=None):
+        return subprocess.run([SUPERVISOR, *args], input=payload, text=True, capture_output=True,
+                              check=True, env=self.env, timeout=15)
+
+    def poller(self):
+        child = subprocess.Popen([SUPERVISOR, "once"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, env=self.env)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait, 15)
+        self.addCleanup(self.allow_slow.touch)
+        return child
+
+    def submit(self, key, **kwargs):
+        payload = dict(id=key, repo=str(self.repo), localProfile="basalt") | kwargs
+        return self.command("submit", payload=json.dumps(payload))
+
+    def event_list(self):
+        return [json.loads(line) for line in self.events.read_text().splitlines()] if self.events.exists() else []
+
+    def wait_for(self, callback):
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            if callback():
+                return
+            time.sleep(0.03)
+        self.fail("fixture did not reach expected state")
+
+    def receipt(self, state, key):
+        return json.loads((self.queue / state / f"{key}.json").read_text())
+
+    def test_renamed_completion_blocks_submission_and_file_drop(self):
+        self.submit("completed")
+        self.command("once")
+        done = self.queue / "done"
+        (done / "completed.json").rename(done / "renamed.json")
+        self.assertIn("Duplicate submission ignored", self.submit("completed").stdout)
+        (self.queue / "queued" / "another-drop.json").write_text(
+            json.dumps(dict(id="completed", repo=str(self.repo), localProfile="basalt")))
+        self.command("once")
+        self.assertEqual(self.event_list().count(["completed", "start", "basalt"]), 1)
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_cancel_by_payload_id_preserves_renamed_pending_drops(self):
+        self.submit("cancel-me")
+        queued = self.queue / "queued"
+        payload = (queued / "cancel-me.json").read_text()
+        (queued / "cancel-me.json").rename(queued / "drop-a.json")
+        (queued / "drop-b.json").write_text(payload)
+        self.command("cancel", "cancel-me", "operator cancelled")
+        self.command("cancel", "cancel-me", "repeat request")
+        self.command("once")
+        self.assertEqual(self.event_list(), [])
+        self.assertEqual(self.receipt("cancelled", "cancel-me")["cancel"]["reason"], "operator cancelled")
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_filename_collision_does_not_cancel_or_overwrite_another_task(self):
+        self.submit("b-other")
+        queued = self.queue / "queued"
+        (queued / "b-other.json").rename(queued / "a-target.json")
+        self.assertIn("Queued: a-target", self.submit("a-target").stdout)
+        self.command("cancel", "a-target", "operator cancelled")
+        self.assertEqual(json.loads((queued / "a-target.json").read_text())["id"], "b-other")
+        self.command("once")
+        self.assertEqual(self.receipt("cancelled", "a-target")["id"], "a-target")
+        self.assertEqual(self.event_list(), [["b-other", "start", "basalt"], ["b-other", "end", "basalt"]])
+
+    def test_conflicting_drops_hold_both_instead_of_claiming_first_filename(self):
+        self.submit("target", prompt="original target")
+        queued = self.queue / "queued"
+        (queued / "00-copy.json").write_text(json.dumps(
+            dict(id="target", repo=str(self.repo), localProfile="basalt", prompt="different target")))
+        self.command("once")
+        self.assertEqual(self.event_list(), [])
+        for name, prompt in (("target", "original target"), ("00-copy", "different target")):
+            receipt = self.receipt("queued", name)
+            self.assertEqual(receipt["prompt"], prompt)
+            self.assertEqual(receipt["result"]["status"], "held")
+            self.assertEqual(receipt["result"]["reason"], "conflicting_payloads")
+
+    def test_identical_drops_run_once_and_keep_duplicate_evidence(self):
+        self.submit("target")
+        queued = self.queue / "queued"
+        (queued / "00-copy.json").write_bytes((queued / "target.json").read_bytes())
+        self.command("once")
+        self.assertEqual(self.event_list().count(["target", "start", "basalt"]), 1)
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_malformed_pending_bookkeeping_is_rejected_without_blocking_refill(self):
+        self.submit("z-valid")
+        queued = self.queue / "queued"
+        for key, metadata in (("a-attempts", {"attempts": None}), ("b-result", {"result": None})):
+            (queued / f"{key}.json").write_text(json.dumps(
+                dict(id=key, repo=str(self.repo), localProfile="basalt") | metadata))
+        (queued / "b-result-copy.json").write_text(json.dumps(
+            dict(id="b-result", repo=str(self.repo), localProfile="basalt")))
+        self.command("once")
+        self.assertCountEqual(self.event_list(), [
+            [key, event, "basalt"] for key in ("b-result", "z-valid") for event in ("start", "end")
+        ])
+        rejected = [json.loads(path.read_text()) for path in (self.queue / "rejected").glob("invalid-*.json")]
+        self.assertEqual({item["id"]: item.get("attempts", item.get("result")) for item in rejected},
+                         {"a-attempts": None, "b-result": None})
+        report = next((self.root / "reports").glob("*.md")).read_text()
+        self.assertEqual(report.count("invalid_payload: malformed pending entry"), 2)
+        self.assertIn("Queued: a-attempts", self.submit("a-attempts").stdout)
+        self.command("once")
+        self.assertEqual(self.receipt("done", "a-attempts")["id"], "a-attempts")
+
+    def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
+        for key in ("a-fast", "b-slow", "c-refill"):
+            self.submit(key)
+        poller = self.poller()
+        self.wait_for(lambda: ["b-slow", "start", "basalt"] in self.event_list())
+        self.assertIn("already owns refill", self.command("once").stdout)
+        self.assertIn("Duplicate", self.submit("b-slow").stdout)
+        self.wait_for(lambda: ["c-refill", "end", "basalt"] in self.event_list())
+        self.assertNotIn(["b-slow", "end", "basalt"], self.event_list())
+        self.allow_slow.touch()
+        self.assertEqual(poller.wait(timeout=5), 0, poller.stdout.read())
+        self.assertEqual(sum(e[1] == "start" for e in self.event_list()), 3)
+        self.assertIn("Duplicate", self.submit("a-fast").stdout)
+        self.assertEqual(len(self.receipt("done", "a-fast")["attempts"]), 1)
+
+    def test_live_and_stale_leases_never_replay(self):
+        self.command("status")
+        token = "a" * 32
+        path = self.queue / "claimed" / "legacy.json"
+        path.write_text(json.dumps({"id": "legacy", "_claim": {"lease": token, "at": "fixture",
+                                                               "evidence": {"worktree": "keep"}}}))
+        with (self.queue / "claimed" / f"{token}.lease").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            self.assertIn("Active jobs : 1 / 2", self.command("status").stdout)
+            self.assertTrue(path.exists())
+        self.command("once")
+        result = self.receipt("failed", "legacy")["result"]
+        self.assertEqual(result["reason"], "ambiguous_side_effect")
+        self.assertEqual(result["worktree"], "keep")
+        self.assertEqual(self.event_list(), [])
+
+    def test_pause_drain_and_cancel_keep_evidence(self):
+        self.command("pause", "operator checking profile")
+        self.submit("a-pending")
+        self.command("once")
+        self.assertEqual(self.event_list(), [])
+        self.command("cancel", "a-pending", "withdrawn")
+        self.assertEqual(self.receipt("cancelled", "a-pending")["cancel"]["reason"], "withdrawn")
+        self.submit("b-slow")
+        self.command("resume", "profile checked")
+        poller = self.poller()
+        self.wait_for(lambda: ["b-slow", "start", "basalt"] in self.event_list())
+        drain = subprocess.Popen([SUPERVISOR, "drain", "planned maintenance"], env=self.env)
+        self.addCleanup(drain.wait, 15)
+        self.wait_for(lambda: "draining" in self.command("status").stdout)
+        self.assertIsNone(drain.poll())
+        self.submit("c-pending")
+        self.command("cancel", "b-slow", "operator stopped run")
+        self.assertEqual(drain.wait(timeout=5), 0)
+        self.assertEqual(poller.wait(timeout=5), 0, poller.stdout.read())
+        receipt = self.receipt("cancelled", "b-slow")
+        self.assertEqual(receipt["result"]["detail"], "operator stopped run")
+        for field in ("worktree", "logFile"):
+            self.assertTrue(Path(receipt["result"][field]).exists())
+        self.assertEqual(self.event_list(), [["b-slow", "start", "basalt"]])
+        self.assertEqual(self.receipt("queued", "c-pending")["id"], "c-pending")
+
+    def test_only_transient_idempotent_attempts_retry_and_profile_holds(self):
+        self.submit("retry-capped", idempotent=True)
+        self.submit("retry-unsafe")
+        self.submit("test-failed", idempotent=True, verifyArgv=["python3", "-m", "unittest"])
+        self.submit("uncertain", idempotent=True)
+        self.submit("unavailable", localProfile="ollama", idempotent=True)
+        started = time.monotonic()
+        self.command("once")
+        self.assertGreaterEqual(time.monotonic() - started, 6)
+        cap = self.receipt("failed", "retry-capped")["attempts"]
+        self.assertEqual([a["status"] for a in cap], ["retry", "retry", "failed"])
+        self.assertEqual([a.get("retryDelaySec") for a in cap], [2, 4, None])
+        for key, reason in [("retry-unsafe", "transient_transport"),
+                            ("test-failed", "deterministic_test_failure"), ("uncertain", "ambiguous_side_effect")]:
+            attempts = self.receipt("failed", key)["attempts"]
+            self.assertEqual([a["reason"] for a in attempts], [reason])
+        held = self.receipt("queued", "unavailable")
+        self.assertEqual([a["reason"] for a in held["attempts"]], ["profile_unavailable"])
+        self.assertIn("fixture profile unavailable", Path(held["result"]["logFile"]).read_text())
+        self.command("cancel", "unavailable", "profile not approved")
+        self.assertEqual(self.receipt("cancelled", "unavailable")["result"]["reason"], "cancelled")

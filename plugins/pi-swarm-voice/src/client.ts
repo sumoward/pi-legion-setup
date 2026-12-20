@@ -385,10 +385,10 @@ function updateParserPreview(): void {
     const hasClauses = /(?:worker\s*(?:1|one|2|two)|w[12])\s*[,:\-–]/i.test(input);
     const routeLabel =
       fanOut === "lead-only"
-        ? "Lead Must-Delegate"
+        ? "Lead Plans; Operator Delegates"
         : fanOut === "direct-clauses" || hasClauses
           ? "Option B: Direct Multi-Pane Fan-Out"
-          : "Option B: Lead Must-Delegate";
+          : "Lead Plans; Operator Delegates";
 
     if (!input.trim()) {
       preview.innerHTML = `<span class="muted">Swarm Task Mode ready — creates fresh <code>~/code/${escapeHtml(repoInput)}</code> worktrees + <code>.swarm</code> state, respawns panes cleanly, never auto-merges.</span>`;
@@ -1510,9 +1510,10 @@ async function callPaneControl(
       name: "send_pane_control",
       arguments: args,
     });
+    const text = (res.content?.[0] as any)?.text || (res.isError ? "Control failed" : "Done");
     if (res.structuredContent) {
       snap = res.structuredContent as unknown as SwarmSnapshot;
-      if (action === "new_project") {
+      if (action === "new_project" && !res.isError) {
         ($("dispatchInput") as HTMLTextAreaElement).value = "";
         const repoEl = $("swarmRepoInput") as HTMLInputElement | null;
         if (repoEl) repoEl.value = extra?.projectName || "";
@@ -1524,9 +1525,8 @@ async function callPaneControl(
         );
       }
       renderAll();
-      const text = (res.content?.[0] as any)?.text || "Done";
-      showToast(text);
     }
+    showToast(text, res.isError === true);
   } catch (err) {
     showToast(`Control failed: ${err instanceof Error ? err.message : String(err)}`, true);
   } finally {

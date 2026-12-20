@@ -6,6 +6,6 @@ After=network-online.target
 Type=oneshot
 ExecStart=%h/pi-supervisor.sh once
 Environment=PI_MAX_PARALLEL=2
-Environment=PI_DEFAULT_MODEL=ollama/qwen3.5:9b
+Environment=PI_LOCAL_PROFILE=basalt
 StandardOutput=append:%h/pi-logs/supervisor.log
 StandardError=append:%h/pi-logs/supervisor.log

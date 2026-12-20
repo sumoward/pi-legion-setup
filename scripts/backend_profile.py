@@ -1,5 +1,6 @@
 """Switch the Windows Legion's local inference engines without overlapping GPU loads."""
 import argparse
+from contextlib import contextmanager
 import csv
 import ctypes
 import http.client
@@ -11,7 +12,7 @@ import sys
 import time
 
 
-PORTS = {"basalt": 8080, "ollama": 11434, "whisper": 8765}
+PORTS = {"basalt": 8080, "ollama": 11434, "whisper": 8765, "strata": 8081}
 MODELS = {"basalt": "qwen4", "ollama": "qwen3.5:9b"}
 # Conservative free-MiB floor from the Legion's measured deltas, before loading.
 MIN_FREE = {"basalt": 10500, "ollama": 6600, "whisper": 2000}
@@ -170,8 +171,8 @@ def switch(io, profile):
     return 0
 
 
-def command(argv, **kwargs):
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=30, **kwargs)
+def command(argv, *, timeout=30, **kwargs):
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
     require(result.returncode == 0, f"{Path(argv[0]).name} exited {result.returncode}")
     return result.stdout
 
@@ -194,6 +195,7 @@ def windows_argv(line):
 class Windows:
     http = staticmethod(request)
     wait = staticmethod(wait_for)
+    strata_runtime = None
 
     def __init__(self, args, evidence):
         self.log = evidence
@@ -220,7 +222,7 @@ class Windows:
         if profile == "basalt":
             command([str(self.basalt), "config", "check"], cwd=self.basalt.parents[1])
 
-    def scan(self):
+    def scan(self, check_listeners=True):
         data = json.loads(command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "$ErrorActionPreference='Stop'; "
             "$p=@(Get-CimInstance Win32_Process | Select-Object Name,ProcessId,ExecutablePath,CommandLine); "
@@ -234,7 +236,11 @@ class Windows:
             name = item["Name"].lower()
             path = Path(item["ExecutablePath"] or "")
             pid = item["ProcessId"]
-            if name in {"ollama.exe", "ollama app.exe"}:
+            if self.strata_runtime and path.is_relative_to(self.strata_runtime):
+                ordered["strata"].append((name != "python.exe", pid))
+            elif not check_listeners:
+                continue
+            elif name in {"ollama.exe", "ollama app.exe"}:
                 require(path in {self.ollama, self.ollama.with_name("ollama app.exe")},
                         f"unrecognized Ollama process: PID {pid}")
                 ordered["ollama"].append((name != "ollama app.exe", pid))
@@ -249,7 +255,7 @@ class Windows:
                         break
         for engine, procs in ordered.items():
             found[engine] = [pid for _, pid in sorted(procs)]
-        for listener in data["listeners"]:
+        for listener in data["listeners"] if check_listeners else ():
             for engine, port in PORTS.items():
                 if listener["LocalPort"] == port:
                     pid = listener["OwningProcess"]
@@ -276,13 +282,16 @@ class Windows:
         return {"total_mib": total, "free_mib": free}
 
     def stop(self, engine, before_change):
-        for pid in self.snapshot()[engine]:
-            if pid not in self.snapshot()[engine]:
+        def pids():
+            return (self.scan(check_listeners=False)[0] if engine == "strata" else self.snapshot())[engine]
+
+        for pid in pids():
+            if pid not in pids():
                 continue
             before_change()
             result = subprocess.run(["taskkill.exe", "/F", "/PID", str(pid)], capture_output=True,
                                     timeout=30)
-            require(result.returncode == 0 or pid not in self.snapshot()[engine],
+            require(result.returncode == 0 or pid not in pids(),
                     f"failed to stop {engine} PID {pid}")
 
     def start(self, engine, before_change):
@@ -306,6 +315,16 @@ class Windows:
                              stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+@contextmanager
+def backend_lock():
+    import msvcrt
+
+    with (Path.home() / ".pi-legion-backend.lock").open("a+b") as lock:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", nargs="?", default="basalt", choices=("basalt", "ollama", "strata"))
@@ -318,13 +337,9 @@ def main():
         parser.error("experimental Strata is disabled (Prompt 10); no probe or switch performed")
     if sys.platform != "win32" or not all((args.whisper_watchdog, args.whisper_server, args.evidence)):
         parser.error("run on Windows with both verified Whisper script paths and --evidence")
-    import msvcrt
-
     io = Windows(args, args.evidence.resolve())
     try:
-        with (Path.home() / ".pi-legion-backend.lock").open("a+b") as lock:
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        with backend_lock():
             return switch(io, args.profile)
     except (SwitchError, *OPERATION_ERRORS) as exc:
         print(f"Profile switch failed: {exc}", file=sys.stderr)

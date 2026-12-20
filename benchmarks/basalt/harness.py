@@ -11,6 +11,7 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from benchmarks.basalt import strata
 from benchmarks.basalt.client import (
     CompletionMetrics,
     check_endpoint_health,
@@ -393,8 +394,19 @@ def run_profile_benchmark(
     skip_thermal: bool = False,
     machine_label: str = "Lenovo Legion",
     gpu_sampler: Callable[[], dict[str, Any]] = sample_nvidia_smi,
+    strata_trial: bool = False,
 ) -> dict[str, Any]:
     """Execute the full benchmark suite for a single engine profile and write evidence JSON."""
+    if strata_trial and corpus_path != DEFAULT_CORPUS_PATH:
+        raise ValueError("Strata trial uses the fixed Prompt 8 corpus")
+    if profile_id == strata.PROFILE:
+        if not strata_trial or any(value is not None for value in (base_url, model, backend, drafter, api_key)):
+            raise ValueError("pinned Strata requires --strata-trial and does not allow target overrides")
+        pin = strata.pin()
+        base_url, model, backend, drafter = "http://127.0.0.1:8081/v1", pin["model"], "strata", "off"
+    elif backend == "strata" or (strata_trial and (profile_id not in PROFILES or
+                                  any(value is not None for value in (base_url, model, backend, drafter, api_key)))):
+        raise ValueError("Strata trial comparisons require the fixed benchmark profiles")
     defaults = PROFILES.get(profile_id, {})
     eff_base_url = base_url or defaults.get("base_url")
     eff_model = model or defaults.get("model")
@@ -409,7 +421,10 @@ def run_profile_benchmark(
     corpus = load_corpus(corpus_path)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    health = check_endpoint_health(eff_base_url, eff_backend)
+    health = (check_endpoint_health(eff_base_url, eff_backend, expected_model=eff_model)
+              if eff_backend == "strata" else check_endpoint_health(eff_base_url, eff_backend))
+    if strata_trial and not health["ok"]:
+        raise ValueError(f"{profile_id} health probe failed: {health['url']}")
     corpus_summary, corpus_runs, patch_suite = run_corpus_benchmark(
         corpus,
         base_url=eff_base_url,
@@ -487,6 +502,10 @@ def run_profile_benchmark(
         "thermal_soak": thermal_soak,
         "corpus_runs": corpus_runs,
     }
+    if strata_trial and profile_id in (strata.PROFILE, strata.BASELINE):
+        result["hard_tasks"] = strata.run_hard_tasks(eff_base_url, eff_model, eff_api_key)
+    if profile_id == strata.PROFILE:
+        result["strata_pin"] = pin
 
     target_file = out_dir / f"{profile_id}.json"
     target_file.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -501,8 +520,15 @@ def generate_report_from_dir(
     baseline_ids: list[str] | None = None,
     machine_label: str = "Lenovo Legion",
     mode_label: str = "live",
+    strata_trial: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Load saved per-profile JSON files, evaluate Prompt 8 gate, and write report.md + verdict.json."""
+    if strata_trial:
+        if candidate_id is not None or baseline_ids is not None or corpus_path != DEFAULT_CORPUS_PATH:
+            raise ValueError("Strata trial uses the fixed Prompt 8 corpus, candidate and comparisons")
+        candidate_id, baseline_ids = strata.PROFILE, strata.OLLAMA
+    elif candidate_id == strata.PROFILE:
+        raise ValueError("the pinned Strata candidate requires --strata-trial")
     corpus = load_corpus(corpus_path)
     targets: dict[str, dict[str, Any]] = {}
     for path in sorted(evidence_dir.glob("*.json")):
@@ -519,6 +545,8 @@ def generate_report_from_dir(
         baseline_ids=baseline_ids,
         expected_corpus_id=corpus.get("corpus_id"),
     )
+    if strata_trial:
+        strata.trial_gate(targets, gate_result)
     report_md = render_markdown_report(
         targets,
         gate_result,
@@ -561,6 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--thermal-interval", type=float, default=5.0, help="GPU sample interval seconds.")
     run_p.add_argument("--skip-thermal", action="store_true", help="Skip 15-minute thermal soak.")
     run_p.add_argument("--machine-label", default="Lenovo Legion", help="Machine label recorded in evidence.")
+    run_p.add_argument("--strata-trial", action="store_true", help="Run the opt-in pinned Strata comparison.")
 
     rep_p = sub.add_parser("report", help="Compute Prompt 8 gate verdict and results table from evidence dir.")
     rep_p.add_argument("--evidence-dir", required=True, type=pathlib.Path, help="Directory with profile JSONs.")
@@ -569,6 +598,7 @@ def build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument("--baselines", default=None, help="Comma-separated Ollama baseline profile IDs.")
     rep_p.add_argument("--machine-label", default="Lenovo Legion")
     rep_p.add_argument("--mode-label", default="live")
+    rep_p.add_argument("--strata-trial", action="store_true", help="Apply the Prompt 10 evidence gate.")
     rep_p.add_argument("--no-fail-exit", action="store_true", help="Exit 0 even if verdict is REJECT/INCOMPLETE.")
 
     return parser
@@ -600,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
             thermal_interval_sec=args.thermal_interval,
             skip_thermal=args.skip_thermal,
             machine_label=args.machine_label,
+            strata_trial=args.strata_trial,
         )
         cs = res["corpus_summary"]
         ts = res["tool_suite"]
@@ -625,11 +656,12 @@ def main(argv: list[str] | None = None) -> int:
             baseline_ids=baselines,
             machine_label=args.machine_label,
             mode_label=args.mode_label,
+            strata_trial=args.strata_trial,
         )
         print(report_md)
         if args.no_fail_exit:
             return 0
-        if verdict["verdict"] == "ADOPT":
+        if verdict["verdict"] in ("ADOPT", "ELIGIBLE"):
             return 0
         if verdict["verdict"] == "REJECT":
             return 1

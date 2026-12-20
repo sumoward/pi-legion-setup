@@ -9,7 +9,7 @@ per-request fallback chain:
 |---|---|---|---|
 | `basalt` (default) | `basalt/qwen4` | `127.0.0.1:8080/health` with `loaded:true`; Ollama process and listener gone | Watchdog and server stopped |
 | `ollama` (rollback) | `ollama/qwen3.5:9b` | `127.0.0.1:11434/api/tags` lists local 9B; `/api/ps` shows 9B only, with VRAM allocated | Verify `127.0.0.1:8765/health` reports large-v3-turbo |
-| `strata` (reserved) | None | Rejected without probing or switching; the experimental `/v1/models` check is deferred to Prompt 10 | Unchanged |
+| `strata` (trial only) | `strata/qwen3.8-flash-next-iq3_xxs` | Still rejected by the ordinary switch; use the [pinned Prompt 10 trial](STRATA-TRIAL-RUNBOOK.md) for `127.0.0.1:8081/v1/models` and a single opted-in Pi pane | Off during trial; restored with Ollama on exit |
 
 No model is downloaded. Ollama 27B is left installed but deliberately not
 loaded by these profiles (it cannot share VRAM with Whisper). VRAM floors

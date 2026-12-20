@@ -1,5 +1,6 @@
 """Launch a fresh Pi Free Mode session with only the selected Legion backend reachable."""
 import argparse
+import fcntl
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -50,18 +51,32 @@ exec "$@"
 """
 
 
+def target(profile):
+    if profile == "strata":
+        pin = json.loads((ROOT / "config/strata-trial.json").read_text(encoding="utf-8"))
+        return 8081, pin["model"]
+    return PROFILES[profile]
+
+
 def select_model(profile):
-    port, model = PROFILES[profile]
-    templates = json.loads((ROOT / "config/models.basalt.example.json").read_text(encoding="utf-8"))
-    provider = templates["providers"][profile]
-    models = [entry for entry in provider["models"] if entry["id"] == model]
-    if len(models) != 1:
-        raise ValueError("selected model missing from repository config")
+    port, model = target(profile)
+    if profile == "strata":
+        models = [{"id": model, "name": "Flash-Next IQ3_XXS (Strata trial)", "input": ["text"],
+                   "contextWindow": 131072, "maxTokens": 8192,
+                   "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+        compat = {"supportsDeveloperRole": False, "supportsReasoningEffort": False}
+    else:
+        templates = json.loads((ROOT / "config/models.basalt.example.json").read_text(encoding="utf-8"))
+        provider = templates["providers"][profile]
+        models = [entry for entry in provider["models"] if entry["id"] == model]
+        compat = provider["compat"]
+        if len(models) != 1:
+            raise ValueError("selected model missing from repository config")
     if profile == "ollama":
         models[0].update(contextWindow=32768, maxTokens=8192)
     # The only credential is a local protocol placeholder, never a copied auth entry.
     provider = {"baseUrl": f"http://127.0.0.1:{port}/v1", "api": "openai-completions",
-                "apiKey": profile, "compat": provider["compat"], "models": models}
+                "apiKey": profile, "compat": compat, "models": models}
     return {"providers": {profile: provider}}
 
 
@@ -134,7 +149,7 @@ def linked_git_mount(workspace):
 
 
 def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=()):
-    port, model = PROFILES[profile]
+    port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
           "--model", model, "--models", f"{profile}/{model}"]
@@ -160,7 +175,7 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
 
 
 def launch(profile, smoke):
-    port, model = PROFILES[profile]
+    port, model = target(profile)
     bwrap = shutil.which("bwrap", path="/usr/bin")
     socat = shutil.which("socat", path="/usr/bin")
     node = shutil.which("node")
@@ -207,14 +222,45 @@ def launch(profile, smoke):
                 worker.join()
 
 
+def launch_strata(role, smoke):
+    port, model = target("strata")
+    with (Path.home() / ".pi-legion-strata-pane.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("one Strata trial pane is already open") from exc
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/v1/models")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("Strata trial endpoint is not ready")
+            payload = json.loads(response.read(2**20))
+            rows = payload.get("data") if isinstance(payload, dict) else None
+            if not (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    and rows[0].get("id") == model):
+                raise ValueError("Strata trial endpoint must expose only the pinned model")
+        except http.client.HTTPException as exc:
+            raise ValueError("Strata trial endpoint is not ready") from exc
+        finally:
+            conn.close()
+        print(f"Strata trial: single {role} pane", file=sys.stderr)
+        return launch("strata", smoke)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", nargs="?", choices=("basalt", "ollama", "strata"), default="basalt")
     parser.add_argument("--smoke", action="store_true", help="run a noninteractive Pi tool-call check")
+    parser.add_argument("--strata-trial-role", choices=("lead", "reviewer"))
     args = parser.parse_args()
-    if args.profile == "strata":
+    if args.profile == "strata" and not args.strata_trial_role:
         parser.error("experimental Strata is disabled (Prompt 10); no launch performed")
+    if args.profile != "strata" and args.strata_trial_role:
+        parser.error("--strata-trial-role requires the explicit strata profile")
     try:
+        if args.strata_trial_role:
+            return launch_strata(args.strata_trial_role, args.smoke)
         return launch(args.profile, args.smoke)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Free Mode refused: {exc}", file=sys.stderr)

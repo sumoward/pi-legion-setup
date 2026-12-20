@@ -281,20 +281,26 @@ def stream_chat_completion(
         conn.close()
 
 
-def check_endpoint_health(base_url: str, backend: str, timeout_sec: float = 5.0) -> dict[str, Any]:
-    """Check Basalt (/health) or Ollama (/api/tags) health directly on loopback (no redirects/proxies)."""
+def check_endpoint_health(base_url: str, backend: str, timeout_sec: float = 5.0,
+                          expected_model: str | None = None) -> dict[str, Any]:
+    """Probe the backend on loopback without redirects or proxies."""
     parsed = validate_loopback_url(base_url)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    health_path = "/health" if backend == "basalt" else "/api/tags"
+    health_path = {"basalt": "/health", "strata": "/v1/models"}.get(backend, "/api/tags")
     url = f"{parsed.scheme}://{parsed.netloc}{health_path}"
     conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     conn = conn_cls(host, port, timeout=timeout_sec)
     try:
         conn.request("GET", health_path)
         resp = conn.getresponse()
-        body = resp.read().decode("utf-8", errors="replace")
-        return {"ok": resp.status == 200, "status_code": resp.status, "url": url, "body": body[:300]}
+        body = resp.read(2**20).decode("utf-8", errors="replace")
+        ok = resp.status == 200
+        if ok and backend == "strata":
+            data = json.loads(body)["data"]
+            ok = (isinstance(data, list) and len(data) == 1 and expected_model is not None
+                  and isinstance(data[0], dict) and data[0].get("id") == expected_model)
+        return {"ok": ok, "status_code": resp.status, "url": url, "body": body[:300]}
     except Exception as exc:
         return {"ok": False, "status_code": 0, "url": url, "error": str(exc)}
     finally:

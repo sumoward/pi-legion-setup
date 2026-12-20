@@ -2,6 +2,8 @@
 
 First identify the intended backend. Basalt's health endpoint is `127.0.0.1:8080/health`; when it serves alone, Ollama and Whisper can be intentionally unavailable. For scheduler status in WSL, add `/usr/lib/wsl/lib` to `PATH` if `nvidia-smi` is missing. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] before switching profiles.
 
+For a read-only diagnostic, run `swarm doctor run --json` in WSL or `scripts/swarm-cli.ps1 doctor run --json` from Windows PowerShell. It writes a redacted `logs/swarm-doctor-*.log` and checks listeners, the WSL user timer, GPU visibility and WSL memory/swap. A nonzero exit can mean a failed or unverified probe; listener discovery does not prove model residency. The doctor is mock-tested only; see the [operator runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/OPERATOR-TOOLING-RUNBOOK.md).
+
 ## 1. WSL2 Cannot Reach Windows Ollama (`http://localhost:11434` Unreachable)
 
 **Symptoms**: `~/pi-swarm.sh status` reports `Ollama : UNREACHABLE`, or `05-verify.ps1` warns on `WSL -> Windows Ollama`.

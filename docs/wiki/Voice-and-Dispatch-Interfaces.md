@@ -14,7 +14,10 @@ Pi in WSL2 is the execution layer; multiple dispatchers let you control the swar
 - **Honesty Guardrails**:
   - Dispatch status is marked `CONFIRMED` **only** after re-capturing the target pane (stale dispatches >5m old are reaped automatically).
   - Terminal wall views are clearly labeled as point-in-time `tmux capture-pane` snapshots, with a red **`CAPTURE STALE`** banner when outdated and an amber **`LEAD SOLO — NOT SPREAD`** banner if workers are idle.
+  - Auto-refresh requests metadata without new scrollback and labels unchanged previews **NOT CAPTURED**. **Refresh Wall** captures again; a dispatch receipt requires fresh output, not cached text.
   - Every dispatch provides clean copy-paste PowerShell and `tmux` fallback commands.
+
+The meeting recorder now deduplicates identical batch audio before uploading it to local Whisper. The dedupe and Monitor refresh/receipt changes are mock-tested only; follow the [operator tooling runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/OPERATOR-TOOLING-RUNBOOK.md) for host acceptance.
 
 ## 2. Windows AI -> WSL2 Dispatcher (`scripts/swarm.ps1`)
 
@@ -44,9 +47,14 @@ See [docs/WINDOWS-AI-SWARM-DISPATCH.md](https://github.com/sumoward/pi-legion-se
 A self-hosted GitHub Actions runner (`legion-wsl`) running inside WSL2 pulls jobs outbound from GitHub — zero open inbound ports required.
 
 - **Public-Repo Security Gate**: `.github/workflows/pi-swarm-dispatch.yml` requires **both** `github.actor == 'sumoward'` **and** (`workflow_dispatch` OR `issues` labeled `run-pi-swarm` authored by `sumoward`). Third-party issues cannot trigger execution.
-- Uses cryptographic random `$GITHUB_OUTPUT` delimiters, transient `GIT_ASKPASS` (zero tokens in git remotes or logs), `fallback/free` support (`PI_FREE_MODE=1`), and explicit `PI_GH_PAT` checks for cross-repo pushes.
+- Uses random `$GITHUB_OUTPUT` delimiters and transient `GIT_ASKPASS`. The local job requests `local_profile` (`basalt` by default or `ollama`), uses the isolated runner, and holds when the selected backend is not ready. It does not switch engines or fall back to cloud.
 - Bridged by `wsl/pi-github-dispatch.sh`. See [docs/CLOUD-AI-PI-DISPATCH.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/CLOUD-AI-PI-DISPATCH.md).
 
 ## 4. Background Queue & Headless Supervisor
 
-`supervisor/pi-supervisor.sh` + `supervisor/systemd/pi-supervisor.timer` claims queued JSON tasks from `~/pi-queue/queued/`, executes each task headlessly (`pi --no-session -p` inside an isolated worktree with `budgetCapUsd` & timeout enforcement), transitions finished tasks into `done/` or `failed/` with structured result JSON, and logs to `~/pi-reports/YYYY-MM-DD.md` and `~/pi-logs/cost-ledger.jsonl`. See [docs/SCHEDULING-SUPERVISOR.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/SCHEDULING-SUPERVISOR.md).
+`~/pi-supervisor.sh` claims queued JSON tasks with on-disk worker leases, runs them headlessly in isolated worktrees, and refills slots as workers finish. Submit from WSL with `~/pi-supervisor.sh submit < task.json` or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt` and the task arguments. An unavailable profile stays queued as `profile_unavailable`.
+
+- The queue owner can `pause`, `drain`, `cancel`, or `resume` with a reason. Pause and drain stop new claims, not submissions. Drain waits for existing jobs and stays paused. Cancel only affects the targeted queue job; it leaves unrelated panes, worktrees and logs alone.
+- Only a classified pre-delivery transport failure retries, only for `"idempotent": true`, with at most two retries (2s, then 4s). Verification failures, timeouts and ambiguous outcomes do not retry automatically. Check `status`, `report`, and the preserved attempt receipts.
+
+The routing, leases and controls are mock-tested only. See the [supervisor guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/SCHEDULING-SUPERVISOR.md) for live acceptance.

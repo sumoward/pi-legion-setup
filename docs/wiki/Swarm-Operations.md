@@ -16,7 +16,7 @@ Every pane is tagged with an immutable `tmux` user option `@pi_role` (`lead`, `w
 ```
 
 - **`job-init`**: Initializes a git repo under `~/code` if new, creates a pre-dispatch `checkpoint/<task-id>-<timestamp>` tag and real git worktrees (`wt1`/`wt2`), writes v2 `.swarm/<task>.json` + `ACTIVE` pointer, injects `MUST-DELEGATE` role prompts, and respawns existing wall panes in-place (never killing `tmux`).
-  - **Engine-Enforced Orchestrator Mode on `lead`**: Launches `lead` with Pi `1.10.0` `--exclude-tools write,edit` and `PI_LEAD_STRICT=1` so `lead` cannot write implementation files solo (set `PI_LEAD_ALLOW_EDITS=1` to opt out).
+  - **Lead plans; operator delegates**: The sandboxed lead proposes assignments and a merge recommendation. Run host-side delegation and completion as the operator; sandboxed workers edit in `/workspace` and report changes for the operator to commit.
   - **Stale Branch Reset (`--fresh`)**: Pass `--fresh` to cleanly reset an existing worktree/branch to `base_branch` (refuses with exit code `2` if uncommitted or unmerged commits would be lost).
 - **`delegate`**: Atomically updates `.swarm/<task>.json` and routes the subtask to the resolved `@pi_role` pane.
 - **`job-done`**: Records worker commit hashes and marks `status='done'` with `merge_approved=false` (never auto-merges or pushes).
@@ -25,19 +25,20 @@ Every pane is tagged with an immutable `tmux` user option `@pi_role` (`lead`, `w
 
 ### Classic Atomic Dispatch (`dispatch`)
 
-`~/pi-swarm.sh dispatch <repo-path> <task-id> "<purpose>"` is a shorthand alias for `job-init <repo-path> <task-id> hybrid 0.50 "<purpose>"`:
+`~/pi-swarm.sh dispatch <repo-path> <task-id> "<purpose>"` is a shorthand for `job-init` in hybrid mode at the configured budget (default `$0.50`):
 1. Tags a pre-dispatch checkpoint (`checkpoint/<task-id>-<timestamp>`).
 2. Creates real git worktrees under `~/code/.worktrees/<repo>/` (refusing `/mnt/c`):
-   - `worker1`: branch `pi/<task-id>-worker1` (`ollama/qwen3.5:9b`)
-   - `worker2`: branch `pi/<task-id>-worker2` (`fallback/builder` in hybrid; `ollama/qwen3.5:9b` in free)
+   - `worker1`: branch `pi/<task-id>-worker1`
+   - `worker2`: branch `pi/<task-id>-worker2`
 3. Writes world-readable (`0644`) v2 state JSON to `~/code/.swarm/<task-id>.json` (mirrored to `<repo>/.swarm/<task-id>.json`, git-excluded).
 4. Respawns the 4-pane `tmux` wall (`lead`, `worker1`, `worker2`, `shell`) in-place without destroying the session.
 
 ## 2. Failover & Model Options (Windows + WSL2)
 
-- **Default hybrid model**: `fallback/builder` (`@erikenz/pi-model-fallback`) — `moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b` with 30-minute cooldown (`1800000` ms). Check via `/fallback` or clear via `/fallback reset`.
-- **Free Mode (`/free` or `PI_FREE_MODE=1`)**: `extensions/local-templates/free-mode.ts` selects `fallback/free` (`ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`) and shows `FREE $0`. See [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]] for guardrail limits.
-- **Single Windows Ollama**: `OLLAMA_KEEP_ALIVE=30m`, shared with WSL2 over mirrored networking (`http://localhost:11434`).
+- **Local wall jobs**: Use `PI_LOCAL_PROFILE=basalt` (default) or `ollama` for the already-running backend. The wall checks readiness before launching sandboxed local panes; a failed check holds the launch instead of switching engines or falling back. Free or zero-budget jobs use the resident local profile, not a paid route. See [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]] for the distinction from legacy interactive failover.
+- **CLI and hotkeys**: Use `swarm --check` or `swarm --json` to discover commands, then `swarm wall status`, `swarm job queue`, `swarm herdr status`, or `swarm hotkeys`. In PowerShell use `scripts/swarm-cli.ps1`. Follow the [hotkey cheat sheet](https://github.com/sumoward/pi-legion-setup/blob/main/docs/HOTKEY-CHEAT-SHEET.md); tmux and Herdr both default to Ctrl+B but use different bindings.
+
+The resident-profile and CLI changes are mock-tested only. For live acceptance and redacted timing capture, see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]].
 
 ## 3. Quick Rollback
 

@@ -1,12 +1,12 @@
 # End-to-End Walkthrough ($0.00 Free Mode)
 
-This walkthrough runs a Swarm Task on the stock Ollama/tmux path using the local **Free Mode (`$0.00`)** route. That route is not network isolation; for fail-closed WSL inference use the launcher in [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]. For the Legion's Basalt/Herdr deployment, see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]].
+This walkthrough describes the tmux **Free Mode (`$0.00`)** job path on GitHub main. It uses the isolated WSL runner for a resident local profile. The newer routing and operator workflow are mock-tested only; this is not a record of a Legion run.
 
 ---
 
 ## Prerequisites
 
-1. Windows Ollama is running on `http://localhost:11434` with `qwen3.5:9b` pulled.
+1. The approved Basalt profile is already running, or Ollama 9B is already resident for rollback. Follow the [backend runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md) to verify prerequisites and readiness; this walkthrough does not switch engines.
 2. Steps `03` and `04` have been run (`.\scripts\04-tmux-launcher.ps1`).
 3. Verify readiness from PowerShell or WSL:
    ```powershell
@@ -23,30 +23,32 @@ In WSL2 Ubuntu (or via `.\scripts\swarm.ps1 job-init` from PowerShell):
 ~/pi-swarm.sh job-init ~/code/wordcount-demo wordcount-demo free 0 "Build a Python stdlib word counter CLI with unittest and README"
 ```
 
-What happens atomically (without killing `tmux`):
+This defaults to Basalt. For an already-resident Ollama rollback profile, prefix the command with `PI_LOCAL_PROFILE=ollama` (PowerShell: `-LocalProfile ollama`). Unavailable profiles hold the launch.
+
+The job initializer:
 - Creates `~/code/wordcount-demo` as a git repo on branch `main` (if new).
 - Creates pre-dispatch tag `checkpoint/wordcount-demo-<timestamp>`.
 - Creates real git worktrees:
   - `worker1`: `~/code/.worktrees/wordcount-demo/wordcount-demo-worker1` (`pi/wordcount-demo-worker1`)
   - `worker2`: `~/code/.worktrees/wordcount-demo/wordcount-demo-worker2` (`pi/wordcount-demo-worker2`)
 - Writes `~/code/.swarm/wordcount-demo.json` (v2) + `~/code/.swarm/ACTIVE`.
-- Respawns the 4 wall panes in-place at `0%` context with `PI_FREE_MODE=1`, `PI_BUDGET_CAP_USD=0`, and `lead` locked to `--exclude-tools write,edit` + `PI_LEAD_STRICT=1`.
+- Respawns the wall panes in place without killing tmux. Local agent panes use the isolated runner at zero budget, with lead limited to planning and review.
 
 ---
 
-## Step 2: Kick Off Parallel Work (Option A: Lead Delegates, or Option B: Direct Fan-Out)
+## Step 2: Plan and Delegate From the Host
 
-### Option A — Kick Off Lead (Lead Must Delegate)
+### Ask Lead for a Plan
 ```bash
-~/pi-swarm.sh send lead "Read ~/code/.swarm/prompt-wordcount-demo-lead.txt. Split the word counter CLI task and delegate code+tests to worker1, diff review+README to worker2, and unittest verification to shell."
+~/pi-swarm.sh send lead "Propose assignments for worker1, worker2 and shell. Do not control other panes."
 ```
-Because `lead` has `write` and `edit` disabled by Pi's `--exclude-tools` flag and file-writing bash commands blocked by `damage-control.ts`, `lead` delegates cleanly via `~/pi-swarm.sh delegate`.
+Read the lead's plan and send the assignments as the operator. Alternatively, the Monitor can fan out explicit role clauses.
 
-### Option B — Direct Fan-Out (or via Pi Swarm Voice UI)
+### Send the Assignments
 ```bash
-~/pi-swarm.sh delegate worker1 "Build wordcount.py (Python stdlib CLI counting lines/words/chars) and test_wordcount.py in your worktree, run python3 -m unittest -v, and commit to pi/wordcount-demo-worker1." wordcount-demo
+~/pi-swarm.sh delegate worker1 "Build wordcount.py and test_wordcount.py in /workspace, run python3 -m unittest -v, and report changes and test results." wordcount-demo
 
-~/pi-swarm.sh delegate worker2 "Review worker1's implementation and write concise README.md usage examples in your worktree (keep files disjoint from worker1), then commit to pi/wordcount-demo-worker2." wordcount-demo
+~/pi-swarm.sh delegate worker2 "Review worker1's implementation after the operator commits it, write README.md usage examples in /workspace, and report your findings." wordcount-demo
 ```
 
 ---
@@ -61,7 +63,7 @@ Watch the 4-pane wall directly (`~/pi-swarm.sh attach`) or peek without attachin
 ~/pi-swarm.sh state wordcount-demo
 ```
 
-Once `worker1` commits, run the test suite in `shell`:
+Once the builder reports back, inspect and commit its changes from the host worktree. Run the test suite in `shell` and inspect and commit any reviewer changes from the host as well:
 
 ```bash
 ~/pi-swarm.sh delegate shell "python3 -m unittest discover -v" wordcount-demo
@@ -72,7 +74,7 @@ Once `worker1` commits, run the test suite in `shell`:
 
 ## Step 4: Mark Task Done (`job-done`)
 
-Either `lead` or the operator runs `job-done` (records worker commits; **never merges**):
+The lead recommends what to merge from the receipts; the operator runs `job-done` (records worker commits; **never merges**):
 
 ```bash
 ~/pi-swarm.sh job-done wordcount-demo "worker1 built wordcount.py + passing unittest; worker2 added README examples. Cost: $0.00."

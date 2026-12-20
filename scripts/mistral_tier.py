@@ -48,12 +48,16 @@ def tier_model(tier):
     return next(m for m in configs["providers"][provider]["models"] if m["id"] == MODELS[index])
 
 
+def cached_input_tokens(usage):
+    return usage.get("cached_input_tokens", usage.get("cached_tokens",
+                     (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)))
+
+
 def compute_turn_cost(tier, usage):
     """Price OpenAI-compatible usage; prompt_tokens includes cache hits."""
     incoming = usage["prompt_tokens"]
     outgoing = usage["completion_tokens"]
-    cached = usage.get("cached_input_tokens",
-                       (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
+    cached = cached_input_tokens(usage)
     if any(type(x) is not int or x < 0 for x in (incoming, outgoing, cached)) or cached > incoming:
         raise ValueError("invalid token usage")
     rates = tier_model(tier)["cost"]
@@ -123,8 +127,7 @@ class SpendTracker:
 
     def record(self, now, tier, usage, cost_usd, completed, *, estimated=False):
         incoming = usage.get("prompt_tokens", 0)
-        cached = usage.get("cached_input_tokens",
-                           (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
+        cached = cached_input_tokens(usage)
         outgoing = usage.get("completion_tokens", 0)
         row = {"ts": now, "taskId": self.task_id, "role": "eval", "tier": tier,
                "provider": PROVIDERS[TIERS.index(tier)], "model": MODELS[TIERS.index(tier)],

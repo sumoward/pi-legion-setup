@@ -147,6 +147,15 @@ class MistralTierTest(unittest.TestCase):
                 self.assertEqual(tracker.spend(tracker.daily_path(now)), spent)
         self.assertEqual(self.requests, [])
 
+    def test_kimi_cached_tokens_are_discounted_and_recorded(self):
+        usage = {"prompt_tokens": 1000, "completion_tokens": 100, "cached_tokens": 500}
+        cost = tier.compute_turn_cost("tier3", usage)
+        self.assertEqual(cost, Decimal("0.0021"))
+        tracker = tier.SpendTracker("kimi", self.cost, self.out)
+        row = tracker.record(tier.timestamp(), "tier3", usage, cost, True)
+        self.assertEqual(row["cached_input_tokens"], 500)
+        self.assertEqual(row["costUsd"], 0.0021)
+
     def test_paid_reply_without_usage_charges_bound_and_stops(self):
         endpoint = self.serve()
         self.usage = {}

@@ -35,6 +35,10 @@ def task_id(value):
     return value if value not in {".", ".."} else ""
 
 
+def submission_payload(task):
+    return {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
+
+
 def read(path):
     if path.is_symlink():
         raise ValueError("queue entries must not be symlinks")
@@ -123,7 +127,7 @@ class Queue:
         key = task_id(task.get("id")) if isinstance(task, dict) else ""
         if not key:
             raise ValueError("submission requires a valid id")
-        task = {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
+        task = submission_payload(task)
         with self.locked():
             if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
                 print(f"Duplicate submission ignored: {key}")
@@ -217,6 +221,7 @@ class Queue:
 
     def claim(self, seen):
         earliest = None
+        pending = {}
         for path in sorted((self.root / "queued").glob("*.json")):
             try:
                 task = read(path)
@@ -227,11 +232,27 @@ class Queue:
                 path.rename(self.path("failed", f"invalid-{uuid.uuid4().hex}"))
                 self.report(path.stem, "failed", "invalid_payload: original submission preserved")
                 continue
+            pending.setdefault(key, []).append((path, task))
+        for key, entries in pending.items():
             if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]):
-                self.archive_duplicate(path)
+                for path, _ in entries:
+                    self.archive_duplicate(path)
                 continue
             claim_path = self.path("claimed", key)
-            if key in seen or task.get("cancel") or claim_path.exists() or claim_path.is_symlink():
+            if key in seen or claim_path.exists() or claim_path.is_symlink():
+                continue
+            path, task = max(entries, key=lambda entry: len(entry[1].get("attempts", [])))
+            payload = submission_payload(task) | {"id": key}
+            if any(submission_payload(copy) | {"id": key} != payload for _, copy in entries):
+                for entry_path, entry_task in entries:
+                    if entry_task.get("result", {}).get("reason") != "conflicting_payloads":
+                        self.finish(entry_path, entry_task, "held", "conflicting_payloads",
+                                    "pending entries share this task ID but differ; inspect all copies before dispatch")
+                continue
+            for copy_path, _ in entries:
+                if copy_path != path:
+                    self.archive_duplicate(copy_path)
+            if task.get("cancel"):
                 continue
             due = task.get("_notBefore", 0)
             if due > time.time():

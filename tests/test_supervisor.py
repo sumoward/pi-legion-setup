@@ -121,6 +121,27 @@ emit("end")
         self.assertEqual(self.receipt("cancelled", "a-target")["id"], "a-target")
         self.assertEqual(self.event_list(), [["b-other", "start", "basalt"], ["b-other", "end", "basalt"]])
 
+    def test_conflicting_drops_hold_both_instead_of_claiming_first_filename(self):
+        self.submit("target", prompt="original target")
+        queued = self.queue / "queued"
+        (queued / "00-copy.json").write_text(json.dumps(
+            dict(id="target", repo=str(self.repo), localProfile="basalt", prompt="different target")))
+        self.command("once")
+        self.assertEqual(self.event_list(), [])
+        for name, prompt in (("target", "original target"), ("00-copy", "different target")):
+            receipt = self.receipt("queued", name)
+            self.assertEqual(receipt["prompt"], prompt)
+            self.assertEqual(receipt["result"]["status"], "held")
+            self.assertEqual(receipt["result"]["reason"], "conflicting_payloads")
+
+    def test_identical_drops_run_once_and_keep_duplicate_evidence(self):
+        self.submit("target")
+        queued = self.queue / "queued"
+        (queued / "00-copy.json").write_bytes((queued / "target.json").read_bytes())
+        self.command("once")
+        self.assertEqual(self.event_list().count(["target", "start", "basalt"]), 1)
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):
             self.submit(key)

@@ -45,7 +45,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Local isolation requires python3, bubblewrap and socat in WSL. Run scripts/03-wsl-pi-tmux-ssh.ps1 first."
 }
 
-$localFiles = @("wsl/pi_local.py", "supervisor/pi_supervisor.py", "config/models.basalt.example.json")
+$localFiles = @("wsl/pi_local.py", "wsl/pi_handoff.py", "wsl/pi_role_limits.mjs",
+    "supervisor/pi_supervisor.py", "config/models.basalt.example.json")
 foreach ($file in $localFiles) {
     $src = Convert-ToWslMountPath (Join-Path $RepoRoot $file)
     $directory = $file.Split('/')[0]

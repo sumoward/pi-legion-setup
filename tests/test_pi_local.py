@@ -15,6 +15,83 @@ from wsl import pi_local
 
 
 class FreeModeTest(unittest.TestCase):
+    def test_bounded_turns_fail_closed_until_trusted_guard_is_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            limits = Path(directory)
+            unguarded = pi_local.RoleBudget("lead", limits)
+            self.assertFalse(unguarded.permit_turn())
+            self.assertEqual(unguarded.stopped(), "role guard did not load")
+            (limits / "ready").touch()
+            for role, (turns, tools, _) in pi_local.ROLE_LIMITS.items():
+                with self.subTest(role=role):
+                    budget = pi_local.RoleBudget(role, limits)
+                    self.assertTrue(all(budget.permit_turn() for _ in range(turns)))
+                    self.assertFalse(budget.permit_turn())
+                    self.assertEqual(budget.stopped(), "turn ceiling")
+                    argv = pi_local.sandbox("bwrap", "/pi", "/node", "/tree", "/bridge", "/config",
+                                            "basalt", False, prompt="Bound", budget=budget)
+                    self.assertIn("--no-extensions", argv)
+                    self.assertEqual(argv[-2:], ["--extension", "/home/pi/role-limits.mjs"])
+                    self.assertEqual(argv[argv.index("PI_MAX_ROLE_TOOLS") + 1], str(tools))
+
+    def test_extension_stops_before_excess_tools_and_on_failure_or_no_progress(self):
+        script = r"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const markers = new Map();
+fs.writeFileSync = (file, text) => markers.set(file, text);
+syncBuiltinESMExports();
+let message;
+console.error = (text) => { message = text; };
+const { default: roleLimits } = await import(process.argv[1]);
+function fixture(maxTools) {
+  process.env.PI_MAX_ROLE_TOOLS = String(maxTools);
+  const hooks = new Map();
+  markers.clear();
+  roleLimits({ on: (name, callback) => hooks.set(name, callback) });
+  assert.ok(markers.has("/limits/ready"));
+  let aborted = 0;
+  const ctx = { abort: () => aborted++ };
+  return {
+    call: (x) => hooks.get("tool_call")({ toolName: "read", input: { path: x } }, ctx),
+    result: (isError) => hooks.get("tool_result")({ isError }, ctx),
+    check(reason) {
+      assert.equal(aborted, 1);
+      assert.ok(markers.has("/limits/stopped"));
+      assert.equal(message, "Role handoff: " + reason);
+      assert.equal(this.call("new").block, true);
+    },
+  };
+}
+let f = fixture(2);
+assert.equal(f.call("a"), undefined);
+assert.equal(f.call("b"), undefined);
+assert.equal(f.call("c").block, true);
+f.check("tool ceiling");
+f = fixture(10);
+f.call("a");
+f.call("a");
+assert.equal(f.call("a").block, true);
+f.check("no progress: repeated identical tool call");
+f = fixture(10);
+f.result(true);
+f.result(false);
+f.result(true);
+assert.equal(markers.has("/limits/stopped"), false);
+f.result(true);
+f.check("repeated tool failure");
+"""
+        extension = Path(pi_local.__file__).with_name("pi_role_limits.mjs").resolve().as_uri()
+        subprocess.run(["node", "--input-type=module", "-e", script, extension], check=True, timeout=10)
+
+    def test_role_time_ceiling_stops_a_silent_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = pi_local.RoleBudget("lead", Path(directory))
+            budget.seconds = 0.05
+            cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+            self.assertEqual(pi_local.run_headless(cmd, budget), pi_local.ROLE_STOPPED)
+
     def test_profile_checks_exact_residency(self):
         for profile, payloads in {
             "basalt": [{"/v1/models": {"data": [{"id": "qwen4"}]}, "/health": {"loaded": True}},

@@ -702,15 +702,13 @@ export function parseSwarmClauses(spec: string): ParsedSwarmClauses {
   }
   const distinctRoles = new Set(matches.map((x) => x.role));
   const hasWorker = distinctRoles.has("worker1") || distinctRoles.has("worker2");
-  if (distinctRoles.size >= 2 && hasWorker) {
-    result.hasMultiRole = true;
-    for (let i = 0; i < matches.length; i++) {
-      const cur = matches[i];
-      const next = matches[i + 1];
-      const text = spec.slice(cur.bodyStart, next ? next.start : spec.length).trim().replace(/^[.\s;]+/, "");
-      if (text) {
-        result[cur.role] = result[cur.role] ? `${result[cur.role]} ${text}` : text;
-      }
+  result.hasMultiRole = distinctRoles.size >= 2 && hasWorker;
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const next = matches[i + 1];
+    const text = spec.slice(cur.bodyStart, next ? next.start : spec.length).trim().replace(/^[.\s;]+/, "");
+    if (text) {
+      result[cur.role] = result[cur.role] ? `${result[cur.role]} ${text}` : text;
     }
   }
   return result;
@@ -1517,9 +1515,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "dispatch_swarm_task",
-      title: "Launch Multi-Pane Swarm Task",
+      title: "Initialize Structured Swarm Task",
       description:
-        "Start a fresh orchestrated Swarm Task across lead, worker1, worker2, and shell WITHOUT killing tmux: runs pi-swarm.sh job-init (fresh git repo/worktrees/checkpoint/.swarm v2 JSON + in-place pane respawn), enforces Free Mode ($0 local Qwen) when active, and either fans out explicit role clauses (Option B) or sends lead a planning prompt for the operator to delegate. Never auto-merges or pushes.",
+        "Initialize a local $0 structured Swarm task. The operator starts planning from WSL using the returned command. Does not change panes, merge, or push.",
       inputSchema: {
         type: "object",
         required: ["spec"],
@@ -1527,26 +1525,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           spec: {
             type: "string",
             description:
-              "Full task spec. If it names explicit clauses (e.g. 'Lead, plan... Worker one, build... Worker two, review... Shell, run tests'), Option B fans them out directly; otherwise lead plans assignments for the operator to delegate.",
+              "Full task specification, including any role assignments for the operator's handoffs.",
           },
           repoName: {
             type: "string",
             description:
               "Optional repo slug under ~/code/<repoName> (auto-derived if omitted). Leave untouched to avoid colliding with existing repos like git-summary-cli.",
-          },
-          mode: {
-            type: "string",
-            enum: ["free", "hybrid"],
-            description: "Execution mode: 'free' ($0 local Qwen only) or 'hybrid' (Kimi advisor + Qwen workers). Server-enforced 'free' if Free Mode is ON.",
-          },
-          budgetCapUsd: {
-            type: "number",
-            description: "Budget cap in USD (forced to 0 in free mode; default 0.50 in hybrid).",
-          },
-          fanOut: {
-            type: "string",
-            enum: ["auto", "lead-only", "direct-clauses"],
-            description: "Option B routing mode (default 'auto': direct fan-out if spec has explicit role clauses, else lead plans for the operator to delegate).",
           },
         },
       },
@@ -1702,14 +1686,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 
-export function swarmDispatchReceipt(output: string) {
-  const lines = new Set(output.split(/\r?\n/));
-  const roles = ["lead"];
-  if (lines.has("W1_DELEGATED_OK")) roles.push("worker1");
-  if (lines.has("W2_DELEGATED_OK")) roles.push("worker2");
-  if (lines.has("SHELL_DELEGATED_OK")) roles.push("shell");
-  const workerAssigned = roles.includes("worker1") || roles.includes("worker2");
-  return { roles, workerAssigned };
+export function structuredSwarmCommands(repoSlug: string, spec: string) {
+  const taskId = sanitizeSlug(repoSlug.slice(0, 31));
+  const init = `~/pi-swarm.sh job-init "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} free 0 ${bashSingleQuote(spec)}`;
+  const lead = parseSwarmClauses(spec).lead || "Plan implementation and tests";
+  const next = `~/pi-swarm.sh delegate lead ${bashSingleQuote(lead)} ${bashSingleQuote(taskId)}`;
+  return { taskId, init, next };
 }
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -1855,24 +1837,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const state = loadState();
     const rawRepo = cleanStr(args.repoName);
     const repoSlug = rawRepo ? sanitizeSlug(rawRepo) : deriveRepoSlugFromSpec(spec);
-    const taskId = repoSlug;
-
-    // Server-enforced Free Mode overrides any requested hybrid mode
-    const reqMode = cleanStr(args.mode) === "free" ? "free" : cleanStr(args.mode) === "hybrid" ? "hybrid" : state.settings.freeMode ? "free" : "hybrid";
-    const effectiveMode: "free" | "hybrid" = state.settings.freeMode ? "free" : reqMode;
-    const rawBudget = typeof args.budgetCapUsd === "number" && Number.isFinite(args.budgetCapUsd)
-      ? Math.max(0, Math.round(args.budgetCapUsd * 100) / 100)
-      : state.settings.budgetCapUsd || 0.5;
-    const effectiveBudget = effectiveMode === "free" ? 0 : rawBudget;
-
-    const fanOutArg = cleanStr(args.fanOut);
-    const fanOut: "auto" | "lead-only" | "direct-clauses" =
-      fanOutArg === "lead-only" || fanOutArg === "direct-clauses" ? fanOutArg : "auto";
-    const clauses = parseSwarmClauses(spec);
-    const useDirectFanOut = fanOut === "direct-clauses" || (fanOut === "auto" && clauses.hasMultiRole);
-
+    const { taskId, init: fallbackTmux, next } = structuredSwarmCommands(repoSlug, spec);
     const distro = state.settings.wslDistro || "Ubuntu";
-    const fallbackTmux = `~/pi-swarm.sh job-init "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} ${effectiveMode} ${effectiveBudget} ${bashSingleQuote(spec)}`;
     const fallbackPowershell =
       state.settings.mode === "ssh-tailscale"
         ? `ssh ${state.settings.wslUser}@${state.settings.sshHost} ${psSingleQuote(`bash -lc ${bashSingleQuote(fallbackTmux)}`)}`
@@ -1885,8 +1851,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       updatedAt: now,
       rawInput: spec,
       target: "lead",
-      task: `[SWARM:${taskId}|${effectiveMode}] ${spec}`,
-      model: effectiveMode === "free" ? "fallback/free" : "fallback/builder",
+      task: `[SWARM:${taskId}|free] ${spec}`,
+      model: "fallback/free",
       status: "queued",
       confirmedDetail: "",
       error: "",
@@ -1901,60 +1867,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (state.dispatches.length > 100) state.dispatches = state.dispatches.slice(0, 100);
     saveState(state);
 
-    const leadKickoff = useDirectFanOut
-      ? `Swarm job '${taskId}' initialized. ${clauses.lead || 'Coordinate planning and review.'} Review the worker receipts provided by the operator and report a merge recommendation. Do not implement, merge, or push.`
-      : `Swarm job '${taskId}' initialized. Do not implement solo. Propose a builder assignment, an independent review assignment, and a test command for the operator to send from the host. Do not try to launch or control other panes. SPEC: ${spec}`;
-
-    const w1Kickoff = useDirectFanOut && clauses.worker1
-      ? `Swarm job '${taskId}'. Work only in /workspace. Report changes and test receipts to the operator; do not merge or push. Task: ${clauses.worker1}`
-      : "";
-    const w2Kickoff = useDirectFanOut && clauses.worker2
-      ? `Swarm job '${taskId}'. Work only in /workspace. Report review findings to the operator; do not merge or push. Task: ${clauses.worker2}`
-      : "";
-    const shellKickoff = useDirectFanOut && clauses.shell
-      ? `echo "[SWARM ${taskId}] Shell task ready: ${clauses.shell.replace(/"/g, "'")}"`
-      : "";
-
-    const swarmScript = `
-set -euo pipefail
-export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
-REPO="$HOME/code/${repoSlug}"
-TASK_ID=${bashSingleQuote(taskId)}
-MODE=${bashSingleQuote(effectiveMode)}
-BUDGET=${bashSingleQuote(String(effectiveBudget))}
-SPEC=${bashSingleQuote(spec)}
-
-~/pi-swarm.sh job-init "$REPO" "$TASK_ID" "$MODE" "$BUDGET" "$SPEC"
-echo "JOB_INIT_OK:$TASK_ID"
-
-# Allow respawned Pi TUI panes to initialize before sending kickoff prompts
-sleep 3.0
-
-~/pi-swarm.sh send lead ${bashSingleQuote(leadKickoff)}
-echo "LEAD_SENT_OK"
-
-${w1Kickoff ? `~/pi-swarm.sh delegate worker1 ${bashSingleQuote(w1Kickoff)} "$TASK_ID"\necho "W1_DELEGATED_OK"` : ""}
-${w2Kickoff ? `~/pi-swarm.sh delegate worker2 ${bashSingleQuote(w2Kickoff)} "$TASK_ID"\necho "W2_DELEGATED_OK"` : ""}
-${shellKickoff ? `~/pi-swarm.sh delegate shell ${bashSingleQuote(shellKickoff)} "$TASK_ID"\necho "SHELL_DELEGATED_OK"` : ""}
-`;
-
+    const swarmScript = `set -euo pipefail\n${fallbackTmux}`;
     const res = await snapshotCache.mutate(() => runRemoteBash(state.settings, swarmScript, 30000));
     entry.updatedAt = new Date().toISOString();
 
     if (!res.ok) {
       entry.status = "failed";
       entry.error = res.timedOut
-        ? "Timed out running pi-swarm.sh job-init (30s). Check tmux wall or run fallback command."
+        ? "Timed out running pi-swarm.sh job-init (30s). Check job state before retrying."
         : (res.stderr || res.stdout || `Exit code ${res.code}`).trim();
-    } else if (res.stdout.includes("JOB_INIT_OK:") && res.stdout.includes("LEAD_SENT_OK")) {
-      const { roles, workerAssigned } = swarmDispatchReceipt(res.stdout);
-      entry.status = workerAssigned ? "confirmed" : "sent_unconfirmed";
-      entry.confirmedDetail = workerAssigned
-        ? `Swarm job '${taskId}' (${effectiveMode}, cap $${effectiveBudget.toFixed(2)}) initialized in ~/code/${repoSlug} and dispatched to: ${roles.join(', ')}.`
-        : `Swarm job '${taskId}': planning sent to lead; no worker assignment confirmed. An operator must delegate from the host.`;
     } else {
       entry.status = "sent_unconfirmed";
-      entry.confirmedDetail = (res.stdout || "job-init completed; refresh wall to verify.").trim().slice(-300);
+      entry.confirmedDetail = `Swarm job '${taskId}' initialized; no stages dispatched. To start planning in WSL, run: ${next}`;
     }
 
     saveState(state);

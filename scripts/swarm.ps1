@@ -24,7 +24,7 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet(
-        "start", "status", "dispatch", "job-init", "delegate", "job-done",
+        "start", "status", "dispatch", "job-init", "delegate", "job-freeze", "job-revise", "job-done",
         "state", "tag-panes", "approve-merge", "spawn", "queue", "send",
         "peek", "logs", "attach", "stop", "cleanup", "kill-all", "repos"
     )]
@@ -164,7 +164,7 @@ PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh dispatch "`$REPO" $qTask $qPurpose
     "job-init" {
         $effRepo    = if ($Repo) { $Repo } else { $Arg1 }
         $effTask    = if ($TaskId) { $TaskId } else { $Arg2 }
-        $effMode    = if ($PSBoundParameters.ContainsKey("Mode")) { $Mode } elseif ($Arg3 -in @("free", "hybrid")) { $Arg3 } else { $Mode }
+        $effMode    = if ($PSBoundParameters.ContainsKey("Mode")) { $Mode } elseif ($Arg3 -in @("free", "hybrid")) { $Arg3 } else { "free" }
         $effBudget  = if ($effMode -eq "free") { "0" } elseif ($PSBoundParameters.ContainsKey("Budget")) { [string]$Budget } elseif ($Arg4 -match '^\d+(\.\d+)?$') { $Arg4 } else { [string]$Budget }
         $effPurpose = if ($Purpose) { $Purpose } elseif ($Prompt) { $Prompt } elseif ($Arg5) { $Arg5 } else { "Swarm task $effTask" }
         if (-not $effRepo -or -not $effTask) {
@@ -190,7 +190,7 @@ PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh job-init ${freshArg}"`$REPO" $qTask
         $effMsg  = if ($Prompt) { $Prompt } elseif ($Purpose) { $Purpose } else { $Arg2 }
         $effTask = if ($TaskId) { $TaskId } else { $Arg3 }
         if (-not $effRole -or -not $effMsg) {
-            throw "delegate requires -Role (worker1|worker2|shell) and -Prompt."
+            throw "delegate requires -Role (lead|worker1|worker2|shell) and -Prompt (JSON argv for shell)."
         }
         $qRole = ConvertTo-BashSingleQuoted $effRole
         $qMsg  = ConvertTo-BashSingleQuoted $effMsg
@@ -200,6 +200,12 @@ PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh job-init ${freshArg}"`$REPO" $qTask
         } else {
             Invoke-WslBash -Distro $Distro -LoginShell -Script "~/pi-swarm.sh delegate $qRole $qMsg"
         }
+    }
+
+    { $_ -in "job-freeze", "job-revise" } {
+        $effTask = if ($TaskId) { $TaskId } else { $Arg1 }
+        $qTask = ConvertTo-BashSingleQuoted $effTask
+        Invoke-WslBash -Distro $Distro -LoginShell -Script "~/pi-swarm.sh $Action $qTask"
     }
 
     "job-done" {

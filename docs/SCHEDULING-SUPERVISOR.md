@@ -46,6 +46,7 @@
 - `~/pi-queue/queued/` — Incoming task JSONs (see `supervisor/task-example.json`).
 - `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. The worker and its immediate child hold the lease; a vanished lease is recorded as an ambiguous failure, not replayed.
 - `~/pi-queue/done/`, `failed/`, `cancelled/` — Receipts retain the reason, attempts, worktree and logs. Duplicate task IDs do not dispatch again; duplicate drop files are retained in `duplicates/`.
+- Each claimed attempt records one acknowledged build handoff in `attempts[].handoff`, keyed by task, stage and lease revision. Role stops are not retried; queue `done` does not request approval. See [structured candidate gates](QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) for review, tests and the human gate.
 - `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
 - `~/pi-reports/YYYY-MM-DD.md` — Morning summary table viewable with `~/pi-supervisor.sh report`.
 

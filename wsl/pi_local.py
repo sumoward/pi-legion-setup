@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 from socketserver import ThreadingUnixStreamServer
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,40 @@ PROFILES = {"basalt": (8080, "qwen4"), "ollama": (11434, "qwen3.5:9b")}
 PROFILE_UNAVAILABLE = 69
 TRANSIENT_TRANSPORT = 75
 VERIFY_FAILED = 65
+ROLE_STOPPED = 76
+ROLE_LIMITS = {"lead": (6, 12, 240), "worker1": (16, 40, 900), "worker2": (8, 20, 480)}
+TEST_TIMEOUT = 600
+
+
+class RoleBudget:
+    def __init__(self, role, directory):
+        self.turn_limit, self.tools, self.seconds = ROLE_LIMITS[role]
+        self.directory = directory
+        self.turns = 0
+        self.reason = None
+        self.lock = threading.Lock()
+
+    def marked(self, name):
+        try:
+            return stat.S_ISREG((self.directory / name).lstat().st_mode)
+        except FileNotFoundError:
+            return False
+
+    def permit_turn(self):
+        with self.lock:
+            if self.stopped():
+                return False
+            if not self.marked("ready"):
+                self.reason = "role guard did not load"
+            elif self.turns >= self.turn_limit:
+                self.reason = "turn ceiling"
+            else:
+                self.turns += 1
+                return True
+            return False
+
+    def stopped(self):
+        return self.reason or ("tool ceiling, repeated failure or no progress" if self.marked("stopped") else None)
 
 
 class LocalRelay(ThreadingUnixStreamServer):
@@ -30,7 +65,9 @@ INSIDE = r"""
 set -eu
 port=$1
 shift
-/usr/bin/socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" UNIX-CONNECT:/bridge/backend.sock &
+if [ "$port" -ne 0 ]; then
+    /usr/bin/socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" UNIX-CONNECT:/bridge/backend.sock &
+fi
 /usr/bin/python3 - "$port" <<'PY'
 import errno, socket, sys, time
 if {name for _, name in socket.if_nameindex()} != {"lo"}:
@@ -41,14 +78,15 @@ try:
 except OSError as error:
     if error.errno != errno.ENETUNREACH:
         sys.exit("Free Mode refused: could not prove there is no external route")
-for attempt in range(20):
-    try:
-        with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
-            break
-    except OSError:
-        time.sleep(0.1)
-else:
-    sys.exit("Free Mode refused: the selected loopback bridge did not start")
+if port := int(sys.argv[1]):
+    for attempt in range(20):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        sys.exit("Free Mode refused: the selected loopback bridge did not start")
 print("Free Mode: isolated loopback only; external route denied", file=sys.stderr)
 PY
 exec "$@"
@@ -116,7 +154,7 @@ def verify_profile(profile):
         raise ValueError(f"expected only resident {profile}/{model}")
 
 
-def relay(port, model, connection_refused=None, connected=None, *, basalt=False):
+def relay(port, model, connection_refused=None, connected=None, *, basalt=False, budget=None):
     headers = {"Content-Type": "application/json"}
     if basalt:
         headers.update({"X-Session-Affinity": uuid4().hex, "X-Session-Conversations": "1"})
@@ -141,6 +179,9 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False)
                     raise ValueError
             except (ValueError, OSError):
                 self.send_error(400)
+                return
+            if budget is not None and not budget.permit_turn():
+                self.send_error(429)
                 return
             upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
             try:
@@ -196,7 +237,7 @@ def linked_git_mount(workspace):
 
 
 def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=(),
-            *, system_prompt=None, lead_strict=False, prompt=None, verify=None):
+            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None):
     port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
@@ -209,8 +250,11 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
         pi += ["--tools", "read,bash,grep,find,ls"]
     if prompt is not None:
         pi += ["--mode", "json", "--print", f"Task instructions:\n{prompt}"]
+    if budget:
+        pi += ["--extension", "/home/pi/role-limits.mjs"]
     if verify:
         pi = ["/usr/bin/bash", "-c", "if \"$@\"; then exit 0; else exit 65; fi", "verify", *verify]
+        port = 0
     return [
         bwrap, "--unshare-all", "--disable-userns", "--cap-drop", "ALL", "--new-session",
         "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
@@ -222,6 +266,9 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
         *(["--ro-bind", str(system_prompt), "/home/pi/role.txt"] if system_prompt else []),
         "--ro-bind", str(package), "/pi-package", "--ro-bind", str(node), "/pi-node/node",
         "--ro-bind", str(bridge), "/bridge",
+        *(["--ro-bind", str(Path(__file__).with_name("pi_role_limits.mjs")), "/home/pi/role-limits.mjs",
+           "--bind", str(budget.directory), "/limits", "--setenv", "PI_MAX_ROLE_TOOLS", str(budget.tools)]
+          if budget else []),
         *git_mount,
         "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
@@ -241,7 +288,8 @@ def local_dependencies():
     return bwrap, Path(node).resolve(), package.resolve()
 
 
-def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None, verify=None):
+def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None, verify=None,
+           role="worker1", test_only=None):
     port, model = target(profile)
     bwrap, node, package = local_dependencies()
     workspace = Path.cwd()
@@ -257,28 +305,48 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
         bridge.mkdir(mode=0o700)
         sock = bridge / "backend.sock"
         config = root / "models.json"
-        config.write_text(json.dumps(select_model(profile)), encoding="utf-8")
+        config.write_text(json.dumps({} if test_only else select_model(profile)), encoding="utf-8")
+        if test_only:
+            argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
+                           False, git_mount, verify=test_only)
+            try:
+                return subprocess.run(argv, timeout=TEST_TIMEOUT).returncode
+            except subprocess.TimeoutExpired:
+                print("Role stopped: test time ceiling", file=sys.stderr)
+                return ROLE_STOPPED
+        budget = None
+        if prompt is not None:
+            limits = root / "limits"
+            limits.mkdir()
+            budget = RoleBudget(role, limits)
         prompt_path = None
         if system_prompt is not None:
             prompt_path = root / "role.txt"
             prompt_path.write_text(system_prompt, encoding="utf-8")
         refused, connected = threading.Event(), threading.Event()
-        with LocalRelay(str(sock), relay(port, model, refused, connected, basalt=profile == "basalt")) as server:
+        with LocalRelay(str(sock), relay(port, model, refused, connected, basalt=profile == "basalt",
+                                         budget=budget)) as server:
             sock.chmod(0o600)
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
                            smoke, git_mount, system_prompt=prompt_path, lead_strict=lead_strict,
-                           prompt=prompt)
+                           prompt=prompt, budget=budget)
             try:
                 if prompt is not None:
-                    exit_code = run_headless(argv)
+                    exit_code = run_headless(argv, budget)
+                    if exit_code == ROLE_STOPPED:
+                        return exit_code
                     if exit_code and refused.is_set() and not connected.is_set():
                         return TRANSIENT_TRANSPORT
                     if not exit_code and verify:
                         verify_argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config,
                                               profile, False, git_mount, verify=verify)
-                        verified = subprocess.run(verify_argv).returncode
+                        try:
+                            verified = subprocess.run(verify_argv, timeout=TEST_TIMEOUT).returncode
+                        except subprocess.TimeoutExpired:
+                            print("Role stopped: verification time ceiling", file=sys.stderr)
+                            return ROLE_STOPPED
                         if verified:
                             return VERIFY_FAILED if verified == VERIFY_FAILED else 1
                     return exit_code
@@ -301,20 +369,36 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                 worker.join()
 
 
-def run_headless(argv):
+def run_headless(argv, budget):
     last_stop = None
     with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as child:
-        for line in child.stdout:
-            print(line, end="", flush=True)
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "message_end":
-                message = event.get("message", {})
-                if isinstance(message, dict) and message.get("role") == "assistant":
-                    last_stop = message.get("stopReason")
-        return 0 if child.wait() == 0 and last_stop == "stop" else 1
+        expired = threading.Event()
+
+        def stop():
+            expired.set()
+            child.kill()
+
+        watchdog = threading.Timer(budget.seconds, stop)
+        watchdog.start()
+        try:
+            for line in child.stdout:
+                print(line, end="", flush=True)
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "message_end":
+                    message = event.get("message", {})
+                    if isinstance(message, dict) and message.get("role") == "assistant":
+                        last_stop = message.get("stopReason")
+            rc = child.wait()
+        finally:
+            watchdog.cancel()
+        reason = "time ceiling" if expired.is_set() else budget.stopped()
+        if reason:
+            print(f"Role stopped: {reason}", file=sys.stderr)
+            return ROLE_STOPPED
+        return 0 if rc == 0 and last_stop == "stop" and budget.turns else 1
 
 
 def launch_strata(role, smoke):
@@ -353,6 +437,8 @@ def main():
     parser.add_argument("--system-prompt-file", type=Path)
     parser.add_argument("--lead-strict", action="store_true")
     parser.add_argument("--verify-argv", type=json.loads)
+    parser.add_argument("--test-only", type=json.loads)
+    parser.add_argument("--role-limit", choices=ROLE_LIMITS)
     args = parser.parse_args()
     if args.profile == "strata" and not args.strata_trial_role:
         parser.error("experimental Strata is disabled (Prompt 10); no launch performed")
@@ -360,17 +446,20 @@ def main():
         parser.error("--strata-trial-role requires the explicit strata profile")
     if (args.profile == "strata" and (args.check or args.headless or args.system_prompt_file or args.lead_strict)
             or args.headless and args.smoke
-            or args.verify_argv is not None and not args.headless):
+            or (args.verify_argv is not None or args.role_limit) and not args.headless
+            or args.test_only is not None and (args.headless or args.check or args.smoke or args.profile == "strata")):
         parser.error("incompatible local runner options")
-    if args.verify_argv is not None and (not isinstance(args.verify_argv, list) or not args.verify_argv
-            or not all(isinstance(arg, str) and arg for arg in args.verify_argv)):
-        parser.error("--verify-argv must be a nonempty JSON string array")
+    for command in (args.verify_argv, args.test_only):
+        if command is not None and (not isinstance(command, list) or not command
+                or not all(isinstance(arg, str) and arg for arg in command)):
+            parser.error("test or verification argv must be a nonempty JSON string array")
     try:
         if args.strata_trial_role:
             return launch_strata(args.strata_trial_role, args.smoke)
         try:
             local_dependencies()
-            verify_profile(args.profile)
+            if args.test_only is None:
+                verify_profile(args.profile)
         except (OSError, ValueError, http.client.HTTPException) as exc:
             print(f"Held: local profile {args.profile} unavailable ({str(exc) or type(exc).__name__})",
                   file=sys.stderr)
@@ -379,7 +468,8 @@ def main():
             return 0
         role = args.system_prompt_file.read_text(encoding="utf-8") if args.system_prompt_file else None
         return launch(args.profile, args.smoke, system_prompt=role, lead_strict=args.lead_strict,
-                      prompt=sys.stdin.read() if args.headless else None, verify=args.verify_argv)
+                      prompt=sys.stdin.read() if args.headless else None, verify=args.verify_argv,
+                      role=args.role_limit or "worker1", test_only=args.test_only)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Free Mode refused: {exc}", file=sys.stderr)
         return 1

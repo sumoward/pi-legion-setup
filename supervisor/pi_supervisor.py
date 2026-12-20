@@ -16,11 +16,14 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wsl.pi_handoff import complete, handoff
+
 
 HOME = Path.home()
 PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
-HELD, VERIFY_FAILED, TRANSIENT = 69, 65, 75
+HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
 MAX_ATTEMPTS = 3
 STATES = ("queued", "claimed", "done", "failed", "cancelled", "duplicates", "rejected")
 
@@ -184,7 +187,13 @@ class Queue:
         task["result"] = result
         if "_claim" in task:
             claim = task.pop("_claim")
-            task.setdefault("attempts", []).append({"lease": claim["lease"], "startedAt": claim["at"], **result})
+            attempt = {"lease": claim["lease"], "startedAt": claim["at"], **result}
+            if "handoff" in claim:
+                record = claim["handoff"]
+                complete(record, claim["lease"], "worker1", "passed" if state == "done" else "stopped",
+                         reason=reason, exitCode=exit_code)
+                attempt["handoff"] = record
+            task.setdefault("attempts", []).append(attempt)
         task["_destination"] = "queued" if state in {"held", "retry"} else state
         write(path, task)
         self.move_result(path, task)
@@ -283,7 +292,10 @@ class Queue:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 task.pop("_destination", None)
-                task["_claim"] = {"lease": token, "at": now()}
+                task["_claim"] = {
+                    "lease": token, "at": now(),
+                    "handoff": handoff(key, "build", token, "worker1", "Run queued local build"),
+                }
                 write(path, task)
                 path.replace(claim_path)
                 child = subprocess.Popen(
@@ -430,7 +442,9 @@ class Queue:
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:
-            return "done", "success", "local run complete; see preserved worktree and log", 0
+            return "done", "success", "build handoff only; independent review and tests still required", 0
+        if rc in {ROLE_STOPPED, 124}:
+            return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
         if rc == HELD:
             return "held", "profile_unavailable", "profile lost readiness before execution; see log", rc
         if rc == VERIFY_FAILED:

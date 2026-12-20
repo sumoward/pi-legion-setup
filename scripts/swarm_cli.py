@@ -46,8 +46,10 @@ GROUPS = {
         **{name: Command(description, WALL, prefix=(name,)) for name, description in {
             "dispatch": "Dispatch a swarm task",
             "job-init": "Initialize a swarm job",
-            "delegate": "Delegate to a worker",
-            "job-done": "Record a merge recommendation",
+            "delegate": "Run a bounded planning, building, review or test stage",
+            "job-freeze": "Pin the committed candidate before review and tests",
+            "job-revise": "Start a new handoff revision",
+            "job-done": "Request human approval after both candidate receipts",
             "state": "Read or update job state",
             "approve-merge": "Open the existing interactive human merge gate",
             "spawn": "Spawn a task window",

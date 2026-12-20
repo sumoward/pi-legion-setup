@@ -54,3 +54,73 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 - Queue status updated to DONE or PENDING
 - Next item picked up when previous gate exits
 - Blocker items remain blocked until fix approved
+
+## 7. Muse: verify structured handoffs on the Legion
+
+Repo tests use local fixtures; the Legion and installed Pi remain unverified here.
+On the Legion, record the approved checkout SHA, then deploy from that checkout
+with `git rev-parse HEAD` and `.\scripts\04-tmux-launcher.ps1` in Windows
+PowerShell. In WSL, use a disposable repo and the approved resident profile
+(`basalt` below; use `ollama` only if that is already the selected profile).
+
+```bash
+export PATH="$PATH:/usr/lib/wsl/lib"
+python3 ~/.local/share/pi-swarm/wsl/pi_local.py basalt --check
+repo="$(mktemp -d "$HOME/code/handoff-check.XXXXXX")"
+git -C "$repo" init -b main
+printf '# Handoff fixture\n' > "$repo/README.md"
+git -C "$repo" add README.md
+git -C "$repo" commit -m 'Fixture base'
+task="handoff-$(date +%s)"
+PI_LOCAL_PROFILE=basalt ~/pi-swarm.sh job-init "$repo" "$task" free 0 'Add marker.txt containing legion-ok'
+~/pi-swarm.sh delegate lead 'Plan the marker change and its test' "$task"
+~/pi-swarm.sh delegate worker1 'Create marker.txt containing only legion-ok and a newline' "$task"
+wt="$(~/pi-swarm.sh state "$task" | jq -r .worktrees.worker1)"
+git -C "$wt" add marker.txt
+git -C "$wt" commit -m 'Add verification marker'
+~/pi-swarm.sh job-freeze "$task"
+~/pi-swarm.sh job-done "$task" 'Must refuse: no receipts'
+~/pi-swarm.sh delegate worker2 'Check that only the requested marker changed' "$task"
+~/pi-swarm.sh delegate worker2 'Must refuse: duplicate review' "$task"
+~/pi-swarm.sh delegate shell '["python3","-c","assert open(\"marker.txt\").read() == \"legion-ok\\n\""]' "$task"
+~/pi-swarm.sh job-done "$task" 'Both receipts point to the frozen candidate'
+~/pi-swarm.sh state "$task" | jq '{id,revision,candidate,handoffs,merge_approved}'
+git -C "$wt" commit --allow-empty -m 'Simulate candidate drift'
+~/pi-swarm.sh approve-merge "$task" # must refuse before prompting
+~/pi-swarm.sh state "$task" | jq '{status,candidate,handoffs,merge_approved}'
+```
+
+Structured jobs run headlessly without changing the interactive wall. Worker1 is
+the sole writer; the operator commits its changes. Worker2 and shell receive
+separate detached snapshots of the same full SHA. Review is read-only; tests may
+write temporary output in their disposable checkout but cannot change the
+candidate or the build tree. Select the real test command as a JSON argv before
+dispatch; test-only runs use the same isolation without a model connection.
+Only Brian uses `approve-merge` at a human terminal for real work; the demo should
+not be merged.
+
+| Role | Model turns (requests) | Tool calls | Runtime |
+|---|---:|---:|---:|
+| lead | 6 | 12 | 4 min |
+| worker1 | 16 | 40 | 15 min |
+| worker2 | 8 | 20 | 8 min |
+| shell | 0 | 1 test command | 10 min |
+
+Role ceilings, two consecutive tool failures, or a third identical tool call
+stop the stage and retain its acknowledged handoff. Inspect the log and working
+tree before `~/pi-swarm.sh job-revise "$task"`; this opens a new revision without
+reusing prior receipts. An interrupted stage is not replayed. Queue `done`
+is a build handoff only, not evidence that the candidate is ready for Brian.
+
+To resume an existing, unapproved v2 task after an upgrade, stop its old agents
+and shells first, then run `~/pi-swarm.sh job-revise "$task" migrate-legacy` in WSL.
+It preserves the task ID and worktrees, starts fresh handoffs, and carries no old
+approval forward. Any legacy worker2 edits remain on their old branch; incorporate
+needed changes into worker1's candidate before freezing it.
+
+Put redacted commands/outcomes, checkout SHA, profile, task/revision, full
+candidate SHA and receipt status in the Muse handoff. State lives in
+`~/code/.swarm/<task>.json` (mirrored under the repository's `.swarm/`), with
+stage logs under `~/pi-logs/<task>-<stage>-r<revision>.log`. Queue build
+handoffs are in `attempts[].handoff` in the supervisor result JSON. Do not attach
+raw prompts, transcripts, credentials or network addresses.

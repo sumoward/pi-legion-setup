@@ -356,21 +356,7 @@ function setConsoleMode(mode: ConsoleMode): void {
       'Speak, press Win+H, or type: "worker one, run pytest and summarize failures" (Ctrl+Enter to dispatch)';
     $("dispatchBtn").textContent = isBusy ? "Dispatching..." : "Dispatch";
   }
-  updateSwarmModeBadge();
   updateParserPreview();
-}
-
-function updateSwarmModeBadge(): void {
-  const badge = $("swarmModeBadge");
-  if (!badge) return;
-  if (snap?.settings.freeMode) {
-    badge.className = "badge badge-ok";
-    badge.textContent = "FREE MODE · $0 Local Qwen (server-enforced)";
-  } else {
-    const cap = snap?.settings.budgetCapUsd ?? 0.5;
-    badge.className = "badge badge-live";
-    badge.textContent = `Hybrid · Kimi Lead + Qwen Workers · Cap $${cap.toFixed(2)}`;
-  }
 }
 
 function updateParserPreview(): void {
@@ -379,26 +365,16 @@ function updateParserPreview(): void {
 
   if (consoleMode === "swarm") {
     const repoInput = (($("swarmRepoInput") as HTMLInputElement)?.value || "").trim() || "<auto-slug>";
-    const fanOut = (($("swarmFanOutSelect") as HTMLSelectElement)?.value || "auto") as string;
-    const effMode = snap?.settings.freeMode ? "free" : "hybrid";
-    const effBudget = effMode === "free" ? 0 : (snap?.settings.budgetCapUsd ?? 0.5);
-    const hasClauses = /(?:worker\s*(?:1|one|2|two)|w[12])\s*[,:\-–]/i.test(input);
-    const routeLabel =
-      fanOut === "lead-only"
-        ? "Lead Plans; Operator Delegates"
-        : fanOut === "direct-clauses" || hasClauses
-          ? "Option B: Direct Multi-Pane Fan-Out"
-          : "Lead Plans; Operator Delegates";
 
     if (!input.trim()) {
-      preview.innerHTML = `<span class="muted">Swarm Task Mode ready — creates fresh <code>~/code/${escapeHtml(repoInput)}</code> worktrees + <code>.swarm</code> state, respawns panes cleanly, never auto-merges.</span>`;
+      preview.innerHTML = `<span class="muted">Initializes a local job in <code>~/code/${escapeHtml(repoInput)}</code>. Start planning from WSL.</span>`;
       $("destructiveGuard").style.display = "none";
       pendingDestructiveConfirm = false;
     } else {
       preview.innerHTML = `
         <span class="pill pill-role-lead">SWARM</span>
-        <span class="badge ${effMode === "free" ? "badge-ok" : "badge-live"}">${effMode.toUpperCase()} $${effBudget.toFixed(2)}</span>
-        <span class="muted">${escapeHtml(routeLabel)} &rarr; <code>~/code/${escapeHtml(repoInput)}</code></span>
+        <span class="badge badge-ok">LOCAL $0.00</span>
+        <span class="muted">Initialize only &rarr; <code>~/code/${escapeHtml(repoInput)}</code></span>
         <span class="preview-task">${escapeHtml(input.slice(0, 140))}</span>
       `;
       const destructive = hasDestructiveVerb(input);
@@ -414,7 +390,7 @@ function updateParserPreview(): void {
     const s = snap?.settings;
     const distro = s?.wslDistro || "Ubuntu";
     const safeSpec = `'${(input.trim() || "<spec>").replace(/'/g, "'\\''")}'`;
-    const tmux = `~/pi-swarm.sh job-init "$HOME/code/${repoInput}" "${repoInput}" ${effMode} ${effBudget} ${safeSpec}`;
+    const tmux = `~/pi-swarm.sh job-init "$HOME/code/${repoInput}" "${repoInput}" free 0 ${safeSpec}`;
     const ps =
       s?.mode === "ssh-tailscale"
         ? `ssh ${s.wslUser}@${s.sshHost} 'bash -lc ${tmux.replace(/'/g, "''")}'`
@@ -831,7 +807,6 @@ function renderWallAndTasks(): void {
   if (!snap) return;
   const stale = isSnapshotStale();
   updateStaleOverlayLive();
-  updateSwarmModeBadge();
 
   // Lead-Solo warning (ONLY when capture is fresh — never false alarm on stale snapshot!)
   const soloBanner = $("leadSoloBanner");
@@ -1360,7 +1335,6 @@ async function callRefreshSnapshot(silent = false, includePaneContent = !silent)
 async function callDispatchSwarm(rawSpec: string): Promise<void> {
   const inputEl = $("dispatchInput") as HTMLTextAreaElement;
   const repoEl = $("swarmRepoInput") as HTMLInputElement;
-  const fanOutEl = $("swarmFanOutSelect") as HTMLSelectElement;
   const destructive = hasDestructiveVerb(rawSpec);
   if (destructive && !pendingDestructiveConfirm) {
     pendingDestructiveConfirm = true;
@@ -1379,9 +1353,6 @@ async function callDispatchSwarm(rawSpec: string): Promise<void> {
       arguments: {
         spec: rawSpec,
         repoName: repoEl.value.trim() || undefined,
-        mode: snap?.settings.freeMode ? "free" : "hybrid",
-        budgetCapUsd: snap?.settings.freeMode ? 0 : (snap?.settings.budgetCapUsd ?? 0.5),
-        fanOut: (fanOutEl.value as "auto" | "lead-only" | "direct-clauses") || "auto",
       },
     });
     if (res.structuredContent) {
@@ -1389,12 +1360,7 @@ async function callDispatchSwarm(rawSpec: string): Promise<void> {
       const latest = snap.dispatches[0];
       inputEl.value = "";
       renderAll();
-      if (latest?.status === "confirmed") {
-        showToast(`SWARM LAUNCHED: ${latest.swarmTaskId || "job"}`);
-        speakConfirmation(`Swarm job ${latest.swarmTaskId || ""} launched and spread.`);
-      } else {
-        showToast(`Swarm launch status: ${latest?.error || latest?.confirmedDetail || "check log"}`, latest?.status === "failed");
-      }
+      showToast(`Swarm job: ${latest?.error || latest?.confirmedDetail || "check log"}`, latest?.status === "failed");
     }
   } catch (err) {
     showToast(`Swarm launch error: ${err instanceof Error ? err.message : String(err)}`, true);
@@ -1608,7 +1574,6 @@ function wireEvents(): void {
   $("modeSingleBtn").addEventListener("click", () => setConsoleMode("single"));
   $("modeSwarmBtn").addEventListener("click", () => setConsoleMode("swarm"));
   $("swarmRepoInput").addEventListener("input", updateParserPreview);
-  $("swarmFanOutSelect").addEventListener("change", updateParserPreview);
   $("startSwarmBtn").addEventListener("click", () => void callPaneControl("start_swarm"));
   $("newProjectBtn").addEventListener("click", () => {
     ($("newProjectSlugInput") as HTMLInputElement).value = "";

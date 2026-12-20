@@ -3,7 +3,7 @@
 # Repos live under ~/code (WSL ext4, backward-compatible with ~/repos). Real git worktrees per worker.
 # Uses immutable tmux pane option `@pi_role` (lead|worker1|worker2|shell|ops) so Pi OSC
 # title rewrites never break routing, even when pane indices are swapped.
-# Supports Swarm Task Mode: job-init (in-place respawn, NO kill-session), delegate, job-done,
+# Supports Swarm Task Mode: job-init, bounded delegate, job-done,
 # human-only approve-merge, state, and 12 GB VRAM guard.
 
 set -euo pipefail
@@ -21,6 +21,10 @@ LOCAL_PROFILE="${PI_LOCAL_PROFILE:-basalt}"
 LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")/pi_local.py}"
 if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
   LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
+fi
+HANDOFF="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_handoff.py"
+if [[ ! -f "$HANDOFF" ]]; then
+  HANDOFF="$HOME/.local/share/pi-swarm/wsl/pi_handoff.py"
 fi
 LEAD_MODEL="${PI_LEAD_MODEL:-local/$LOCAL_PROFILE}"
 WORKER1_MODEL="${PI_WORKER1_MODEL:-local/$LOCAL_PROFILE}"
@@ -156,26 +160,24 @@ Usage:
   ~/pi-swarm.sh start [repo-path] [task-id]
       Start (or attach to) the 'pi' tmux session (4-pane wall + ops) if absent.
 
-  ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> <mode:free|hybrid> <budget_usd> "<purpose>"
-      Initialize a fresh Swarm Task WITHOUT killing tmux:
-      1. Creates git repo under ~/code if new, plus pre-dispatch checkpoint tag.
-      2. Creates REAL git worktrees wt1 (worker1) and wt2 (worker2).
-      3. Writes .swarm/<task-id>.json (v2) + ACTIVE pointer + must-delegate role prompts.
-      4. Respawns existing wall panes in-place (clean 0% context, @pi_role preserved).
-      5. Launches lead with --exclude-tools write,edit (set PI_LEAD_ALLOW_EDITS=1 to opt out).
+  ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> free 0 "<purpose>"
+      Initialize structured local work with one writer (worker1).
 
-  ~/pi-swarm.sh delegate <worker1|worker2|shell> "<subtask>" [task-id]
-      Delegate a subtask to a worker pane, record assignment in .swarm/<task>.json,
-      send via tmux using immutable @pi_role, and confirm landing.
+  ~/pi-swarm.sh delegate <lead|worker1|worker2|shell> "<subtask or JSON test argv>" [task-id]
+      Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
+
+  ~/pi-swarm.sh job-freeze [task-id]
+      Pin worker1's committed candidate and its base before review and tests.
+
+  ~/pi-swarm.sh job-revise [task-id] [migrate-legacy]
+      Start a new revision after inspecting a stopped or superseded handoff.
+      For v2 jobs, stop any old task panes before explicitly migrating.
 
   ~/pi-swarm.sh job-done <task-id> "<merge-recommendation>"
-      Record worker commits, mark .swarm/<task-id>.json status='done', store merge
-      recommendation (NEVER merges or pushes).
+      Request approval only after separate review and test receipts for the candidate.
 
   ~/pi-swarm.sh approve-merge [task-id] [--cleanup]
-      HUMAN-ONLY merge gate (hard-refuses if PI_ROLE is set). Reviews worker1/worker2
-      logs & diffstats, prompts [y/N] on /dev/tty, merges --no-ff into base branch,
-      sets merge_approved=true & status='merged', and optionally cleans up worktrees.
+      HUMAN-ONLY confirmation on /dev/tty; merges exactly the reviewed and tested SHA.
 
   ~/pi-swarm.sh tag-panes
       Ensure immutable @pi_role pane options are tagged on an existing session.
@@ -348,8 +350,11 @@ write_state_json() {
     --arg purpose "$purpose" \
     --arg now "$now" \
     '{
-      version: 2,
+      version: 3,
       id: $id,
+      revision: 1,
+      handoffs: {"1": {}},
+      candidate: null,
       purpose: $purpose,
       repo: $repo,
       branch: $branch,
@@ -396,75 +401,18 @@ write_state_json() {
 }
 
 role_prompt_file() {
-  local role="$1"
-  local task_id="$2"
-  local repo="$3"
-  local wt1="$4"
-  local wt2="$5"
-  local mode="${6:-hybrid}"
-  local budget="${7:-$BUDGET_CAP}"
-  local profile="${8:-}"
+  local role="$1" task_id="$2"
   local out="$SWARM_DIR/prompt-${task_id}-${role}.txt"
-
-  if [[ -n "$profile" ]]; then
-    {
-      printf 'Task ID: %s | Role: %s | Local profile: %s\n' "$task_id" "$role" "$profile"
-      case "$role" in
-        lead) printf '%s\n' 'Plan, delegate and review only; do not edit implementation files.' \
-          'Give the operator specific worker1 (build/test), worker2 (review/docs) and shell (tests/lint) assignments.' \
-          'Ask the operator for their receipts and provide a merge recommendation; only the operator may mark completion.' ;;
-        worker1) printf '%s\n' 'Implement and test only in /workspace. Report test results; ask the operator to commit.' ;;
-        worker2) printf '%s\n' 'Review the builder branch (git diff main..pi/'"${task_id}"'-worker1) and update docs only in /workspace.' \
-          'Report review findings and tests; ask the operator to commit.' ;;
-      esac
-      printf '%s\n' 'Never merge, push, or access secrets. The operator runs any host-side Swarm commands.'
-    } > "$out"
-  else
-  case "$role" in
-    lead)
-      cat > "$out" <<EOF
-ROLE: LEAD (Orchestrator — Plan, Delegate & Review ONLY. write & edit tools are DISABLED by engine flag!).
-Task ID: ${task_id} | Repo: ${repo} | Mode: ${mode} | Budget Cap: \$${budget}.
-Worktrees ready:
-  - worker1 (builder, local Qwen 9B): ${wt1} (branch pi/${task_id}-worker1)
-  - worker2 (reviewer/docs):          ${wt2} (branch pi/${task_id}-worker2)
-  - shell (tests/lint):               ${wt1}
-
-MANDATORY DELEGATION PROTOCOL:
-1. Do NOT write implementation files or tests yourself. Your job is planning, delegating, verifying, and writing the Merge Recommendation.
-2. Delegate using bash commands (exact syntax):
-   - ~/pi-swarm.sh delegate worker1 "<clear build + test task in ${wt1}; commit to pi/${task_id}-worker1>"
-   - ~/pi-swarm.sh delegate worker2 "<review worker1 diff and write README/docs in ${wt2}; commit to pi/${task_id}-worker2>"
-   - ~/pi-swarm.sh delegate shell "python3 -m unittest discover -v"   (IMPORTANT: shell pane is raw bash — ONLY send valid shell commands, NEVER English prose!)
-3. Inspect worker outputs via: ~/pi-swarm.sh peek worker1 60  (and worker2 / shell).
-4. When tests pass and worker2 review is done, run:
-   ~/pi-swarm.sh job-done ${task_id} "<concise merge recommendation for Brian>"
-5. Hard safety rules: NEVER auto-merge, NEVER git push, NEVER access .env or ~/.ssh, NEVER run nano.
-EOF
-      ;;
-    worker1)
-      cat > "$out" <<EOF
-ROLE: WORKER1 (Builder — Local Qwen 9B in isolated git worktree wt1).
-Task ID: ${task_id} | Worktree: ${wt1} | Branch: pi/${task_id}-worker1 | Mode: ${mode}.
-Rules:
-- Implement clean code and unit tests inside ${wt1} ONLY.
-- Run tests locally to confirm green, then git add & git commit to branch pi/${task_id}-worker1.
-- NEVER auto-merge, NEVER git push, NEVER access .env or ~/.ssh, NEVER run nano.
-- Keep edits minimal, tested, and deterministic.
-EOF
-      ;;
-    worker2)
-      cat > "$out" <<EOF
-ROLE: WORKER2 (Reviewer & Docs — in isolated git worktree wt2).
-Task ID: ${task_id} | Worktree: ${wt2} | Branch: pi/${task_id}-worker2 | Mode: ${mode}.
-Rules:
-- Inspect worker1's diff (git -C ${wt1} diff main..HEAD or git diff main..pi/${task_id}-worker1) critically for bugs, edge cases, and security.
-- Write concise README usage examples and review notes inside ${wt2} ONLY, then git add & git commit to branch pi/${task_id}-worker2.
-- NEVER auto-merge, NEVER git push, NEVER access .env or ~/.ssh, NEVER run nano.
-EOF
-      ;;
-  esac
-  fi
+  {
+    printf 'Task ID: %s | Role: %s\n' "$task_id" "$role"
+    case "$role" in
+      lead) echo 'Plan and coordinate; do not edit implementation files.' ;;
+      worker1) echo 'Implement and test only in your assigned worktree.' ;;
+      worker2) echo 'Review independently; report findings without editing.' ;;
+    esac
+    echo 'This is an interactive wall, not a structured job. Use the operator job commands for candidate receipts.'
+    echo 'Never merge, push, or access secrets.'
+  } > "$out"
   chmod 644 "$out"
   echo "$out"
 }
@@ -539,9 +487,9 @@ create_wall_session() {
   fi
 
   local p_lead p_w1 p_w2
-  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_lead" "$mode")")"
-  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w1" "$mode")")"
-  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w2" "$mode")")"
+  p_lead="$(role_prompt_file lead "$task_id")"
+  p_w1="$(role_prompt_file worker1 "$task_id")"
+  p_w2="$(role_prompt_file worker2 "$task_id")"
 
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     tag_existing_panes
@@ -610,9 +558,9 @@ respawn_wall_in_place() {
   fi
 
   local p_lead p_w1 p_w2
-  p_lead="$(role_prompt_file lead "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_lead" "$mode")")"
-  p_w1="$(role_prompt_file worker1 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w1" "$mode")")"
-  p_w2="$(role_prompt_file worker2 "$task_id" "$repo" "$wt1" "$wt2" "$mode" "$budget" "$(requested_profile "$m_w2" "$mode")")"
+  p_lead="$(role_prompt_file lead "$task_id")"
+  p_w1="$(role_prompt_file worker1 "$task_id")"
+  p_w2="$(role_prompt_file worker2 "$task_id")"
 
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
     create_wall_session "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$m_lead" "$m_w1" "$m_w2" "$lead_strict"
@@ -732,7 +680,7 @@ case "$cmd" in
     ;;
 
   job-init)
-    check_deps
+    [[ -z "${PI_ROLE:-}" ]] || { echo "Job initialization is operator-only." >&2; exit 4; }
     shift
     fresh_flag=""
     positional=()
@@ -751,8 +699,8 @@ case "$cmd" in
 
     repo="${positional[0]:-}"
     raw_id="${positional[1]:-}"
-    mode="${positional[2]:-hybrid}"
-    budget="${positional[3]:-$BUDGET_CAP}"
+    mode="${positional[2]:-free}"
+    budget="${positional[3]:-0}"
     purpose="${positional[4]:-Swarm task $raw_id}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
     repo="${repo/#\~/$HOME}"
@@ -762,10 +710,17 @@ case "$cmd" in
     fi
     # Cap base task_id to 31 chars so "${task_id}-worker1" fits within unified 40-char cap
     task_id="$(sanitize_id "$raw_id" 31)"
-    if [[ -z "$task_id" ]]; then
+    if [[ -z "$task_id" || "$task_id" == . || "$task_id" == .. ]]; then
       echo "[ERROR] Invalid task ID: '$raw_id'" >&2
       exit 1
     fi
+
+    [[ "$mode" == free && "$budget" =~ ^0+(\.0+)?$ ]] || { echo "Structured jobs require free mode and zero budget." >&2; exit 69; }
+    exec 9>"$SWARM_DIR/${task_id}.lock"
+    flock -x 9
+    [[ ! -e "$SWARM_DIR/${task_id}.json" ]] || { echo "Task already exists; use job-revise." >&2; exit 1; }
+    [[ -f "$HANDOFF" ]] || { echo "Structured handoff helper is not installed." >&2; exit 69; }
+    check_local_profile "$LOCAL_PROFILE"
 
     # Initialize git repo under ~/code if new
     if [[ ! -d "$repo" ]]; then
@@ -786,244 +741,69 @@ case "$cmd" in
       fi
     done
 
-    # Select models based on mode (free vs hybrid)
-    local_lead="$LEAD_MODEL"
-    local_w1="$WORKER1_MODEL"
-    local_w2="$WORKER2_MODEL"
-    if [[ "$mode" == "free" ]]; then
-      local_lead="local/$LOCAL_PROFILE"
-      local_w1="$local_lead"
-      local_w2="$local_lead"
-      budget="0"
-    fi
-
-    check_wall_profiles "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
+    local_lead="local/$LOCAL_PROFILE"
+    local_w1="$local_lead"
+    local_w2="$local_lead"
 
     # 1. Pre-dispatch git checkpoint tag
     ckpt="$("$WORKTREE_HELPER" checkpoint "$repo" "$task_id")"
     echo "[CHECKPOINT] $ckpt"
 
-    # 2. Real git worktrees for worker1 and worker2
+    # 2. Single writable candidate worktree
     if [[ -n "$fresh_flag" ]]; then
       wt1="$("$WORKTREE_HELPER" create --fresh "$repo" "${task_id}-worker1")"
-      wt2="$("$WORKTREE_HELPER" create --fresh "$repo" "${task_id}-worker2")"
     else
       wt1="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker1")"
-      wt2="$("$WORKTREE_HELPER" create "$repo" "${task_id}-worker2")"
     fi
     echo "[WORKTREE] worker1=$wt1 (pi/${task_id}-worker1)"
-    echo "[WORKTREE] worker2=$wt2 (pi/${task_id}-worker2)"
 
-    # 3. Write .swarm/<task-id>.json v2 + ACTIVE pointer
-    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "pi/${task_id}-worker2" "$wt1" "$wt2" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
+    # 3. Write revisioned task state and ACTIVE pointer
+    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "" "$wt1" "" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
     echo "[STATE] $SWARM_DIR/${task_id}.json"
-
-    # 4. In-place respawn of wall panes (NO tmux kill-session! lead_strict=1 by default)
-    lead_strict="1"
-    if [[ "${PI_LEAD_ALLOW_EDITS:-0}" == "1" ]]; then
-      lead_strict="0"
-    fi
-    respawn_wall_in_place "$repo" "$task_id" "$wt1" "$wt2" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2" "$lead_strict"
-    echo "[OK] Swarm job '$task_id' initialized in-place (mode=$mode, budget=\$$budget, lead_strict=$lead_strict)."
     ;;
 
   dispatch)
-    # Backward-compatible alias that uses safe in-place job-init (no kill-session!)
-    check_deps
-    repo="${2:-}"
-    raw_id="${3:-}"
-    purpose="${4:-Swarm task $raw_id}"
-    exec "$0" job-init "$repo" "$raw_id" "hybrid" "$BUDGET_CAP" "$purpose"
+    exec "$0" job-init "${2:-}" "${3:-}" free 0 "${4:-Swarm task ${3:-}}"
     ;;
 
   delegate)
-    check_deps
-    role="${2:-}"
-    msg="${3:-}"
-    task_id="$(sanitize_id "${4:-$(active_task_id)}" 40)"
-    if [[ -z "$role" || -z "$msg" ]]; then usage; exit 1; fi
-    if [[ "$role" != "worker1" && "$role" != "worker2" && "$role" != "shell" ]]; then
-      echo "[ERROR] delegate target must be worker1, worker2, or shell (got '$role')." >&2
-      exit 1
-    fi
-    pane_id="$(find_pane_by_role "$role" || true)"
-    if [[ -z "$pane_id" ]]; then
-      echo "[ERROR] Role pane '$role' not found in session '$SESSION:wall'." >&2
-      exit 1
-    fi
-
-    # Update .swarm/<task>.json assignment + status (atomic PID-unique temp + non-empty guard)
-    if [[ -n "$task_id" && -s "$SWARM_DIR/${task_id}.json" ]]; then
-      sf="$SWARM_DIR/${task_id}.json"
-      tmp="${sf}.tmp.$$"
-      now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      if [[ "$role" == "shell" ]]; then
-        jq --arg cmd "$msg" --arg now "$now" \
-          '.status = (if .status == "planning" then "running" else .status end) | .updated_at = $now | .workers.shell.status = "busy" | .workers.shell.last_cmd = $cmd | .workers.shell.updated_at = $now' \
-          "$sf" > "$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$sf" || rm -f "$tmp"
-      else
-        jq --arg r "$role" --arg a "$msg" --arg now "$now" \
-          '.status = (if .status == "planning" then "delegated" else "running" end) | .updated_at = $now | .workers[$r].status = "busy" | .workers[$r].assignment = $a | .workers[$r].updated_at = $now' \
-          "$sf" > "$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$sf" || rm -f "$tmp"
-      fi
-      chmod 644 "$sf"
-      repo_path="$(jq -r '.repo // empty' "$sf")"
-      if [[ -n "$repo_path" && -d "$repo_path/.swarm" ]]; then
-        cp "$sf" "$repo_path/.swarm/${task_id}.json" && chmod 644 "$repo_path/.swarm/${task_id}.json"
-      fi
-    fi
-
-    tmux send-keys -t "$pane_id" -l "$msg"
-    tmux send-keys -t "$pane_id" Enter
-    echo "[DELEGATED] role=$role pane=$pane_id task=${task_id:-none}"
-    ;;
-
-  job-done)
-    check_deps
-    task_id="$(sanitize_id "${2:-$(active_task_id)}" 40)"
-    rec="${3:-Ready for Brian to review and approve merge.}"
-    if [[ -z "$task_id" || ! -f "$SWARM_DIR/${task_id}.json" ]]; then
-      echo "[ERROR] Active state file not found for task '$task_id'." >&2
-      exit 1
-    fi
-    sf="$SWARM_DIR/${task_id}.json"
-    tmp="${sf}.tmp.$$"
-    wt1="$(jq -r '.worktrees.worker1 // empty' "$sf")"
-    wt2="$(jq -r '.worktrees.worker2 // empty' "$sf")"
-    c1="$( [[ -n "$wt1" && -e "$wt1/.git" ]] && git -C "$wt1" rev-parse --short HEAD 2>/dev/null || echo "" )"
-    c2="$( [[ -n "$wt2" && -e "$wt2/.git" ]] && git -C "$wt2" rev-parse --short HEAD 2>/dev/null || echo "" )"
-    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    jq --arg rec "$rec" --arg c1 "$c1" --arg c2 "$c2" --arg now "$now" \
-      '.status = "done" | .merge_approved = false | .merge_recommendation = $rec | .updated_at = $now | .workers.lead.status = "done" | .workers.worker1.commit = $c1 | .workers.worker1.status = "done" | .workers.worker2.commit = $c2 | .workers.worker2.status = "done" | .workers.shell.status = "done"' \
-      "$sf" > "$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$sf" || rm -f "$tmp"
-    chmod 644 "$sf"
-    repo_path="$(jq -r '.repo // empty' "$sf")"
-    if [[ -n "$repo_path" && -d "$repo_path/.swarm" ]]; then
-      cp "$sf" "$repo_path/.swarm/${task_id}.json" && chmod 644 "$repo_path/.swarm/${task_id}.json"
-    fi
-    echo "[DONE] Task '$task_id' marked done (merge_approved=false; awaiting Brian's approval)."
-    echo "Run '~/pi-swarm.sh approve-merge $task_id' from a human terminal when ready to review & merge."
-    cat "$sf"
-    ;;
-
-  approve-merge)
-    # Hard human-only gate: refuse if invoked by any Pi agent process
-    if [[ -n "${PI_ROLE:-}" ]]; then
-      echo "[ERROR] approve-merge is HUMAN-ONLY and cannot be executed by a Pi agent (PI_ROLE=$PI_ROLE)." >&2
-      exit 4
-    fi
-    check_deps
-    shift
-    do_cleanup=0
-    raw_id=""
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --cleanup)
-          do_cleanup=1
-          shift
-          ;;
-        *)
-          if [[ -z "$raw_id" ]]; then
-            raw_id="$1"
-          fi
-          shift
-          ;;
-      esac
-    done
-
-    task_id="$(sanitize_id "${raw_id:-$(active_task_id)}" 40)"
-    if [[ -z "$task_id" || ! -f "$SWARM_DIR/${task_id}.json" ]]; then
-      echo "[ERROR] State file not found for task '${task_id:-<empty>}'." >&2
-      exit 1
-    fi
-
-    sf="$SWARM_DIR/${task_id}.json"
-    repo_path="$(jq -r '.repo // empty' "$sf")"
-    b1="$(jq -r '.branches.worker1 // .branch // empty' "$sf")"
-    b2="$(jq -r '.branches.worker2 // empty' "$sf")"
-    rec="$(jq -r '.merge_recommendation // empty' "$sf")"
-
-    if [[ -z "$repo_path" || ! -d "$repo_path/.git" ]]; then
-      echo "[ERROR] Repository not found at '$repo_path'." >&2
-      exit 1
-    fi
-
-    base_branch="$(git -C "$repo_path" symbolic-ref --short HEAD 2>/dev/null || echo main)"
-    dirty="$(git -C "$repo_path" status --porcelain 2>/dev/null | grep -Ev '^\?\? (__pycache__/|\.pytest_cache/|\.swarm/|.*\.pyc$)' || true)"
-    if [[ -n "$dirty" ]]; then
-      echo "[ERROR] Main repository '$repo_path' has uncommitted changes. Clean or stash before merging." >&2
-      exit 2
-    fi
-
-    echo "================================================================"
-    echo "  Pi Legion Human Merge Gate — Task: $task_id"
-    echo "================================================================"
-    echo "Repo        : $repo_path"
-    echo "Base branch : $base_branch"
-    [[ -n "$rec" ]] && echo "Lead note   : $rec"
-    echo ""
-
-    branches_to_merge=()
-    for br in "$b1" "$b2"; do
-      [[ -n "$br" ]] || continue
-      if ! git -C "$repo_path" show-ref --verify --quiet "refs/heads/$br"; then
-        echo "[INFO] Branch '$br' does not exist — skipping."
-        continue
-      fi
-      ahead="$(git -C "$repo_path" rev-list --count "${base_branch}..${br}" 2>/dev/null || echo 0)"
-      if [[ "$ahead" -eq 0 ]]; then
-        echo "[INFO] Branch '$br' has 0 new commits ahead of '$base_branch' — skipping."
-        continue
-      fi
-      branches_to_merge+=("$br")
-      echo "--- Branch: $br ($ahead commit(s) ahead of $base_branch) ---"
-      git -C "$repo_path" log --oneline "${base_branch}..${br}"
-      echo ""
-      git -C "$repo_path" diff --stat "${base_branch}...${br}"
-      echo ""
-    done
-
-    if [[ ${#branches_to_merge[@]} -eq 0 ]]; then
-      echo "[INFO] No unmerged worker commits found for task '$task_id'."
-      exit 0
-    fi
-
-    if [[ ! -r /dev/tty ]]; then
-      echo "[ERROR] approve-merge requires an interactive human terminal (/dev/tty) for [y/N] confirmation." >&2
-      exit 5
-    fi
-
-    printf 'Approve --no-ff merge of [%s] into %s? [y/N]: ' "${branches_to_merge[*]}" "$base_branch" > /dev/tty
-    IFS= read -r answer < /dev/tty
-    case "$answer" in
-      y|Y|yes|YES)
-        ;;
-      *)
-        echo "[ABORTED] Merge cancelled by human."
-        exit 0
-        ;;
+    case "${2:-}" in
+      lead) stage=plan ;;
+      worker1) stage=build ;;
+      worker2) stage=review ;;
+      shell) stage=test ;;
+      *) usage; exit 1 ;;
     esac
+    task_id="$(sanitize_id "${4:-$(active_task_id)}" 40)"
+    [[ -n "$task_id" && -n "${3:-}" ]] || { usage; exit 1; }
+    exec python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$stage" "$3" --runner "$LOCAL_RUNNER" --logs "$LOG_DIR"
+    ;;
 
-    git -C "$repo_path" checkout "$base_branch"
-    for br in "${branches_to_merge[@]}"; do
-      echo "[MERGE] Merging $br -> $base_branch (--no-ff)..."
-      git -C "$repo_path" merge --no-ff "$br" -m "merge(pi-swarm): approve ${task_id} (${br})"
-    done
-
-    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    tmp="${sf}.tmp.$$"
-    jq --arg now "$now" \
-      '.merge_approved = true | .status = "merged" | .merged_at = $now | .updated_at = $now' \
-      "$sf" > "$tmp" && [[ -s "$tmp" ]] && mv "$tmp" "$sf" || rm -f "$tmp"
-    chmod 644 "$sf"
-    if [[ -d "$repo_path/.swarm" ]]; then
-      cp "$sf" "$repo_path/.swarm/${task_id}.json" && chmod 644 "$repo_path/.swarm/${task_id}.json"
+  job-freeze|job-revise|job-done|approve-merge)
+    action="$1"
+    case "$action" in
+      job-freeze) step=freeze ;;
+      job-revise) step=revise ;;
+      job-done) step=ready ;;
+      approve-merge) step=approve ;;
+    esac
+    if [[ "$action" == approve-merge && "${2:-}" == --cleanup ]]; then
+      set -- "$1" "" --cleanup
     fi
-    echo "[MERGED] Task '$task_id' merged into '$base_branch' (merge_approved=true, status=merged)."
-
-    if [[ "$do_cleanup" -eq 1 ]]; then
-      "$WORKTREE_HELPER" remove "$repo_path" "${task_id}-worker1" || true
-      "$WORKTREE_HELPER" remove "$repo_path" "${task_id}-worker2" || true
+    task_id="$(sanitize_id "${2:-$(active_task_id)}" 40)"
+    [[ -n "$task_id" ]] || { usage; exit 1; }
+    if [[ "$action" == job-revise && "${3:-}" == migrate-legacy ]]; then
+      [[ -z "${PI_ROLE:-}" ]] || { echo "Migration is operator-only." >&2; exit 4; }
+      check_local_profile "$LOCAL_PROFILE"
+      exec python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$step" --legacy-profile "$LOCAL_PROFILE"
+    elif [[ "$action" == approve-merge && "${3:-}" == --cleanup ]]; then
+      python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$step"
+      if jq -e '.merge_approved' "$SWARM_DIR/$task_id.json" >/dev/null; then
+        repo_path="$(jq -r '.repo' "$SWARM_DIR/$task_id.json")"
+        "$WORKTREE_HELPER" remove "$repo_path" "${task_id}-worker1"
+      fi
+    else
+      exec python3 "$HANDOFF" "$SWARM_DIR/$task_id.json" "$step" "${3:-}"
     fi
     ;;
 
@@ -1067,6 +847,10 @@ case "$cmd" in
       exit 1
     fi
     if [[ -n "$new_status" ]]; then
+      if jq -e '.revision != null' "$sf" >/dev/null; then
+        echo "Structured task state is read-only; use stage and gate commands." >&2
+        exit 1
+      fi
       now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       tmp="${sf}.tmp.$$"
       if [[ -n "$new_cost" ]]; then

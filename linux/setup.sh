@@ -10,8 +10,14 @@ if [[ ! "$PI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "PI_VERSION must be an exact x.y.z release." >&2; exit 2
 fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PI_PREFIX="$HOME/.npm-global"
 say(){ printf '%s\n' "$*"; }
 need(){ command -v "$1" >/dev/null 2>&1; }
+pinned_pi_installed(){
+  [ -f "$PI_PREFIX/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js" ] &&
+    [ -x "$PI_PREFIX/bin/pi" ] &&
+    [ "$("$PI_PREFIX/bin/pi" --version 2>/dev/null)" = "$PI_VERSION" ]
+}
 missing=()
 for c in git tmux curl node npm; do need "$c" || missing+=("$c"); done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -29,14 +35,15 @@ if [ "$SKIP_OLLAMA" != 1 ] && ! curl -fsS --max-time 3 http://127.0.0.1:11434/ap
   [ "$CHECK" = 1 ] || exit 1
 fi
 if [ "$CHECK" = 1 ]; then
-  need pi && say "pi: $(pi --version 2>/dev/null || echo present)" || say "pi: not installed (setup would install @earendil-works/pi-coding-agent@$PI_VERSION)"
+  pinned_pi_installed && say "pi: $PI_VERSION in $PI_PREFIX" ||
+    say "pi: setup would install @earendil-works/pi-coding-agent@$PI_VERSION in $PI_PREFIX"
   say "Check only: nothing changed."; exit 0
 fi
-mkdir -p "$HOME/.npm-global/bin" "$HOME/.pi/agent/extensions" "$HOME/code"
-export PATH="$HOME/.npm-global/bin:$PATH"
-npm config set prefix "$HOME/.npm-global"
+mkdir -p "$PI_PREFIX/bin" "$HOME/.pi/agent/extensions" "$HOME/code"
+export PATH="$PI_PREFIX/bin:$PATH"
+npm config set prefix "$PI_PREFIX"
 grep -q '.npm-global/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> "$HOME/.bashrc"
-if ! need pi || [ "$(pi --version 2>/dev/null || true)" != "$PI_VERSION" ]; then
+if ! pinned_pi_installed; then
   npm install -g "@earendil-works/pi-coding-agent@$PI_VERSION"
 fi
 # Swarm scripts (same orchestrator as the WSL path; it is plain bash + tmux)

@@ -59,6 +59,43 @@ class SetupTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(rules.read_bytes(), custom_rules)
 
+    def test_linux_setup_requires_pi_under_its_own_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / "bin"
+            tools.mkdir()
+            version = "1.2.3"
+            for name, body in {
+                "tmux": "echo tmux fixture",
+                "pi": f"echo {version}",
+                "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
+            }.items():
+                tool = tools / name
+                tool.write_text(f"#!/bin/sh\n{body}\n")
+                tool.chmod(0o755)
+            env = {**os.environ, "HOME": directory, "PI_VERSION": version, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+            cmd = ["bash", str(ROOT / "linux/setup.sh"), "--skip-ollama"]
+            result = subprocess.run([*cmd, "--check"], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"setup would install @earendil-works/pi-coding-agent@{version}", result.stdout)
+            result = subprocess.run(cmd, cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            install = f"install -g @earendil-works/pi-coding-agent@{version}"
+            self.assertIn(install, (home / "npm.log").read_text().splitlines())
+
+            prefix = home / ".npm-global"
+            cli = prefix / "lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+            cli.parent.mkdir(parents=True)
+            cli.write_bytes((tools / "pi").read_bytes())
+            cli.chmod(0o755)
+            (prefix / "bin/pi").symlink_to(cli)
+            result = subprocess.run([*cmd, "--check"], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"pi: {version} in {prefix}", result.stdout)
+            result = subprocess.run(cmd, cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / "npm.log").read_text().splitlines().count(install), 1)
+
     def test_direct_node_dependencies_and_ci_actions_are_exact(self):
         for path in ("package.json", "meeting-recorder/package.json", "plugins/pi-swarm-voice/package.json"):
             manifest = json.loads((ROOT / path).read_text())

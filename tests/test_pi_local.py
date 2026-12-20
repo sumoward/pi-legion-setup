@@ -125,6 +125,39 @@ class FreeModeTest(unittest.TestCase):
         self.assertEqual(post(endpoint, "qwen4", redirect=True)[0], 502)
         self.assertEqual(requests, [(endpoint, "qwen4", None)] * 2)
 
+    def test_only_basalt_gets_relay_owned_affinity_stable_per_agent(self):
+        payload = json.dumps({"model": "qwen4"}).encode()
+        attack_headers = (
+            b"X-Session-Affinity: forged\r\nX-Session-Conversations: 0\r\n"
+            b"Authorization: not-forwarded\r\nX-Other: not-forwarded\r\n"
+        )
+        raw = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: example.invalid\r\n" +
+               f"Content-Length: {len(payload)}\r\n".encode() + attack_headers + b"\r\n" + payload)
+
+        def post(handler, conn):
+            client, server = socket.socketpair()
+            with client, server:
+                client.sendall(raw)
+                client.shutdown(socket.SHUT_WR)
+                conn.getresponse.side_effect = OSError
+                handler(server, None, None)
+            return conn.request.call_args.args[3]
+
+        agent1 = pi_local.relay(8080, "qwen4", basalt=True)
+        agent2 = pi_local.relay(8080, "qwen4", basalt=True)
+        with patch.object(pi_local.http.client, "HTTPConnection") as connect:
+            headers = post(agent1, connect.return_value)
+            self.assertEqual(connect.call_args.args, ("127.0.0.1", 8080))
+            self.assertEqual(post(agent1, connect.return_value), headers)
+            self.assertNotEqual(post(agent2, connect.return_value)["X-Session-Affinity"],
+                                headers["X-Session-Affinity"])
+            self.assertRegex(headers["X-Session-Affinity"], r"^[0-9a-f]{32}$")
+            self.assertEqual(headers["X-Session-Conversations"], "1")
+            self.assertEqual(set(headers), {"Content-Type", "X-Session-Affinity", "X-Session-Conversations"})
+            for port in (11434, 8081):
+                self.assertEqual(post(pi_local.relay(port, "qwen4"), connect.return_value),
+                                 {"Content-Type": "application/json"})
+
     def test_experimental_profile_refuses_before_platform_setup(self):
         for entry in ("wsl/pi_local.py", "scripts/backend_profile.py"):
             result = subprocess.run([sys.executable, pi_local.ROOT / entry, "strata"],

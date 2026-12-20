@@ -20,6 +20,9 @@ pinned_pi_installed(){
 }
 missing=()
 for c in git tmux curl node npm; do need "$c" || missing+=("$c"); done
+if [ "$CHECK" != 1 ]; then
+  python3 "$ROOT/scripts/config_backup.py" backup wsl --auto
+fi
 if [ "${#missing[@]}" -gt 0 ]; then
   say "Missing: ${missing[*]}"
   if [ "$CHECK" = 1 ]; then say "Check only: nothing installed."; exit 1; fi

@@ -21,7 +21,8 @@ Before switching, verify the Windows and WSL checkouts are clean and on the
 expected commit. In Herdr/tmux and Windows Pi, finish or stop active work,
 close Pi sessions using the old backend, and ensure no supervisor, task or
 Monitor operation can restart an engine during the switch. Do not change
-Windows security settings. Check the paths and review the startup launcher;
+Windows security settings. Move any inline secrets out of the allowlisted
+config files before they are backed up. Check the paths and review the startup launcher;
 the exact Whisper Python script paths are installation-specific. Use Python
 3.10 or newer in both environments.
 
@@ -56,9 +57,70 @@ listeners to use literal IPv4 loopback. Unknown listeners, inaccessible process
 details, failed readiness or insufficient VRAM are not a pass. Keep evidence
 in the directory printed by `$evidence`; JSONL contains the process, admission
 and result events, and `*.basalt.log` / `*.ollama.log` record spawned engines.
-Exit **0** activates the requested profile; exit **2** with a final
+Exit **0** activates the requested profile (or logs `unchanged` when its
+owned listeners, expected model residency and absence of conflicts are
+verified). Add `--force` to restart and run the post-switch completion smoke
+even when healthy. A switch snapshots the Windows configuration before any
+engine mutation; backup failure stops the switch. Exit **2** with a final
 `"active", "profile": "ollama"` event means Basalt failed and Ollama + Whisper
 were restored; exit **1** means do not launch Pi until recovery is verified.
+
+### Churn and startup acceptance for Muse (Windows + WSL)
+
+Mock results are not live Legion evidence. In the maintenance window above,
+record the checkout SHA and use the same PowerShell `$common` and `$evidence`:
+
+```powershell
+git rev-parse HEAD | Set-Content (Join-Path $evidence 'checkout.txt')
+py -3 .\scripts\backend_profile.py basalt @common --evidence (Join-Path $evidence 'resident.jsonl')
+py -3 .\scripts\backend_profile.py basalt @common --evidence (Join-Path $evidence 'resident.jsonl')
+py -3 .\scripts\backend_profile.py basalt @common --force --evidence (Join-Path $evidence 'forced.jsonl')
+.\scripts\legion-autostart.ps1 -BackendProfile basalt
+Copy-Item .\logs\autostart-latest.log $evidence
+Get-ChildItem .\logs\autostart-backend-*.jsonl | Sort-Object LastWriteTime -Descending |
+  Select-Object -First 1 | Copy-Item -Destination $evidence
+Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8080,11434,8765 } |
+  Select-Object LocalAddress,LocalPort,OwningProcess | Export-Csv (Join-Path $evidence 'listeners.csv') -NoTypeInformation
+```
+
+Stop on any unexpected exit. The second selection must end in `unchanged`
+with the same PIDs and no backup/smoke; the forced selection must log a
+`backup` before mutation and finish `active` with a new Basalt PID and a
+successful smoke. Confirm all listeners are IPv4 loopback. Autostart evidence
+must show ordered `listener-up`, `model-ready`, `first-completion` timing
+events for Basalt only. After the explicit Ollama rollback below, repeat
+with `ollama` and separate evidence filenames; check only the 9B is resident
+and Whisper remains healthy. Only rehearse `RUN-ALL.ps1 -NoElevate` on an
+approved test install: check the transcript reports successful Windows and
+WSL backups before config writes. Keep archives in each user's
+`.pi-legion-backups`; record counts and restore-test results in the evidence,
+not the archive contents.
+
+In two native WSL worktree panes, run the launcher below (set `repo` to the
+WSL checkout). Send the same harmless prompt prefix plus distinct agent
+markers, then a follow-up in each pane:
+
+```bash
+python3 "$repo/wsl/pi_local.py" basalt
+```
+
+From Windows, run this after each turn while Basalt remains the only backend:
+
+```powershell
+curl.exe --noproxy '*' -fsS http://127.0.0.1:8080/slots | Add-Content (Join-Path $evidence 'slots.jsonl')
+```
+
+Check the installed Basalt build honors the relay's affinity key: each pane
+reuses its slot and cached prefix across turns, and the panes do not share a
+session key. If the build does not expose slot/cache details, capture sanitized
+server metrics/logs and mark that part unverified rather than inferring hits
+from elapsed time. Verify the launcher still reports isolated loopback.
+The [role example](../config/pi-roles.example.json) is not installed: in a
+disposable Pi config, merge a role's `settings` into `settings.json` and
+pass the reviewer's `args` to Pi. Verify Pi recognizes the compaction fields
+and only exposes `read,grep,find,ls` for that reviewer. Record tool names
+and compaction behavior in `$evidence`; do not copy prompts, config contents
+or credentials into shareable evidence.
 
 ## 2. Exercise the active profile in WSL
 

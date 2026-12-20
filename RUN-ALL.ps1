@@ -42,6 +42,10 @@ try {
     Write-StepHeader "Step 01 / 05: Read-Only Host Check"
     & (Join-Path $RepoRoot "scripts\01-check.ps1")
 
+    $backupScript = Join-Path $RepoRoot "scripts\config_backup.py"
+    & py.exe -3 $backupScript backup windows --auto
+    if ($LASTEXITCODE -ne 0) { throw "Windows configuration backup failed (exit $LASTEXITCODE)." }
+
     # Step 02: WSL2 + Ubuntu install (idempotent; elevates only if missing)
     Write-StepHeader "Step 02 / 05: WSL2 Ubuntu Check & Install"
     if (Test-WslUbuntuInstalled) {
@@ -90,6 +94,10 @@ try {
         Write-Host "  2. Close or minimize Ubuntu, then double-click RUN-ALL.bat again."
         exit 10
     }
+
+    $backupSource = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($backupScript))
+    Invoke-WslBash -Distro (Get-WslUbuntuName) -Script "set -o pipefail; printf '%s' '$backupSource' | base64 -d | python3 - backup wsl --auto"
+    if ($LASTEXITCODE -ne 0) { throw "WSL configuration backup failed (exit $LASTEXITCODE)." }
 
     # Step 03: Windows + WSL models.json, WSL Pi, tmux, SSH
     Write-StepHeader "Step 03 / 05: Windows + WSL models.json, Pi, tmux, SSH"

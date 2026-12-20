@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +81,11 @@ def select_model(profile):
     return {"providers": {profile: provider}}
 
 
-def relay(port, model):
+def relay(port, model, *, basalt=False):
+    headers = {"Content-Type": "application/json"}
+    if basalt:
+        headers.update({"X-Session-Affinity": uuid4().hex, "X-Session-Conversations": "1"})
+
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
@@ -104,8 +109,7 @@ def relay(port, model):
                 return
             upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
             try:
-                upstream.request("POST", "/v1/chat/completions", json.dumps(payload),
-                                 {"Content-Type": "application/json"})
+                upstream.request("POST", "/v1/chat/completions", json.dumps(payload), headers)
                 response = upstream.getresponse()
             except (OSError, http.client.HTTPException):
                 upstream.close()
@@ -196,7 +200,7 @@ def launch(profile, smoke):
         sock = bridge / "backend.sock"
         config = root / "models.json"
         config.write_text(json.dumps(select_model(profile)), encoding="utf-8")
-        with LocalRelay(str(sock), relay(port, model)) as server:
+        with LocalRelay(str(sock), relay(port, model, basalt=profile == "basalt")) as server:
             sock.chmod(0o600)
             worker = threading.Thread(target=server.serve_forever)
             worker.start()

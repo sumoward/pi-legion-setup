@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import csv
 import ctypes
+from datetime import datetime, timezone
 import http.client
 import json
 import os
@@ -10,6 +11,11 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+
+if __package__:
+    from .config_backup import automatic_backup
+else:
+    from config_backup import automatic_backup
 
 
 PORTS = {"basalt": 8080, "ollama": 11434, "whisper": 8765, "strata": 8081}
@@ -69,6 +75,30 @@ def whisper_ready(io):
     return health.get("model") == "large-v3-turbo" and health.get("loaded", True) is True
 
 
+def ollama_resident(io):
+    models = io.http("ollama", "/api/ps")["models"]
+    return (len(models) == 1 and models[0].get("name") == MODELS["ollama"] and
+            models[0].get("size_vram", 0) > 0)
+
+
+def basalt_ready(io):
+    health = io.http("basalt", "/health")
+    return health.get("loaded") is True and health.get("model") == MODELS["basalt"]
+
+
+def resident(io, profile, state):
+    conflicts = ("ollama", "whisper") if profile == "basalt" else ("basalt",)
+    if not state[profile] or any(state[name] for name in conflicts):
+        return False
+    if not io.listening(profile) or (profile == "ollama" and not io.listening("whisper")):
+        return False
+    try:
+        ready = basalt_ready(io) if profile == "basalt" else whisper_ready(io) and ollama_resident(io)
+    except (SwitchError, *OPERATION_ERRORS):
+        return False
+    return ready and io.snapshot() == state
+
+
 def admission(io, engine):
     gpu = io.gpu()
     io.record("admission", engine=engine, **gpu)
@@ -108,12 +138,13 @@ def switch_to(io, profile, before_change=lambda: None):
                 io.wait("Ollama models unloaded", lambda: io.http("ollama", "/api/ps")["models"] == [])
             stop(io, "ollama", before_change)
         stop(io, "whisper", before_change)
+        stop(io, "basalt", before_change)
         if absent(io, "basalt"):
             require(absent(io, "ollama") and absent(io, "whisper"), "conflicting engine restarted")
             admission(io, "basalt")
             io.start("basalt", before_change)
-        io.wait("Basalt loaded=true",
-                lambda: io.listening("basalt") and io.http("basalt", "/health").get("loaded") is True)
+        io.wait("Basalt qwen4 loaded",
+                lambda: io.listening("basalt") and basalt_ready(io))
     else:
         stop(io, "basalt", before_change)
         # Rebuild the rollback pair cleanly; never warm a second Ollama model.
@@ -124,6 +155,7 @@ def switch_to(io, profile, before_change=lambda: None):
         io.wait("Whisper listener", lambda: io.listening("whisper"))
         if not whisper_ready(io):
             admission(io, "whisper")
+            before_change()
             io.http("whisper", "/admin/load", {}, timeout=90)
         io.wait("Whisper large-v3-turbo", lambda: whisper_ready(io))
         io.start("ollama", before_change)
@@ -138,15 +170,18 @@ def switch_to(io, profile, before_change=lambda: None):
         require(not state["ollama"] and not state["whisper"], "conflicting process after Basalt load")
     else:
         require(not state["basalt"] and whisper_ready(io), "Basalt present or Whisper not restored")
-        models = io.http("ollama", "/api/ps")["models"]
-        require(len(models) == 1 and models[0].get("name") == MODELS["ollama"] and
-                models[0].get("size_vram", 0) > 0, "Ollama 9B is not the sole GPU-resident model")
+        require(ollama_resident(io), "Ollama 9B is not the sole GPU-resident model")
     io.record("active", profile=profile, processes=state, **io.gpu())
 
 
-def switch(io, profile):
+def switch(io, profile, *, force=False):
     io.preflight(profile)
-    io.record("before", requested=profile, processes=io.snapshot(), **io.gpu())
+    state = io.snapshot()
+    io.record("before", requested=profile, processes=state, **io.gpu())
+    if not force and resident(io, profile, state):
+        io.record("unchanged", profile=profile, processes=state)
+        return 0
+    io.backup()
     changed = False
 
     def mark_changed():
@@ -169,6 +204,45 @@ def switch(io, profile):
             raise
         return 2
     return 0
+
+
+def warm_selected(io, profile, *, skip_preload=False):
+    started = time.monotonic()
+
+    def phase(name):
+        io.record(name, profile=profile, timestamp=datetime.now(timezone.utc).isoformat(),
+                  elapsed_ms=round((time.monotonic() - started) * 1000))
+
+    def safe_state():
+        state = io.snapshot()
+        conflicts = ("ollama", "whisper", "strata") if profile == "basalt" else ("basalt", "strata")
+        require(not any(state[name] for name in conflicts), "conflicting engine present; switch profiles first")
+        return state
+
+    if not safe_state()[profile]:
+        if profile == "basalt":
+            admission(io, profile)
+        io.start(profile, lambda: None)
+    io.wait(f"{profile} listener", lambda: io.listening(profile))
+    phase("listener-up")
+    if skip_preload:
+        return
+    safe_state()
+    if profile == "basalt":
+        io.wait("Basalt model", lambda: basalt_ready(io))
+    else:
+        io.wait("Ollama installed model", lambda: installed(io))
+        if not ollama_resident(io):
+            require(not io.http("ollama", "/api/ps")["models"],
+                    "Ollama has another model or a non-GPU load; switch profiles first")
+            admission(io, profile)
+            io.http(profile, "/api/generate",
+                    {"model": MODELS[profile], "keep_alive": "30m", "stream": False}, timeout=90)
+        io.wait("Ollama GPU-resident model", lambda: ollama_resident(io))
+    phase("model-ready")
+    safe_state()
+    smoke(io, profile)
+    phase("first-completion")
 
 
 def command(argv, *, timeout=30, **kwargs):
@@ -202,7 +276,8 @@ class Windows:
         self.basalt = args.basalt_dir.resolve() / "bin" / "basalt.exe"
         self.model = self.basalt.parents[1] / "models" / "Qwen4-35B-A3B-STQ-2.750bpw-12GB.basalt"
         self.ollama = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Ollama" / "ollama.exe"
-        self.whisper_scripts = [args.whisper_watchdog.resolve(), args.whisper_server.resolve()]
+        self.whisper_scripts = [path.resolve() for path in
+                                (args.whisper_watchdog, args.whisper_server) if path]
         self.launcher = (Path(os.environ["APPDATA"]) /
                          "Microsoft/Windows/Start Menu/Programs/Startup/LegionWhisperService.cmd")
 
@@ -211,6 +286,10 @@ class Windows:
         print(line, flush=True)
         with self.log.open("a", encoding="utf-8") as out:
             out.write(line + "\n")
+
+    def backup(self):
+        backup = automatic_backup(Path.home().resolve(strict=True), "windows")
+        self.record("backup", path=str(backup) if backup else None)
 
     def preflight(self, profile):
         paths = [self.ollama, self.launcher, *self.whisper_scripts]
@@ -247,7 +326,7 @@ class Windows:
             elif name == "basalt.exe":
                 require(path == self.basalt, f"unrecognized Basalt process: PID {pid}")
                 ordered["basalt"].append((0, pid))
-            elif name in {"python.exe", "pythonw.exe"} and item["CommandLine"]:
+            elif self.whisper_scripts and name in {"python.exe", "pythonw.exe"} and item["CommandLine"]:
                 argv = windows_argv(item["CommandLine"])[1:]
                 for priority, script in enumerate(self.whisper_scripts):
                     if any(Path(arg) == script for arg in argv):
@@ -259,6 +338,8 @@ class Windows:
             for engine, port in PORTS.items():
                 if listener["LocalPort"] == port:
                     pid = listener["OwningProcess"]
+                    if engine == "whisper" and not self.whisper_scripts:
+                        found[engine].append(pid)
                     require(listener["LocalAddress"] == "127.0.0.1" and pid in found[engine],
                             f"{engine}: unsafe or unrecognized listener on port {port} (PID {pid})")
                     owned[engine].add(pid)
@@ -332,17 +413,26 @@ def main():
     parser.add_argument("--whisper-watchdog", type=Path)
     parser.add_argument("--whisper-server", type=Path)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--force", action="store_true", help="switch and smoke-test even if already resident")
+    parser.add_argument("--autostart", action="store_true", help="warm only the requested backend; never switch")
+    parser.add_argument("--skip-preload", action="store_true", help="autostart: stop after listener verification")
     args = parser.parse_args()
     if args.profile == "strata":
         parser.error("experimental Strata is disabled (Prompt 10); no probe or switch performed")
-    if sys.platform != "win32" or not all((args.whisper_watchdog, args.whisper_server, args.evidence)):
-        parser.error("run on Windows with both verified Whisper script paths and --evidence")
+    if (args.autostart and args.force) or (args.skip_preload and not args.autostart):
+        parser.error("--force is for switches; --skip-preload is for autostart")
+    if (sys.platform != "win32" or not args.evidence or
+            (not args.autostart and not all((args.whisper_watchdog, args.whisper_server)))):
+        parser.error("run on Windows with --evidence (switches also need both verified Whisper script paths)")
     io = Windows(args, args.evidence.resolve())
     try:
         with backend_lock():
-            return switch(io, args.profile)
+            if args.autostart:
+                warm_selected(io, args.profile, skip_preload=args.skip_preload)
+                return 0
+            return switch(io, args.profile, force=args.force)
     except (SwitchError, *OPERATION_ERRORS) as exc:
-        print(f"Profile switch failed: {exc}", file=sys.stderr)
+        print(f"{'Backend autostart' if args.autostart else 'Profile switch'} failed: {exc}", file=sys.stderr)
         return 1
 
 

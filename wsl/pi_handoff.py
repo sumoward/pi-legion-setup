@@ -172,6 +172,7 @@ class Job:
                 raise ValueError("test requires a nonempty operator-specified argv")
             record = handoff(state["id"], stage, revision, owner, summary)
             log = logs / f"{state['id']}-{stage}-r{revision}.log"
+            instructions = f"Task specification:\n{state['purpose']}\n\nStage assignment:\n{summary}"
             record["logFile"] = str(log)
             stages[stage] = record
             state["status"] = "running"
@@ -183,7 +184,7 @@ class Job:
                 if stage == "build":
                     tree = state["worktrees"]["worker1"]
                     prompt = ("Implement and test in /workspace only. Leave changes for the operator to commit. "
-                              f"Never access secrets, push, merge or publish.\n{summary}")
+                              f"Never access secrets, push, merge or publish.\n{instructions}")
                     rc = self.run(runner, profile, stage, tree, out, prompt, lease=lease)
                     if rc == 0 and (git(tree, "rev-parse", "HEAD") == git(self.repo, "rev-parse", "HEAD")
                                     and not git(tree, "status", "--porcelain")):
@@ -194,11 +195,11 @@ class Job:
                         tree = Path(root) / "tree"
                         git(self.repo, "worktree", "add", "--detach", str(tree), sha)
                         try:
-                            prompt = f"Plan only. Give a concise implementation and test handoff.\n{summary}"
+                            prompt = f"Plan only. Give a concise implementation and test handoff.\n{instructions}"
                             if stage == "review":
                                 prompt = (f"Independently review {pinned['base']}..{sha}. Cite findings and evidence. "
                                           f"End with {REVIEW_PASS} on its own line only if acceptable; otherwise "
-                                          f"end with REVIEW: FAIL.\n{summary}")
+                                          f"end with REVIEW: FAIL.\n{instructions}")
                             rc = self.run(runner, profile, stage, tree, out, prompt, test_argv, lease=lease)
                             if stage == "test" and (git(tree, "rev-parse", "HEAD") != sha or
                                                    git(tree, "status", "--porcelain", "-uno")):

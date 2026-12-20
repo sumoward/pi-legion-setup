@@ -43,7 +43,8 @@ if mode == "--check":
 if mode == "--test-only":
     sys.exit(0 if subprocess.run(json.loads(args[0])).returncode == 0 else 65)
 role = args[1]
-sys.stdin.read()
+prompt = sys.stdin.read()
+assert "Task specification:\nFixture\n\nStage assignment:\n" in prompt
 if role == "worker1":
     assert "--lead-strict" not in args
     pathlib.Path("candidate.txt").write_text("expected\n")

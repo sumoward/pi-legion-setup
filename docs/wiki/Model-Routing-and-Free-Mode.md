@@ -26,6 +26,10 @@ The [backend profile runbook](https://github.com/sumoward/pi-legion-setup/blob/m
 
 From a trusted WSL worktree, follow the prerequisites and smoke test for `python3 wsl/pi_local.py basalt --smoke` (or `ollama --smoke` for the rollback profile). The launcher uses an isolated network namespace and a bridge to the selected loopback model endpoint; it refuses to fall back to an unrestricted launch. The WSL sandbox, not the stock hook or budget, supplies the network boundary. Prompt 9's live profile switch and sandbox acceptance were not run.
 
+### Resident Profiles for Local Jobs
+
+Merged wall, queue and GitHub dispatch paths use the checked resident profile, not the legacy interactive fallback chain. Basalt is the default; select Ollama explicitly when it is the approved resident backend. `pi_local.py <profile> --check` checks readiness without switching engines; an unavailable profile holds the job instead of falling back. Basalt’s relay sends a per-pane affinity key, but real slot and prefix-cache reuse still need evidence. The [reviewer role template](https://github.com/sumoward/pi-legion-setup/blob/main/config/pi-roles.example.json) is an opt-in example, not installed automatically. These efficiency changes are mock-tested only.
+
 ## 3. 12 GB VRAM Discipline & Admission Guard
 
 One Windows native Ollama (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) serves both Windows Pi and WSL2 Pi over mirrored networking.

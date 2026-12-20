@@ -21,6 +21,13 @@ Key engineering and multi-agent lessons learned while building and operating **P
 - **Rehearse the restore before migrating.** Save configuration and artifact versions, restore into a disposable profile, then change one component and repeat the same benchmark corpus. Keep a working rollback path independent of the new default.
 - **Give trials and telemetry explicit boundaries.** Stage pinned trial artifacts, scope a trial to one pane, and mark missing throughput or tool metrics as unavailable rather than zero. Estimated API savings are not billing evidence.
 
+## Lessons From the Efficiency Work
+
+- **Measure what happened, not what a fixture predicts.** Keep queue wait and readiness separate from inference; unknown timing or cost is not zero. Synthetic replay checks repeatable behavior, not real throughput or cache savings.
+- **Make a healthy system a no-op.** Confirm residency before starting or switching an engine, back up before mutation, and measure readiness milestones separately. Check cache reuse using actual slot metrics rather than elapsed time.
+- **Skip redundant work without dropping evidence.** Deduplicate audio before upload and use metadata for routine refresh. Capture fresh output for a dispatch receipt; stale text is not confirmation.
+- **Give operators ownership of recovery.** Count leases rather than idle panes, hold jobs when their local profile is unavailable, and retain worktrees and logs. Retry only known pre-delivery failures on idempotent jobs; investigate ambiguous outcomes before resubmitting.
+
 ## Related Pages
 
 - [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]

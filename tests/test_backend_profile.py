@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from scripts import backend_profile as profile
 
@@ -97,6 +98,22 @@ class BackendProfileTest(unittest.TestCase):
         self.assertEqual(profile.switch(io, "basalt"), 2)
         self.assertNotIn(("start", "basalt"), io.events)
         self.assertEqual(io.events[-1], ("active", "ollama"))
+
+    def test_interrupt_restores_ollama_and_whisper_before_propagating(self):
+        io = FakeLegion()
+        start = io.start
+
+        def interrupt_basalt(engine):
+            if engine == "basalt":
+                self.assertFalse(any(io.procs.values()))
+                raise KeyboardInterrupt
+            start(engine)
+
+        with patch.object(io, "start", side_effect=interrupt_basalt):
+            with self.assertRaises(KeyboardInterrupt):
+                profile.switch(io, "basalt")
+        self.assertEqual(io.events[-1], ("active", "ollama"))
+        self.assertTrue(io.procs["whisper"])
 
     def test_unknown_listener_fails_before_mutating_or_rolling_back(self):
         io = FakeLegion()

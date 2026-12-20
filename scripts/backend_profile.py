@@ -147,11 +147,18 @@ def switch(io, profile):
     io.record("before", requested=profile, processes=io.snapshot(), **io.gpu())
     try:
         switch_to(io, profile)
-    except (SwitchError, *OPERATION_ERRORS) as exc:
+    except BaseException as exc:
         if profile != "basalt":
             raise
         io.record("rollback", reason=str(exc), target="ollama")
-        switch_to(io, "ollama")
+        try:
+            switch_to(io, "ollama")
+        except BaseException as recovery_error:
+            if not isinstance(exc, (SwitchError, *OPERATION_ERRORS)):
+                raise exc from recovery_error
+            raise
+        if not isinstance(exc, (SwitchError, *OPERATION_ERRORS)):
+            raise
         return 2
     return 0
 

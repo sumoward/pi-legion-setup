@@ -322,6 +322,11 @@ class T(unittest.TestCase):
         self.assertEqual(out['blocked'], [])
         self.assertTrue(any('invalid pending' in w
                             for w in out['warnings']))
+        # Older malformed rival must not be previewed as next.
+        older_bad = dict(malformed, createdAt='2026-12-20T18:00:00Z')
+        out = self.build(queue_files=[('queued/a.json', valid),
+                                      ('queued/b.json', older_bad)])
+        self.assertEqual(out['nextQueued']['title'], 'Target')
         # Completed ID: differing pending copies are duplicates, not
         # an actionable conflict.
         out = self.build(queue_files=[
@@ -331,6 +336,14 @@ class T(unittest.TestCase):
         self.assertEqual(out['blocked'], [])
         self.assertTrue(all('held' not in i
                             for i in out['queue']['queued']))
+        # Older completed-ID duplicate ahead of valid work is not next.
+        out = self.build(queue_files=[
+            ('done/target.json', {'id': 'target', 'title': 'Done'}),
+            ('queued/a.json', dict(valid, id='target',
+                                   createdAt='2026-12-20T18:00:00Z')),
+            ('queued/b.json', {'id': 'fresh', 'title': 'Fresh',
+                               'createdAt': '2026-12-20T20:00:00Z'})])
+        self.assertEqual(out['nextQueued']['id'], 'fresh')
 
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',

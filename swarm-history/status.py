@@ -469,6 +469,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                     for _, data, _ in raw_by_state[state]}
     existing_ids.discard("")
     groups = {}
+    dispatchable = set()
     for path, data, item in raw_by_state["queued"]:
         key = _norm_id(data.get("id"))
         if not key or key in existing_ids:
@@ -481,6 +482,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                    if not k.startswith("_")
                    and k not in {"result", "attempts", "cancel"}}
         payload["id"] = key
+        dispatchable.add(id(item))
         groups.setdefault(key, []).append((payload, item))
     for entries in groups.values():
         if any(payload != entries[0][0] for payload, _ in entries[1:]):
@@ -513,7 +515,11 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
     # live work behind a long tail of older claimed entries.
     current_tasks.sort(key=lambda t: t["updatedAt"], reverse=True)
     current = current_tasks[0] if current_tasks else None
-    waiting = [i for i in queue["queued"] if not i.get("held")]
+    # nextQueued only from drops the supervisor would dispatch:
+    # valid pending metadata, no claimed/finished duplicate ID, and
+    # no live hold. Malformed/duplicate drops stay in the inventory.
+    waiting = [i for i in queue["queued"]
+               if id(i) in dispatchable and not i.get("held")]
     next_queued = min(waiting, key=lambda i: i["createdAt"]) if waiting else None
 
     def blocked_job_reason(job):

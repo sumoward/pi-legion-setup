@@ -14,6 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTest(unittest.TestCase):
+    def test_wsl_upgrade_checks_and_installs_supervisor_before_wrappers(self):
+        launcher = (ROOT / "scripts/04-tmux-launcher.ps1").read_text(encoding="utf-8-sig")
+        before_wrappers = launcher.split("$filesToDeploy = @(", 1)[0]
+        self.assertIn("test -x /usr/bin/bwrap && test -x /usr/bin/socat", before_wrappers)
+        self.assertIn('"supervisor/pi_supervisor.py"', before_wrappers)
+        self.assertIn("install -m 0644", before_wrappers)
+        self.assertIn("throw \"Failed to deploy $target\"", before_wrappers)
+
     def test_linux_check_and_setup_require_python_for_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

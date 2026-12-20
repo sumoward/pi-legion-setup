@@ -40,6 +40,22 @@ function Convert-ToWslMountPath {
     throw "Cannot convert path to WSL mount path: $WinPath"
 }
 
+& wsl -d $distro -e bash -c 'test -x /usr/bin/bwrap && test -x /usr/bin/socat && command -v python3 >/dev/null'
+if ($LASTEXITCODE -ne 0) {
+    throw "Local isolation requires python3, bubblewrap and socat in WSL. Run scripts/03-wsl-pi-tmux-ssh.ps1 first."
+}
+
+$localFiles = @("wsl/pi_local.py", "supervisor/pi_supervisor.py", "config/models.basalt.example.json")
+foreach ($file in $localFiles) {
+    $src = Convert-ToWslMountPath (Join-Path $RepoRoot $file)
+    $directory = $file.Split('/')[0]
+    $target = "~/.local/share/pi-swarm/$file"
+    & wsl -d $distro -e bash -c "mkdir -p ~/.local/share/pi-swarm/$directory && install -m 0644 '$src' $target"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to deploy $target"
+    }
+}
+
 # 1. Deploy executable bash scripts (LF, no BOM, bash -n verified)
 $filesToDeploy = @(
     @{ Src = (Join-Path $RepoRoot "wsl\pi-swarm.sh");             Dst = "~/pi-swarm.sh" },
@@ -59,22 +75,6 @@ foreach ($item in $filesToDeploy) {
         throw "Failed to deploy or syntax-check $($item.Dst)"
     }
     Write-CheckResult -Name $item.Dst -Status "PASS" -Detail "Deployed (LF, no BOM, bash -n OK)"
-}
-
-& wsl -d $distro -e bash -c 'test -x /usr/bin/bwrap && test -x /usr/bin/socat && command -v python3 >/dev/null'
-if ($LASTEXITCODE -ne 0) {
-    throw "Local isolation requires python3, bubblewrap and socat in WSL. Run scripts/03-wsl-pi-tmux-ssh.ps1 first."
-}
-
-$localFiles = @("wsl/pi_local.py", "supervisor/pi_supervisor.py", "config/models.basalt.example.json")
-foreach ($file in $localFiles) {
-    $src = Convert-ToWslMountPath (Join-Path $RepoRoot $file)
-    $directory = $file.Split('/')[0]
-    $target = "~/.local/share/pi-swarm/$file"
-    & wsl -d $distro -e bash -c "mkdir -p ~/.local/share/pi-swarm/$directory && install -m 0644 '$src' $target"
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to deploy $target"
-    }
 }
 
 # 2. Deploy ~/.tmux.conf (fixes extended-keys warning, sets history-limit 10000, pane role border)

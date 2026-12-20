@@ -144,7 +144,7 @@ class TrialWindows(backend.Windows):
                         "trial needs 42 GiB free host RAM and 10 GiB free VRAM")
         backend.require(fields["disk_free_bytes"] >= 20 * GIB,
                         "trial needs 20 GiB free SSD space after staging the artifacts")
-        plan = json.loads(self.cli(*self.launch_args, "--plan", "--output", "json"))
+        plan = json.loads(self.cli(*self.launch_args, "--plan", "--output", "json"))["plan"]
         download = plan["download"]
         backend.require(download.get("gb") == 0 and not download.get("parts") and
                         download.get("engine_usable") is True,

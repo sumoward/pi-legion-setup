@@ -79,6 +79,24 @@ class StrataTrialTest(unittest.TestCase):
         io.stop.assert_not_called()
         io.start_trial.assert_not_called()
 
+    def test_admit_reads_pinned_cli_plan_envelope(self):
+        io = object.__new__(trial.TrialWindows)
+        io.launch_args = ("launch",)
+        io.sample = Mock(return_value={"ram_free_mib": 42 * 1024, "vram_free_mib": 10240,
+                                       "disk_free_bytes": 20 * trial.GIB})
+        io.record = Mock()
+        plan = {"download": {"gb": 0, "parts": [], "engine_usable": True}}
+        io.cli = Mock(return_value=json.dumps({"schema_version": 1, "ok": True, "plan": plan}))
+
+        io.admit()
+
+        io.cli.assert_called_once_with("launch", "--plan", "--output", "json")
+        io.record.assert_called_with("launch_plan", plan=plan)
+        plan["download"]["parts"] = ["model"]
+        io.cli.return_value = json.dumps({"schema_version": 1, "ok": True, "plan": plan})
+        with self.assertRaisesRegex(backend.SwitchError, "without downloading"):
+            io.admit()
+
     def test_listener_must_be_loopback_and_owned(self):
         io = object.__new__(backend.Windows)
         io.strata_runtime = Path("/trial/runtime")

@@ -34,7 +34,7 @@ Every pane is tagged with an immutable `tmux` user option `@pi_role` (`lead`, `w
 ## 2. Failover & Model Options (Windows + WSL2)
 
 - **Default hybrid model**: `fallback/builder` (`@erikenz/pi-model-fallback`) — `moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b` with 30-minute cooldown (`1800000` ms). Check via `/fallback` or clear via `/fallback reset`.
-- **Free Mode (`/free` or `PI_FREE_MODE=1`)**: `extensions/local-templates/free-mode.ts` forces `fallback/free` (`ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`), shows `FREE $0`, and blocks all cloud requests across 3 hook layers. Parallel Free Mode shares warm `ollama/qwen3.5:9b` (~6.1 GB VRAM) across panes to avoid 12 GB GPU swap thrashing.
+- **Free Mode (`/free` or `PI_FREE_MODE=1`)**: `extensions/local-templates/free-mode.ts` selects `fallback/free` (`ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`) and shows `FREE $0`. See [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]] for guardrail limits.
 - **Single Windows Ollama**: `OLLAMA_KEEP_ALIVE=30m`, shared with WSL2 over mirrored networking (`http://localhost:11434`).
 
 ## 3. Quick Rollback

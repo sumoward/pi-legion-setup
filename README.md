@@ -4,6 +4,8 @@ I built this because I wanted the power of several AI coding agents working in p
 
 Give it a job and a lead agent breaks it down and delegates. Workers build and review in separate git worktrees so they cannot trample each other. A shell pane runs the tests. I stay the human in charge — I approve the merge, I set the budget, and I can see exactly what each agent did and what it cost.
 
+**Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports a move to Basalt and Herdr on the Legion, with Ollama and tmux kept for rollback. Current live state is unverified. The installation steps and command examples below still describe the repository's Ollama/tmux setup; they do not reproduce the Basalt/Herdr deployment.
+
 ## Watch the swarm running
 
 ![Pi Legion Swarm — animated preview](docs/assets/swarm-animated-preview.gif)
@@ -158,7 +160,7 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 # Install non-admin Windows logon autostart (Ollama + WSL2 + tmux swarm + Tailscale check)
 .\scripts\install-autostart.ps1 -RunNow
 
-# Run full automated quality, syntax, bash -n, YAML, secret/Tailscale IP & Bun unit test suite
+# Run Windows repo verification (see CI checks below for the full test matrix)
 .\tests\Verify-Repo.ps1
 
 # Publish docs/wiki/*.md cleanly to GitHub Wiki
@@ -189,6 +191,23 @@ Environment overrides supported across scripts:
 
 - **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
 - **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
+
+Treat [`docs/wiki/`](docs/wiki/) as the source of truth if the published wiki lags. Publishing is a separate maintainer step; preview with `scripts/sync-wiki.ps1 -DryRun`.
+
+## Run the CI tests locally
+
+With Node.js 22, Python 3.12, and Bun 1.5.0:
+
+```bash
+npm ci
+npm run typecheck
+npm test
+npm run test:meeting
+npm run test:python
+(cd plugins/pi-swarm-voice && bun install --frozen-lockfile && bun test && bun run build)
+```
+
+These checks use local fixtures and stubs, not the Legion. See [the CI workflow](.github/workflows/ci.yml) for the syntax, encoding, config and leak scans.
 
 ## Repo Map
 

@@ -1,18 +1,18 @@
 {
-  "name": "prompt5-meeting-batch",
+  "name": "pi-legion-setup",
   "version": "1.0.0",
-  "description": "Meeting recorder with batch transcription support",
+  "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsx tests/test-runner.ts",
-    "build": "tsx build.ts",
+    "test": "vitest run",
+    "test:meeting": "npm --prefix meeting-recorder test",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src/**/*.ts"
+    "test:python": "python3 -B -m unittest discover -s tests -p test_*.py"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "tsx": "^4.19.3",
     "typescript": "^5.7.2",
-    "vitest": "^3.2.7"
+    "vitest": "^5.1.2"
   }
 }

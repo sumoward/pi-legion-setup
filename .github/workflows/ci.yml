@@ -13,6 +13,7 @@ jobs:
   verify:
     name: Static, Safety & Unit Verification
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -23,8 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          for f in wsl/*.sh supervisor/*.sh; do
-            [ -f "$f" ] || continue
+          while IFS= read -r -d '' f; do
             bash -n "$f"
             if head -c 3 "$f" | grep -q $'\xef\xbb\xbf'; then
               echo "::error file=$f::UTF-8 BOM detected"
@@ -35,7 +35,7 @@ jobs:
               fail=1
             fi
             echo "[PASS] bash -n + LF/no-BOM: $f"
-          done
+          done < <(git ls-files -z -- '*.sh')
 
           while IFS= read -r -d '' f; do
             if head -c 3 "$f" | grep -q $'\xef\xbb\xbf'; then
@@ -47,53 +47,39 @@ jobs:
               fail=1
             fi
             echo "[PASS] TS LF/no-BOM: $f"
-          done < <(find extensions plugins/pi-swarm-voice/src plugins/pi-swarm-voice/build.ts tests -type f -name '*.ts' -print0 2>/dev/null)
+          done < <(git ls-files -z -- '*.ts')
 
           exit "$fail"
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
 
       - name: Validate JSON & YAML files (no BOM)
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m pip install PyYAML==6.0.3
           python3 - <<'PY'
-          import glob, json, pathlib, sys
-          try:
-              import yaml
-          except ImportError:
-              yaml = None
+          import json, pathlib, subprocess, sys
+          import yaml
 
           fail = 0
-          for p in sorted(glob.glob("**/*.json", recursive=True)):
-              if any(seg in p.split("/") for seg in (".git", "node_modules", "quarantine")):
-                  continue
+          tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "*.json", "*.yaml", "*.yml"]).decode().split("\0")
+          for p in filter(None, tracked):
               raw = pathlib.Path(p).read_bytes()
               if raw.startswith(b"\xef\xbb\xbf"):
-                  print(f"[FAIL] BOM in JSON: {p}")
+                  print(f"[FAIL] BOM in {p}")
                   fail = 1
                   continue
               try:
-                  json.loads(raw.decode("utf-8"))
-                  print(f"[PASS] JSON: {p}")
+                  parse = json.loads if p.endswith(".json") else yaml.safe_load
+                  parse(raw.decode("utf-8"))
+                  print(f"[PASS] JSON/YAML: {p}")
               except Exception as exc:
-                  print(f"[FAIL] Invalid JSON {p}: {exc}")
+                  print(f"[FAIL] Invalid {p}: {exc}")
                   fail = 1
-
-          for pattern in ("config/*.yaml", ".github/workflows/*.yml"):
-              for p in sorted(glob.glob(pattern)):
-                  raw = pathlib.Path(p).read_bytes()
-                  if raw.startswith(b"\xef\xbb\xbf"):
-                      print(f"[FAIL] BOM in YAML: {p}")
-                      fail = 1
-                      continue
-                  if yaml is not None:
-                      try:
-                          yaml.safe_load(raw.decode("utf-8"))
-                          print(f"[PASS] YAML: {p}")
-                      except Exception as exc:
-                          print(f"[FAIL] Invalid YAML {p}: {exc}")
-                          fail = 1
-                  else:
-                      print(f"[PASS] YAML (no-BOM): {p}")
           sys.exit(fail)
           PY
 
@@ -113,7 +99,7 @@ jobs:
               ("tailscale-ip", re.compile(r"\b100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")),
           ]
           skip = {"tests/Verify-Repo.ps1", ".github/workflows/ci.yml"}
-          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          tracked = list(filter(None, subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")))
           hits = []
           for rel in tracked:
               if rel in skip or rel.startswith("logs/") or rel.endswith(".mp4.b64"):
@@ -126,11 +112,11 @@ jobs:
               except UnicodeDecodeError:
                   continue
               for name, pat in patterns:
-                  for m in pat.finditer(text):
-                      hits.append((rel, name, m.group(0)[:24]))
+                  if pat.search(text):
+                      hits.append((rel, name))
           if hits:
-              for rel, name, sample in hits:
-                  print(f"[FAIL] Potential {name} in {rel}: {sample}...")
+              for rel, name in hits:
+                  print(f"[FAIL] Potential {name} in {rel}")
               sys.exit(1)
           print(f"[PASS] Secret & Tailscale IP scan clean across {len(tracked)} tracked files.")
           PY
@@ -138,14 +124,25 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.5.0'
 
-      - name: Run Pi safety extension unit tests
-        run: bun test tests/safety-templates.test.ts
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Run repository, meeting recorder & proxy tests
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run test:meeting
+          npm run test:python
 
       - name: Install, test & build pi-swarm-voice plugin
         working-directory: plugins/pi-swarm-voice
         run: |
           bun install --frozen-lockfile
-          bun test src/swarm.test.ts
+          bun test
           bun run build

@@ -1,5 +1,11 @@
 # Herdr Trial Plan (DHH Push Item 5 - Local Redo)
 
+This is the pre-adoption trial plan, not the current deployment guide. The
+2026-12-20 handover reports that Herdr was adopted on the Legion with tmux
+retained as fallback; current Legion state is unverified from this repo.
+See [the deployment record](BASALT-DEFAULT-2026-12-20.md). The checked-in
+`pi-swarm.sh` and setup scripts still use tmux.
+
 ## 1. Goal
 
 Test Herdr as an OPTIONAL alternative multi-agent pane manager. This trial explores whether Herdr can complement existing workflows without replacing tmux.

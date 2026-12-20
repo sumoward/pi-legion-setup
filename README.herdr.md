@@ -1,6 +1,11 @@
 # Herdr v0.9.5 Installation
 
-## Verified Files
+This page records the trial installation. The repository does not bundle the
+binary; place the verified v0.9.5 executable at `bin/herdr` before launching.
+See [the deployment record](docs/BASALT-DEFAULT-2026-12-20.md) for the handover
+status. Current Legion state is unverified.
+
+## Trial Files
 
 | File | Path |
 |------|------|
@@ -53,11 +58,12 @@ Once launched, herdr provides these pane commands:
 ./bin/herdr-launch.sh --version           # Version info
 ./bin/herdr-launch.sh                     # Start view-wall (default session)
 ./bin/herdr-launch.sh my-session          # Custom session
+./bin/herdr-launch.sh --session my-session --config ./config.toml
 ```
 
 ## Installation Location
 
-The herdr v0.9.5 binary is installed at:
+The trial installed the herdr v0.9.5 binary at:
 `/home/sumow/code/.worktrees/pi-legion-setup/prompt7b-herdr-worker1/bin/herdr`
 
 This uses only the worktree directory (isolated environment), no permission issues with main project.

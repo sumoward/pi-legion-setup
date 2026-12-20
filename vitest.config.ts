@@ -8,9 +8,6 @@ export default defineConfig({
       "tests/**/*.test.ts",
       "config/**/*.test.ts",
     ],
-    isolate: false,
-    deps: { inline: ["vitest"] },
-    setupFiles: [],
     testTimeout: 10000, // Give integration tests enough time
   },
 });

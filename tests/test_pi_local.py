@@ -1,0 +1,103 @@
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+from socketserver import ThreadingUnixStreamServer
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+from wsl import pi_local
+
+
+class FreeModeTest(unittest.TestCase):
+    def test_only_selected_provider_and_model_are_written(self):
+        for profile, (port, model) in pi_local.PROFILES.items():
+            config = pi_local.select_model(profile)
+            self.assertEqual(list(config["providers"]), [profile])
+            provider = config["providers"][profile]
+            self.assertEqual(provider["baseUrl"], f"http://127.0.0.1:{port}/v1")
+            self.assertEqual([entry["id"] for entry in provider["models"]], [model])
+            self.assertNotIn("MOONSHOT", json.dumps(config))
+
+    def test_pi_only_appears_inside_fail_closed_sandbox(self):
+        args = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                "/only/bridge", "/new/models.json", "basalt", False)
+        boundary = args.index("--")
+        self.assertIn("--unshare-all", args[:boundary])
+        self.assertIn("--disable-userns", args[:boundary])
+        self.assertIn("--clearenv", args[:boundary])
+        self.assertNotIn("/mnt/c", args[:boundary])
+        self.assertNotIn("/init", args[:boundary])
+        self.assertIn("errno.ENETUNREACH", args[boundary + 3])
+        self.assertIn("set -eu", args[boundary + 3])
+        self.assertIn("--no-extensions", args[boundary:])
+        self.assertEqual(args[-2:], ["--models", "basalt/qwen4"])
+
+    def test_relay_denies_other_endpoints_models_and_redirects(self):
+        requests = []
+
+        class Backend(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, body["model"], self.headers.get("Authorization")))
+                if body.get("redirect"):
+                    self.send_response(302)
+                    self.send_header("Location", "https://example.invalid/")
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                if not body.get("redirect"):
+                    self.wfile.write(b"data: mock\n\n")
+
+        def run(server):
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(thread.join)
+            self.addCleanup(server.shutdown)
+
+        backend = ThreadingHTTPServer(("127.0.0.1", 0), Backend)
+        run(backend)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "backend.sock"
+        run(ThreadingUnixStreamServer(str(path), pi_local.relay(backend.server_port, "qwen4")))
+
+        class SocketConnection(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.settimeout(3)
+                self.sock.connect(str(path))
+
+        def post(endpoint, model, **fields):
+            conn = SocketConnection("127.0.0.1")
+            try:
+                conn.request("POST", endpoint, json.dumps({"model": model, **fields}),
+                             {"Authorization": "not-forwarded"})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        endpoint = "/v1/chat/completions"
+        self.assertEqual(post("/api/pull", "qwen4")[0], 404)
+        self.assertEqual(post(endpoint, "cloud-model")[0], 400)
+        self.assertEqual(requests, [])
+        self.assertEqual(post(endpoint, "qwen4"), (200, b"data: mock\n\n"))
+        self.assertEqual(post(endpoint, "qwen4", redirect=True)[0], 502)
+        self.assertEqual(requests, [(endpoint, "qwen4", None)] * 2)
+
+    def test_experimental_profile_refuses_before_platform_setup(self):
+        for entry in ("wsl/pi_local.py", "scripts/backend_profile.py"):
+            result = subprocess.run([sys.executable, pi_local.ROOT / entry, "strata"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("experimental Strata is disabled", result.stderr)

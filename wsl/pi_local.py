@@ -1,0 +1,201 @@
+"""Launch a fresh Pi Free Mode session with only the selected Legion backend reachable."""
+import argparse
+import http.client
+from http.server import BaseHTTPRequestHandler
+import json
+import os
+from pathlib import Path
+import shutil
+from socketserver import ThreadingUnixStreamServer
+import subprocess
+import sys
+import tempfile
+import threading
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = {"basalt": (8080, "qwen4"), "ollama": (11434, "qwen3.5:9b")}
+
+
+class LocalRelay(ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+INSIDE = r"""
+set -eu
+port=$1
+shift
+/usr/bin/socat "TCP4-LISTEN:$port,bind=127.0.0.1,reuseaddr,fork" UNIX-CONNECT:/bridge/backend.sock &
+/usr/bin/python3 - "$port" <<'PY'
+import errno, socket, sys, time
+if {name for _, name in socket.if_nameindex()} != {"lo"}:
+    sys.exit("Free Mode refused: found an interface other than isolated loopback")
+try:
+    with socket.create_connection(("192.0.2.1", 443), timeout=1):
+        sys.exit("Free Mode refused: non-loopback connection succeeded")
+except OSError as error:
+    if error.errno != errno.ENETUNREACH:
+        sys.exit("Free Mode refused: could not prove there is no external route")
+for attempt in range(20):
+    try:
+        with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1):
+            break
+    except OSError:
+        time.sleep(0.1)
+else:
+    sys.exit("Free Mode refused: the selected loopback bridge did not start")
+print("Free Mode: isolated loopback only; external route denied", file=sys.stderr)
+PY
+exec "$@"
+"""
+
+
+def select_model(profile):
+    port, model = PROFILES[profile]
+    templates = json.loads((ROOT / "config/models.basalt.example.json").read_text(encoding="utf-8"))
+    provider = templates["providers"][profile]
+    models = [entry for entry in provider["models"] if entry["id"] == model]
+    if len(models) != 1:
+        raise ValueError("selected model missing from repository config")
+    if profile == "ollama":
+        models[0].update(contextWindow=32768, maxTokens=8192)
+    # The only credential is a local protocol placeholder, never a copied auth entry.
+    provider = {"baseUrl": f"http://127.0.0.1:{port}/v1", "api": "openai-completions",
+                "apiKey": profile, "compat": provider["compat"], "models": models}
+    return {"providers": {profile: provider}}
+
+
+def relay(port, model):
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 32 * 1024**2 or "Transfer-Encoding" in self.headers:
+                    raise ValueError
+                body = self.rfile.read(length)
+                if self.path != "/v1/chat/completions":
+                    self.send_error(404)
+                    return
+                payload = json.loads(body)
+                if not isinstance(payload, dict) or payload.get("model") != model:
+                    raise ValueError
+            except (ValueError, OSError):
+                self.send_error(400)
+                return
+            upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
+            try:
+                upstream.request("POST", "/v1/chat/completions", json.dumps(payload),
+                                 {"Content-Type": "application/json"})
+                response = upstream.getresponse()
+            except (OSError, http.client.HTTPException):
+                upstream.close()
+                self.send_error(502)
+                return
+            try:
+                if 300 <= response.status < 400:
+                    self.send_error(502)
+                    return
+                self.send_response(response.status)
+                self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
+                self.end_headers()
+                while chunk := response.read1(65536):
+                    self.wfile.write(chunk)
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                upstream.close()
+
+    return Handler
+
+
+def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke):
+    port, model = PROFILES[profile]
+    pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
+          "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
+          "--model", model, "--models", f"{profile}/{model}"]
+    if smoke:
+        pi += ["--mode", "json", "Use the bash tool to run printf 'PI_LOCAL_TOOL_OK\\n' and report its result."]
+    return [
+        bwrap, "--unshare-all", "--disable-userns", "--cap-drop", "ALL", "--new-session",
+        "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
+        "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib",
+        "--ro-bind-try", "/lib64", "/lib64", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+        "--tmpfs", "/tmp", "--dir", "/home/pi", "--dir", "/home/pi/agent",
+        "--ro-bind", str(config), "/home/pi/agent/models.json",
+        "--ro-bind", str(package), "/pi-package", "--ro-bind", str(node), "/pi-node/node",
+        "--ro-bind", str(bridge), "/bridge",
+        "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
+        "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
+        "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),
+        "--setenv", "LANG", "C.UTF-8", "--setenv", "PI_OFFLINE", "1",
+        "--", "/usr/bin/bash", "-c", INSIDE, "pi-local", str(port), *pi,
+    ]
+
+
+def launch(profile, smoke):
+    port, model = PROFILES[profile]
+    bwrap = shutil.which("bwrap", path="/usr/bin")
+    socat = shutil.which("socat", path="/usr/bin")
+    node = shutil.which("node")
+    package = Path.home() / ".npm-global/lib/node_modules/@earendil-works/pi-coding-agent"
+    workspace = Path.cwd()
+    if not all((bwrap, socat, node)) or not (package / "dist/cli.js").is_file():
+        raise ValueError("install WSL bwrap, socat, Node and Pi under ~/.npm-global first")
+    resolved = [workspace, Path(node).resolve(), package.resolve()]
+    if any(p == Path("/mnt") or p.is_relative_to("/mnt") for p in resolved):
+        raise ValueError("use native WSL paths for the workspace, Node and Pi")
+    if workspace in {Path("/"), Path.home(), Path("/home"), Path("/run"), Path("/tmp")}:
+        raise ValueError("run from a dedicated WSL worktree")
+    with tempfile.TemporaryDirectory(prefix="pi-local-", dir="/tmp") as private:
+        root = Path(private)
+        bridge = root / "bridge"
+        bridge.mkdir(mode=0o700)
+        sock = bridge / "backend.sock"
+        config = root / "models.json"
+        config.write_text(json.dumps(select_model(profile)), encoding="utf-8")
+        with LocalRelay(str(sock), relay(port, model)) as server:
+            sock.chmod(0o600)
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile, smoke)
+            try:
+                if not smoke:
+                    return subprocess.run(argv).returncode
+                result = subprocess.run(argv, stdout=subprocess.PIPE, text=True, timeout=180)
+                print(result.stdout, end="")
+                if result.returncode:
+                    return result.returncode
+                for line in result.stdout.splitlines():
+                    event = json.loads(line)
+                    if (event.get("type") == "tool_execution_end" and event.get("toolName") == "bash"
+                            and event.get("isError") is False and any(
+                                item.get("text", "").strip() == "PI_LOCAL_TOOL_OK"
+                                for item in event["result"]["content"])):
+                        return 0
+                raise ValueError("selected model did not complete the Pi bash tool smoke")
+            finally:
+                server.shutdown()
+                worker.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", nargs="?", choices=("basalt", "ollama", "strata"), default="basalt")
+    parser.add_argument("--smoke", action="store_true", help="run a noninteractive Pi tool-call check")
+    args = parser.parse_args()
+    if args.profile == "strata":
+        parser.error("experimental Strata is disabled (Prompt 10); no launch performed")
+    try:
+        return launch(args.profile, args.smoke)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Free Mode refused: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

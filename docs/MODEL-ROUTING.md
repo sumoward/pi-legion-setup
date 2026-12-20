@@ -40,6 +40,8 @@ Because `qwen3.8:27b` (~17 GB) evicts `qwen3.5:9b` (~6.1 GB) from the 12 GB RTX 
 
 ## 4. Free Mode (`/free`) & Budget Enforcement
 
+For fail-closed local-only Pi, use the [backend profile and isolated WSL launch](BACKEND-PROFILE-RUNBOOK.md). This section describes the legacy routing and budget hooks, not that isolation boundary.
+
 - **`/free` (`extensions/local-templates/free-mode.ts`)**: Selects the local-only fallback, displays a `FREE $0` badge, and logs `$0` turns to `~/.pi/agent/free-mode-cost.jsonl`. Headless/swarm runs activate it via `PI_FREE_MODE=1`. See [Free Mode limits](wiki/Model-Routing-and-Free-Mode.md#2-free-mode-free); the hooks are not a network boundary.
 - **Shared Per-Task Budget Cap (`extensions/local-templates/damage-control.ts`)**:
   - Default hybrid cap: **`$0.50` per task** (`PI_BUDGET_CAP_USD=0.50`).

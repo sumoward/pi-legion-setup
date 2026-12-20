@@ -5,6 +5,12 @@ function readExample(name: string) {
   return JSON.parse(readFileSync(new URL(name, import.meta.url), "utf8"));
 }
 
+test("installed WSL template supports the same Basalt model used for autostart", () => {
+  const { providers } = readExample("./models.wsl.json");
+  const example = readExample("./models.basalt.example.json").providers.basalt;
+  expect(providers.basalt).toEqual(example);
+});
+
 test("Basalt example preserves the Pi model field types and selects a loopback model", () => {
   const { providers } = readExample("./models.basalt.example.json");
   const { defaultProvider, defaultModel } = readExample("./settings.basalt.example.json");

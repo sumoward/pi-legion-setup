@@ -15,6 +15,8 @@ Automatically brings up Brian's entire Pi Legion bench when signing in to Window
 
 Requires Windows Python 3.10+ (`py -3`) and an already-provisioned backend. Prefers a per-user Scheduled Task (`PiLegionAutostart`, `RunLevel=Limited`, 15-second logon delay, runs on battery too). Automatically falls back to the user Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PiLegionAutostart.lnk`) if Task Scheduler is restricted. Use `-BackendProfile ollama` instead for an Ollama installation.
 
+If an existing WSL Pi configuration predates Basalt support, back it up and merge the `providers.basalt` entry from [the WSL model template](../config/models.wsl.json) into `~/.pi/agent/models.json` before starting new Basalt wall panes.
+
 ```powershell
 # Install and run immediately to verify
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -RunNow

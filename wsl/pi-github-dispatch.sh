@@ -13,7 +13,7 @@ export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 TARGET_REPO="${PI_TARGET_REPO:-${GITHUB_REPOSITORY:-}}"
 RAW_TASK_ID="${PI_TASK_ID:-dispatch-$(date +%Y%m%d-%H%M%S)}"
 PROFILE="${PI_LOCAL_PROFILE:-basalt}"
-LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_local.py}"
+LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")/pi_local.py}"
 if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
   LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
 fi
@@ -27,11 +27,8 @@ case "${PI_MODEL:-}" in
   basalt/qwen4|ollama/qwen3.5:9b) PROFILE="${PI_MODEL%%/*}" ;;
   *) echo "Held: use PI_LOCAL_PROFILE=basalt or ollama; no model fallback." >&2; exit 69 ;;
 esac
-if [[ "$PROFILE" != basalt && "$PROFILE" != ollama ]] || [[ ! -f "$LOCAL_RUNNER" ]]; then
-  echo "Held: an explicit basalt or ollama profile and installed local runner are required." >&2
-  exit 69
-fi
 MODEL="local/$PROFILE"
+unset MOONSHOT_API_KEY MISTRAL_API_KEY
 
 if [[ -z "$TARGET_REPO" || ! "$TARGET_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "[ERROR] Invalid or missing PI_TARGET_REPO: '$TARGET_REPO' (expected owner/repo)." >&2
@@ -41,6 +38,11 @@ fi
 if [[ -z "$PROMPT" ]]; then
   echo "[ERROR] PI_PROMPT is empty." >&2
   exit 1
+fi
+
+if [[ "$PROFILE" != basalt && "$PROFILE" != ollama ]] || [[ ! -f "$LOCAL_RUNNER" ]]; then
+  echo "Held: an explicit basalt or ollama profile and installed local runner are required." >&2
+  exit 69
 fi
 
 # Cross-repo PAT check: default GITHUB_TOKEN only has write access to DISPATCH_REPO
@@ -169,7 +171,7 @@ echo "[DISPATCH] Running Pi ($MODEL)..."
 PI_EXIT=0
 (
   cd "$WT_DIR"
-  unset MOONSHOT_API_KEY MISTRAL_API_KEY GH_TOKEN PI_DISPATCH_GH_TOKEN GIT_ASKPASS
+  unset GH_TOKEN PI_DISPATCH_GH_TOKEN GIT_ASKPASS
   printf '%s\n' "$PROMPT" | python3 "$LOCAL_RUNNER" "$PROFILE" --headless
 ) > "$LOG_FILE" 2>&1 || PI_EXIT=$?
 

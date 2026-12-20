@@ -18,7 +18,7 @@ LOG_DIR="${PI_LOG_DIR:-$HOME/pi-logs}"
 QUEUE_DIR="${PI_QUEUE_DIR:-$HOME/pi-queue}"
 
 LOCAL_PROFILE="${PI_LOCAL_PROFILE:-basalt}"
-LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_local.py}"
+LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")/pi_local.py}"
 if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
   LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
 fi

@@ -163,7 +163,8 @@ if [ -f "$HOME/.ssh/authorized_keys" ]; then
   KEY_COUNT="${KEY_COUNT:-0}"
 fi
 echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
-echo "SUPERVISOR_TIMER=$(systemctl is-active pi-supervisor.timer 2>/dev/null || echo inactive)"
+TIMER_STATE="$(systemctl --user is-active pi-supervisor.timer 2>/dev/null)" || TIMER_STATE="inactive"
+echo "SUPERVISOR_TIMER=$TIMER_STATE"
 echo "GH_RUNNER=$(systemctl is-active actions.runner.sumoward-pi-legion-setup.legion-wsl.service 2>/dev/null || echo inactive)"
 
 # Warn on any stale running/planning .swarm jobs (>60m without update)

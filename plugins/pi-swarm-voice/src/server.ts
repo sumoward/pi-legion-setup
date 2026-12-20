@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
+import { RefreshCache } from "./refresh-cache.ts";
 import { parseVoiceCommand } from "./voice.ts";
 export { parseVoiceCommand, postAudioToTranscription } from "./voice.ts";
 
@@ -19,7 +20,7 @@ const RESOURCE_MIME = "text/html;profile=mcp-app";
 export type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
 export type ConnectionMode = "local-wsl" | "ssh-tailscale";
 export type DispatchStatus = "queued" | "sent" | "confirmed" | "sent_unconfirmed" | "failed";
-export type PaneActivityStatus = "busy" | "idle" | "error" | "offline";
+export type PaneActivityStatus = "busy" | "idle" | "error" | "offline" | "unknown";
 
 export interface ConnectionSettings {
   mode: ConnectionMode;
@@ -247,6 +248,7 @@ function parseArgs(): { dataDir: string; htmlPath: string } {
 
 const { dataDir, htmlPath } = parseArgs();
 const stateFile = path.join(dataDir, "state.json");
+const snapshotCache = new RefreshCache<Awaited<ReturnType<typeof buildFullSnapshot>>>();
 
 function defaultSettings(): ConnectionSettings {
   return {
@@ -316,6 +318,7 @@ function saveState(state: PersistedState): void {
   const tmp = `${stateFile}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf-8");
   fs.renameSync(tmp, stateFile);
+  snapshotCache.invalidate();
 }
 
 function cleanStr(v: unknown): string {
@@ -859,7 +862,10 @@ function buildMergeCommands(taskId: string, repo: string, b1: string, b2: string
   return lines.join("\n");
 }
 
-async function captureSwarmFromRemote(settings: ConnectionSettings): Promise<{
+export async function captureSwarmFromRemote(
+  settings: ConnectionSettings,
+  { includePaneContent = true, run = runRemoteBash } = {},
+): Promise<{
   connected: boolean;
   sessionRunning: boolean;
   connectionError: string;
@@ -899,7 +905,7 @@ else
     pane_id="$(resolve_role_pane "$SESSION" "$role" || true)"
     if [ -n "$pane_id" ]; then
       echo "$DELIM:PANE_START:$role:$pane_id"
-      tmux capture-pane -t "$pane_id" -p -S -200 2>/dev/null || true
+      ${includePaneContent ? 'tmux capture-pane -t "$pane_id" -p -S -200 2>/dev/null || true' : ":"}
       echo "$DELIM:PANE_END:$role"
     fi
   done
@@ -930,7 +936,7 @@ fi
 echo "$DELIM:WORKTREES_END"
 `;
 
-  const res = await runRemoteBash(settings, script, 10000);
+  const res = await run(settings, script, 10000);
   const emptyPanes = (): PaneSnapshot[] =>
     ALL_ROLES.map((role) => ({
       role,
@@ -1147,7 +1153,13 @@ echo "$DELIM:WORKTREES_END"
       lineEnd !== -1 && endIdx !== -1 ? out.slice(lineEnd + 1, endIdx) : "";
     const cleaned = stripAnsi(rawContent).replace(/\n+$/, "");
     const meta = metaMap.get(paneId);
-    const analysis = analyzePaneContent(role, true, cleaned, meta?.cmd || "", capturedAt);
+    const analysis = includePaneContent
+      ? analyzePaneContent(role, true, cleaned, meta?.cmd || "", capturedAt)
+      : {
+          busyStatus: "unknown" as const, contextPct: null, contextLabel: "", parsedModel: "",
+          parsedCostUsd: null, hasSpinner: false, hasError: false, errorSnippet: "",
+          lastChangeAt: "", busyDurationSec: 0,
+        };
     if (role === "lead") leadBusySec = analysis.busyDurationSec;
 
     return {
@@ -1234,10 +1246,12 @@ echo "$DELIM:WORKTREES_END"
   };
 }
 
-async function buildFullSnapshot(extra?: Record<string, unknown>) {
-  const state = loadState();
+async function buildFullSnapshot(
+  extra?: Record<string, unknown>,
+  { includePaneContent = true, state = loadState() } = {},
+) {
   const [remote, ollama] = await Promise.all([
-    captureSwarmFromRemote(state.settings),
+    captureSwarmFromRemote(state.settings, { includePaneContent }),
     fetchOllamaStatus(state.settings.ollamaUrl),
   ]);
 
@@ -1247,7 +1261,10 @@ async function buildFullSnapshot(extra?: Record<string, unknown>) {
 
   return {
     capturedAt: remote.capturedAt,
-    snapshotNote: "Point-in-time tmux pane snapshots (not a live terminal stream).",
+    snapshotNote: includePaneContent
+      ? "Point-in-time tmux pane snapshots (not a live terminal stream)."
+      : "Metadata only; use Refresh Wall for pane output.",
+    includePaneContent,
     settings: state.settings,
     connected: remote.connected,
     sessionRunning: remote.sessionRunning,
@@ -1266,6 +1283,64 @@ async function buildFullSnapshot(extra?: Record<string, unknown>) {
     wtTabsCommand: buildWindowsTerminalCommand(state.settings, "tabs"),
     ...(extra || {}),
   };
+}
+
+function refreshSnapshot(includePaneContent = true) {
+  const state = loadState();
+  const key = JSON.stringify([state.settings, includePaneContent]);
+  return snapshotCache.read(key, () => buildFullSnapshot(undefined, { includePaneContent, state }));
+}
+
+export async function dispatchWithReceipt(
+  settings: ConnectionSettings, target: TargetRole, task: string, model: string, run = runRemoteBash,
+) {
+  const session = settings.tmuxSession || "pi";
+  const needsModelSwitch = model !== "keep" && target !== "shell";
+  const verifyDelim = "__VERIFY_PANE_7E2C__";
+  const dispatchScript = `
+set -euo pipefail
+SESSION=${bashSingleQuote(session)}
+ROLE=${bashSingleQuote(target)}
+TASK=${bashSingleQuote(task)}
+MODEL=${bashSingleQuote(model)}
+${bashResolveRolePaneFunc()}
+
+if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+  echo "ERR_NO_SESSION:tmux session '$SESSION' is not running"
+  exit 10
+fi
+
+PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
+
+if [ -z "$PANE_ID" ]; then
+  echo "ERR_NO_PANE:Role pane '$ROLE' not found in tmux session '$SESSION'"
+  exit 11
+fi
+
+BEFORE_HASH="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null | sha256sum | awk '{print $1}')"
+
+${
+  needsModelSwitch
+    ? `tmux send-keys -t "$PANE_ID" -l "/model $MODEL"
+tmux send-keys -t "$PANE_ID" Enter
+sleep 0.35`
+    : ""
+}
+
+tmux send-keys -t "$PANE_ID" -l "$TASK"
+tmux send-keys -t "$PANE_ID" Enter
+echo "SENT_OK:$PANE_ID"
+
+sleep 0.6
+AFTER_CONTENT="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null)" || exit 0
+AFTER_HASH="$(printf '%s' "$AFTER_CONTENT" | sha256sum | awk '{print $1}')"
+echo "HASH_BEFORE:$BEFORE_HASH"
+echo "HASH_AFTER:$AFTER_HASH"
+echo "${verifyDelim}"
+printf '%s\n' "$AFTER_CONTENT" | tail -n 25
+`;
+  const res = await snapshotCache.mutate(() => run(settings, dispatchScript, 12000));
+  return { res, verifyDelim };
 }
 
 function summarizeSnapshotText(snap: Awaited<ReturnType<typeof buildFullSnapshot>>): string {
@@ -1291,7 +1366,7 @@ function summarizeSnapshotText(snap: Awaited<ReturnType<typeof buildFullSnapshot
   const foundPanes = snap.panes.filter((p) => p.found);
   if (foundPanes.length > 0) {
     lines.push(
-      `Panes captured (${foundPanes.length}/${snap.panes.length}): ${foundPanes
+      `Panes ${snap.includePaneContent ? "captured" : "listed"} (${foundPanes.length}/${snap.panes.length}): ${foundPanes
         .map(
           (p) =>
             `${p.role}(${p.paneId}:${p.busyStatus}${p.contextLabel ? ` ${p.contextLabel}` : ""})`
@@ -1398,7 +1473,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         "Capture point-in-time tmux pane snapshots for lead, worker1, worker2, and shell, plus Windows Ollama VRAM status, git worktrees, and dispatch log.",
       inputSchema: {
         type: "object",
-        properties: {},
+        properties: {
+          includePaneContent: { type: "boolean", description: "Capture pane history (default true)." },
+        },
       },
       _meta: {
         ui: {
@@ -1631,7 +1708,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   if (name === "open_swarm_dashboard") {
     const initialTab = cleanStr(args.tab) || "wall";
-    const snapshot = await buildFullSnapshot({ initialTab });
+    const snapshot = { ...await refreshSnapshot(), initialTab };
     return {
       content: [{ type: "text", text: summarizeSnapshotText(snapshot) }],
       structuredContent: snapshot,
@@ -1639,7 +1716,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   if (name === "get_swarm_snapshot") {
-    const snapshot = await buildFullSnapshot();
+    const snapshot = await refreshSnapshot(args.includePaneContent !== false);
     return {
       content: [{ type: "text", text: summarizeSnapshotText(snapshot) }],
       structuredContent: snapshot,
@@ -1708,54 +1785,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (state.dispatches.length > 100) state.dispatches = state.dispatches.slice(0, 100);
     saveState(state);
 
-    // Execute dispatch + capture target pane for honest confirmation
-    const session = state.settings.tmuxSession || "pi";
-    const needsModelSwitch = model !== "keep" && target !== "shell";
-    const verifyDelim = "__VERIFY_PANE_7E2C__";
-    const dispatchScript = `
-set -euo pipefail
-SESSION=${bashSingleQuote(session)}
-ROLE=${bashSingleQuote(target)}
-TASK=${bashSingleQuote(task)}
-MODEL=${bashSingleQuote(model)}
-${bashResolveRolePaneFunc()}
-
-if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-  echo "ERR_NO_SESSION:tmux session '$SESSION' is not running"
-  exit 10
-fi
-
-PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
-
-if [ -z "$PANE_ID" ]; then
-  echo "ERR_NO_PANE:Role pane '$ROLE' not found in tmux session '$SESSION'"
-  exit 11
-fi
-
-BEFORE_HASH="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null | sha256sum | awk '{print $1}')"
-
-${
-  needsModelSwitch
-    ? `tmux send-keys -t "$PANE_ID" -l "/model $MODEL"
-tmux send-keys -t "$PANE_ID" Enter
-sleep 0.35`
-    : ""
-}
-
-tmux send-keys -t "$PANE_ID" -l "$TASK"
-tmux send-keys -t "$PANE_ID" Enter
-echo "SENT_OK:$PANE_ID"
-
-sleep 0.6
-AFTER_CONTENT="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null || true)"
-AFTER_HASH="$(printf '%s' "$AFTER_CONTENT" | sha256sum | awk '{print $1}')"
-echo "HASH_BEFORE:$BEFORE_HASH"
-echo "HASH_AFTER:$AFTER_HASH"
-echo "${verifyDelim}"
-printf '%s\n' "$AFTER_CONTENT" | tail -n 25
-`;
-
-    const res = await runRemoteBash(state.settings, dispatchScript, 12000);
+    const { res, verifyDelim } = await dispatchWithReceipt(state.settings, target, task, model);
     entry.updatedAt = new Date().toISOString();
 
     if (!res.ok) {
@@ -1899,7 +1929,7 @@ ${w2Kickoff ? `~/pi-swarm.sh delegate worker2 ${bashSingleQuote(w2Kickoff)} "$TA
 ${shellKickoff ? `~/pi-swarm.sh delegate shell ${bashSingleQuote(shellKickoff)} "$TASK_ID"\necho "SHELL_DELEGATED_OK"` : ""}
 `;
 
-    const res = await runRemoteBash(state.settings, swarmScript, 30000);
+    const res = await snapshotCache.mutate(() => runRemoteBash(state.settings, swarmScript, 30000));
     entry.updatedAt = new Date().toISOString();
 
     if (!res.ok) {
@@ -2063,7 +2093,7 @@ echo "NEW_PROJECT_OK:$SCOPE:$TARGET_DIR"
       };
     }
 
-    const res = await runRemoteBash(state.settings, script, 18000);
+    const res = await snapshotCache.mutate(() => runRemoteBash(state.settings, script, 18000));
     const snapshot = await buildFullSnapshot({
       lastControlResult: {
         action,
@@ -2147,6 +2177,7 @@ echo "NEW_PROJECT_OK:$SCOPE:$TARGET_DIR"
       });
       proc.unref();
       launched = true;
+      snapshotCache.invalidate();
     } catch (err) {
       launchError = err instanceof Error ? err.message : String(err);
     }
@@ -2329,7 +2360,7 @@ echo "META:$META"
 echo "${delim}"
 tmux capture-pane -t "$PANE_ID" -p -S -${lines} 2>/dev/null || true
 `;
-    const res = await runRemoteBash(state.settings, script, 6000);
+    const res = await snapshotCache.mutate(() => runRemoteBash(state.settings, script, 6000));
     const latencyMs = Date.now() - t0;
     const capturedAt = new Date().toISOString();
 

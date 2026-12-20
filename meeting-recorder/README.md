@@ -10,8 +10,8 @@ Meeting + batch transcription against the local Whisper service. No cloud, no au
    Connection and HTTP errors throw. There is no simulation or mock fallback in production code.
 2. `OutputFormatter` produces Markdown, plain text, and proper SRT
    (`HH:MM:SS,mmm --> HH:MM:SS,mmm` cues, no WEBVTT header) from the word timestamps.
-3. `BatchProcessor` scans watch folders, filters by audio extension, transcribes each file,
-   and deduplicates transcript results by content hash (`HashDedupeQueue`).
+3. `BatchProcessor` scans watch folders and filters by audio extension. When enabled,
+   content-hash deduplication skips repeated clips before uploading to Whisper.
    When calling `MeetingRecorderSystem`, set `MEETING_HASH_DEDUPE_ENABLED=true` to enable
    deduplication. A failed transcription rejects the batch rather than reporting partial success.
 4. `ActionItemExtractor` extracts action items for human review; nothing is sent automatically.

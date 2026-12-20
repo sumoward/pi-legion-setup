@@ -38,12 +38,20 @@ export class WhisperProcessor {
   }
 
   async processFile(filePath: string): Promise<WhisperTranscriptResult> {
+    const { fileBuffer, hash } = await this.readAndHashFile(filePath);
+    return this.processBuffer(fileBuffer, path.basename(filePath), hash);
+  }
+
+  async readAndHashFile(filePath: string) {
     const fileBuffer = await fs.readFile(filePath);
     if (fileBuffer.length === 0) throw new Error(`File is empty: ${filePath}`);
     const hash = crypto.createHash("md5").update(fileBuffer).digest("hex");
+    return { fileBuffer, hash };
+  }
 
+  async processBuffer(fileBuffer: Buffer<ArrayBuffer>, filename: string, hash: string): Promise<WhisperTranscriptResult> {
     const form = new FormData();
-    form.append("file", new Blob([fileBuffer]), path.basename(filePath));
+    form.append("file", new Blob([fileBuffer]), filename);
     form.append("model", WHISPER_MODEL);
     form.append("response_format", "verbose_json");
     form.append("timestamp_granularities[]", "word");

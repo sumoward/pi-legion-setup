@@ -41,14 +41,13 @@ export class BatchProcessor {
         const fullPath = join(dir, name);
         const stat = await fs.stat(fullPath).catch(() => null);
         if (!stat?.isFile()) continue;
-        const transcript = await this.whisper.processFile(fullPath);
-        if (this.dedupe) {
-          if (batchHashes.has(transcript.hash) || await this.dedupe.isDuplicate(transcript.hash)) {
-            result.skippedDuplicates++;
-            continue;
-          }
-          batchHashes.add(transcript.hash);
+        const { fileBuffer, hash } = await this.whisper.readAndHashFile(fullPath);
+        if (this.dedupe && (batchHashes.has(hash) || await this.dedupe.isDuplicate(hash))) {
+          result.skippedDuplicates++;
+          continue;
         }
+        const transcript = await this.whisper.processBuffer(fileBuffer, name, hash);
+        if (this.dedupe) batchHashes.add(hash);
         result.processedFiles++;
         result.totalDuration += transcript.duration;
         result.transcripts.push(transcript);

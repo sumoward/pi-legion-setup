@@ -24,6 +24,8 @@ import subprocess
 import json
 import os
 import re
+import sys
+import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +34,10 @@ SCHEMA_VERSION = 1
 QUEUE_STATES = ("queued", "claimed", "done", "failed", "cancelled",
                 "duplicates", "rejected")
 MAX_ITEMS = 50
+# HTTP bounds: a tailnet peer must not be able to occupy unbounded
+# worker threads with slow/partial requests.
+MAX_WORKERS = 16
+READ_TIMEOUT_SECONDS = 10
 
 _SECRET = re.compile(
     r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|'''
@@ -121,6 +127,20 @@ def _ts(value, fallback=""):
     return fallback
 
 
+def _claim_handoff(state, data):
+    """Sanitized handoff from a live claim, or None.
+
+    The supervisor stores the in-flight build handoff under
+    ``_claim.handoff`` (beside the lease token, which is never
+    emitted); only the allowlisted handoff fields leave here.
+    """
+    if state != "claimed":
+        return None
+    claim = data.get("_claim") if isinstance(data.get("_claim"), dict) else {}
+    record = claim.get("handoff") if isinstance(claim.get("handoff"), dict) else None
+    return _handoff(record) if record else None
+
+
 def _queue_item(state, path, data):
     attempts = data.get("attempts") if isinstance(data.get("attempts"), list) else []
     last = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
@@ -139,6 +159,7 @@ def _queue_item(state, path, data):
     if reason:
         item["reason"] = reason
     if state == "queued" and (data.get("held") is True
+                              or result.get("status") == "held"
                               or reason.startswith(("profile_unavailable", "held"))):
         item["held"] = True
     model = _text(data.get("localProfile") or data.get("model"), 80)
@@ -146,7 +167,12 @@ def _queue_item(state, path, data):
         item["model"] = model
         item["lane"] = _lane(model)
     handoff = last.get("handoff") if isinstance(last.get("handoff"), dict) else None
-    if handoff:
+    claim_handoff = _claim_handoff(state, data)
+    if claim_handoff:
+        # The live claim's handoff describes current work; it wins
+        # over the previous attempt's record.
+        item["handoff"] = claim_handoff
+    elif handoff:
         item["handoff"] = _handoff(handoff)
     pr_url = _text(data.get("prUrl") or data.get("pullRequestUrl"), 300)
     if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", pr_url):
@@ -169,9 +195,14 @@ def _git(*args, cwd):
     try:
         out = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
                              text=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        # ValueError: embedded NUL in a path/argument from job data.
         return None
     return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _malformed(value):
+    return isinstance(value, str) and "\x00" in value
 
 
 def _candidate_live(job, candidate):
@@ -180,46 +211,75 @@ def _candidate_live(job, candidate):
     The frozen candidate records base branch/commit and worker SHA;
     if the live Git identity or worktree cleanliness differs, the
     receipts no longer describe the code and it is not PR-ready.
-    Missing/unverifiable Git state is not ready.
+
+    Returns "live", or why not: "drift" (Git state was read and no
+    longer matches the frozen candidate), "unavailable" (Git state
+    could not be read/verified), or "malformed" (job data carries a
+    path/branch that cannot be passed to Git, e.g. an embedded NUL).
     """
     worktrees = job.get("worktrees") if isinstance(job.get("worktrees"), dict) else {}
     branches = job.get("branches") if isinstance(job.get("branches"), dict) else {}
     repo, worktree = job.get("repo"), worktrees.get("worker1")
-    if not (isinstance(repo, str) and isinstance(worktree, str)
-            and branches.get("worker1")):
-        return False
-    if candidate.get("revision") != job.get("revision"):
-        return False
-    if _git("symbolic-ref", "HEAD", cwd=worktree) != "refs/heads/" + str(branches["worker1"]):
-        return False
+    branch = branches.get("worker1")
+    expected = (candidate.get("baseBranch"), candidate.get("base"),
+                candidate.get("sha"))
+    if (_malformed(repo) or _malformed(worktree) or _malformed(branch)
+            or any(_malformed(v) for v in expected)):
+        return "malformed"
+    if not (isinstance(repo, str) and repo and isinstance(worktree, str)
+            and worktree and isinstance(branch, str) and branch):
+        return "unavailable"
+    if not all(isinstance(v, str) and v for v in expected):
+        return "unavailable"
+    if "revision" in candidate and candidate.get("revision") != job.get("revision"):
+        return "drift"
+    if "revision" not in candidate:
+        return "unavailable"
+    worker_ref = _git("symbolic-ref", "HEAD", cwd=worktree)
+    if worker_ref is None:
+        return "unavailable"
+    if worker_ref != "refs/heads/" + branch:
+        return "drift"
     identity = (_git("symbolic-ref", "HEAD", cwd=repo),
                 _git("rev-parse", "HEAD", cwd=repo),
                 _git("rev-parse", "HEAD", cwd=worktree))
-    expected = (candidate.get("baseBranch"), candidate.get("base"),
-                candidate.get("sha"))
+    if any(v is None for v in identity):
+        return "unavailable"
     if identity != expected:
-        return False
-    return _git("status", "--porcelain", cwd=worktree) == ""
+        return "drift"
+    # --no-optional-locks: polling must not rewrite the worktree index.
+    dirty = _git("--no-optional-locks", "status", "--porcelain", cwd=worktree)
+    if dirty is None:
+        return "unavailable"
+    return "live" if dirty == "" else "drift"
 
 
-def _pr_ready(job, stages):
-    """True only with a valid frozen candidate and matching receipts.
+def _candidate_assessment(job, stages):
+    """(pr_ready, candidate_state) for a job's frozen candidate.
 
-    Mirrors the merge gate in wsl/pi_handoff.py: status ``done`` alone,
-    a queue ``done`` receipt, or a stale/invalidated receipt is not
-    PR-ready evidence.
+    PR-ready only with a valid frozen candidate and matching receipts,
+    mirroring the merge gate in wsl/pi_handoff.py: status ``done``
+    alone, a queue ``done`` receipt, or a stale/invalidated receipt
+    is not PR-ready evidence.
+
+    ``candidate_state`` is None normally; it surfaces "malformed"
+    whenever job data cannot be passed to Git, and "drift" /
+    "unavailable" when the job would otherwise be PR-ready but the
+    live Git state no longer matches (drift: actionable) or cannot
+    be verified (unavailable: a warning, not a block).
     """
     candidate = job.get("candidate") if isinstance(job.get("candidate"), dict) else None
     if job.get("status") != "done" or not candidate or candidate.get("invalidatedAt"):
-        return False
-    if not _candidate_live(job, candidate):
-        return False
+        return False, None
+    live = _candidate_live(job, candidate)
+    if live == "malformed":
+        return False, "malformed"
     sha = candidate.get("sha")
     revision = job.get("revision")
     if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha)
             or not isinstance(revision, int) or isinstance(revision, bool)
             or revision < 1):
-        return False
+        return False, None
     for stage, owner in (("review", "worker2"), ("test", "shell")):
         record = stages.get(stage) if isinstance(stages.get(stage), dict) else {}
         receipt = record.get("receipt") if isinstance(record.get("receipt"), dict) else {}
@@ -232,8 +292,14 @@ def _pr_ready(job, stages):
                 or type(receipt.get("exitCode")) is not int
                 or receipt.get("exitCode") != 0
                 or receipt.get("invalidatedAt")):
-            return False
-    return True
+            return False, None
+    if live == "live":
+        return True, None
+    return False, live
+
+
+def _pr_ready(job, stages):
+    return _candidate_assessment(job, stages)[0]
 
 
 def _job_item(path, job):
@@ -265,8 +331,16 @@ def _job_item(path, job):
         "roles": roles,
         "handoffs": [_handoff(stages[s]) for s in ("plan", "build", "review", "test")
                      if isinstance(stages.get(s), dict)],
-        "prReady": _pr_ready(job, stages),
     }
+    item["prReady"], candidate_state = _candidate_assessment(job, stages)
+    if candidate_state:
+        item["candidateState"] = candidate_state
+    if candidate_state == "malformed":
+        # Sanitized: name the file, never echo the malformed value.
+        # build_status pops this into the top-level warnings.
+        item["_warning"] = f"swarm/{path.name}: malformed worktree path"
+    elif candidate_state == "unavailable":
+        item["_warning"] = f"swarm/{path.name}: candidate git state unavailable"
     if candidate.get("sha") and not candidate.get("invalidatedAt"):
         item["candidateSha"] = _text(candidate["sha"], 64)
     if item["prReady"]:
@@ -302,12 +376,12 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
 
     queue = {state: [] for state in QUEUE_STATES}
     queue_handoffs = []
+    # Scan the full valid set (per-file size limits still apply in
+    # _read_json): active work and counts must not hide behind older
+    # files. Output lists are capped at MAX_ITEMS after filtering
+    # and sorting, below.
     for state in QUEUE_STATES:
-        paths = sorted((queue_root / state).glob("*.json"))
-        if len(paths) > 500:
-            warnings.append(f"queue/{state}: scan truncated at 500 files")
-            paths = paths[:500]
-        for path in paths:
+        for path in sorted((queue_root / state).glob("*.json")):
             data, err = _read_json(path)
             if err:
                 warnings.append(_text(f"queue/{state}/{path.name}: {err}"))
@@ -319,15 +393,14 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
                 if isinstance(attempt, dict) and isinstance(attempt.get("handoff"), dict):
                     queue_handoffs.append({"jobId": item["id"],
                                            **_handoff(attempt["handoff"])})
+            claim_handoff = _claim_handoff(state, data)
+            if claim_handoff:
+                queue_handoffs.append({"jobId": item["id"], **claim_handoff})
         queue[state].sort(key=lambda i: i["updatedAt"], reverse=True)
 
     jobs = []
     if swarm_dir.is_dir():
-        paths = sorted(swarm_dir.glob("*.json"))
-        if len(paths) > 500:
-            warnings.append("swarm: scan truncated at 500 files")
-            paths = paths[:500]
-        for path in paths:
+        for path in sorted(swarm_dir.glob("*.json")):
             data, err = _read_json(path)
             if err:
                 warnings.append(_text(f"swarm/{path.name}: {err}"))
@@ -335,13 +408,20 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
             if not isinstance(data.get("id"), str) or not isinstance(data.get("status"), str):
                 warnings.append(_text(f"swarm/{path.name}: not-a-job"))
                 continue
-            jobs.append(_job_item(path, data))
+            item = _job_item(path, data)
+            warning = item.pop("_warning", "")
+            if warning:
+                warnings.append(_text(warning))
+            jobs.append(item)
     jobs.sort(key=lambda j: j["updatedAt"], reverse=True)
 
     claimed = queue["claimed"]
     running_jobs = [j for j in jobs if j["status"] == "running"]
     current_tasks = ([{"kind": "queue", **i} for i in claimed]
                      + [{"kind": "job", **j} for j in running_jobs])
+    # Most recently active first, so the output cap below cannot hide
+    # live work behind a long tail of older claimed entries.
+    current_tasks.sort(key=lambda t: t["updatedAt"], reverse=True)
     current = current_tasks[0] if current_tasks else None
     waiting = [i for i in queue["queued"] if not i.get("held")]
     next_queued = min(waiting, key=lambda i: i["createdAt"]) if waiting else None
@@ -356,6 +436,15 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None):
         [{"kind": "job", "id": j["id"], "title": j["title"],
           "reason": blocked_job_reason(j), "actionable": True}
          for j in jobs if j["status"] == "blocked"]
+        # A would-be PR-ready candidate whose live base/worktree has
+        # drifted needs re-review; it is actionable, unlike merely
+        # unverifiable Git state (a warning). The job file is left
+        # untouched: this API is read-only.
+        + [{"kind": "job", "id": j["id"], "title": j["title"],
+            "reason": "candidate_drift: frozen candidate no longer matches "
+                      "live base/worktree; re-review required",
+            "actionable": True}
+           for j in jobs if j.get("candidateState") == "drift"]
         + [{"kind": "queue", "id": i["id"], "title": i["title"],
             "reason": i.get("reason") or "held", "actionable": True}
            for i in queue["queued"] if i.get("held")]
@@ -465,6 +554,10 @@ def make_handler(queue_root="~/pi-queue", swarm_dir="~/code/.swarm",
     allowed_hosts = {"localhost", "127.0.0.1", "::1", str(bind_host).lower()}
 
     class Handler(BaseHTTPRequestHandler):
+        # Socket read/write deadline: a peer that never finishes its
+        # request line/headers cannot hold a worker indefinitely.
+        timeout = READ_TIMEOUT_SECONDS
+
         def log_message(self, *args):
             pass
 
@@ -523,13 +616,61 @@ def make_handler(queue_root="~/pi-queue", swarm_dir="~/code/.swarm",
     return Handler
 
 
-def make_server(host, port, handler):
+def make_server(host, port, handler, max_workers=MAX_WORKERS,
+                read_timeout=READ_TIMEOUT_SECONDS):
+    """Threading server with bounded workers and a read deadline.
+
+    At most ``max_workers`` connections are handled at once; excess
+    connections get an immediate 503 instead of a new thread. Each
+    connection socket times out after ``read_timeout`` seconds of
+    inactivity, so slow/partial requests release their worker.
+    """
     family = socket.AF_INET6 if ":" in str(host) else socket.AF_INET
+
+    class BoundedHandler(handler):
+        timeout = read_timeout
 
     class Server(ThreadingHTTPServer):
         address_family = family
+        daemon_threads = True
+        block_on_close = False
+        request_queue_size = max(5, max_workers)
 
-    return Server((host, port), handler)
+        def __init__(self, *args, **kwargs):
+            self._workers = threading.BoundedSemaphore(max_workers)
+            super().__init__(*args, **kwargs)
+
+        def process_request(self, request, client_address):
+            if not self._workers.acquire(blocking=False):
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                except OSError:
+                    pass
+                finally:
+                    self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self._workers.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._workers.release()
+
+        def handle_error(self, request, client_address):
+            # Timed-out/reset peers are expected under the deadline;
+            # do not dump tracebacks for them.
+            exc = sys.exc_info()[1]
+            if not isinstance(exc, (TimeoutError, ConnectionError)):
+                super().handle_error(request, client_address)
+
+    return Server((host, port), BoundedHandler)
 
 
 if __name__ == "__main__":

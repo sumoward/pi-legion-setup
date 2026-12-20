@@ -1,4 +1,5 @@
-import json, subprocess, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import json, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
+from unittest import mock
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -242,6 +243,210 @@ class T(unittest.TestCase):
         out = self.build(job_files=[('job1.json', job(
             candidate={'sha': 'abc1234'}, review=wrong_stage, test=receipt('shell')))])
         self.assertFalse(out['jobs'][0]['prReady'])
+
+    def test_scan_beyond_500_finds_live_work_and_counts_all(self):
+        queue_files = [(f'claimed/a{i:04d}.json',
+                        {'id': f'a{i}', 'title': 'Old',
+                         'updatedAt': '2026-12-20T20:00:00Z'})
+                       for i in range(501)]
+        queue_files.append(('claimed/z-live.json',
+                            {'id': 'z-live', 'title': 'Live',
+                             'updatedAt': '2026-12-20T22:00:00Z'}))
+        job_files = []
+        for i in range(501):
+            old = job(status_='done')
+            old['id'] = f'old{i}'
+            old['updated_at'] = '2026-12-20T20:00:00Z'
+            job_files.append((f'a{i:04d}.json', old))
+        live = job(status_='running')
+        live['id'] = 'z-live-job'
+        live['updated_at'] = '2026-12-20T22:00:00Z'
+        job_files.append(('z-live.json', live))
+        out = self.build(queue_files=queue_files, job_files=job_files)
+        self.assertEqual(out['summary']['claimed'], 502)
+        self.assertEqual(out['summary']['jobs'], 502)
+        self.assertEqual(out['summary']['runningJobs'], 1)
+        self.assertEqual(out['currentTask']['id'], 'z-live')
+        self.assertIn('z-live-job', [t['id'] for t in out['currentTasks']])
+        # Output lists stay capped after sorting, newest first.
+        self.assertEqual(len(out['queue']['claimed']), status.MAX_ITEMS)
+        self.assertEqual(out['queue']['claimed'][0]['id'], 'z-live')
+        self.assertEqual(len(out['jobs']), status.MAX_ITEMS)
+        self.assertEqual(out['jobs'][0]['id'], 'z-live-job')
+        self.assertTrue(out['truncated']['queue'])
+        self.assertTrue(out['truncated']['jobs'])
+        self.assertFalse(any('truncated at 500' in w for w in out['warnings']))
+
+    def test_held_result_status_is_not_runnable(self):
+        out = self.build(queue_files=[
+            ('queued/conflict.json',
+             {'id': 'conflict', 'title': 'Conflict',
+              'createdAt': '2026-12-20T19:00:00Z',
+              'result': {'status': 'held', 'reason': 'conflicting_payloads'}}),
+            ('queued/next.json',
+             {'id': 'next', 'title': 'Next',
+              'createdAt': '2026-12-20T20:00:00Z'}),
+        ])
+        held = [i for i in out['queue']['queued'] if i['id'] == 'conflict'][0]
+        self.assertTrue(held['held'])
+        self.assertEqual(out['nextQueued']['id'], 'next')
+        self.assertEqual(out['state'], 'blocked')
+        entry = [b for b in out['blocked'] if b['id'] == 'conflict'][0]
+        self.assertTrue(entry['actionable'])
+        self.assertEqual(entry['reason'], 'conflicting_payloads')
+
+    def test_claimed_handoff_from_claim_without_lease(self):
+        claim_handoff = {'stage': 'build', 'owner': 'worker1',
+                         'status': 'running',
+                         'summary': 'building token=sekrit',
+                         'acknowledgedAt': '2026-12-20T22:00:00Z'}
+        old_handoff = {'stage': 'build', 'owner': 'worker1',
+                       'status': 'stopped', 'summary': 'previous attempt',
+                       'completedAt': '2026-12-20T21:00:00Z'}
+        out = self.build(queue_files=[
+            ('claimed/a.json',
+             {'id': 'a', 'title': 'Build',
+              'attempts': [{'reason': 'retry', 'handoff': old_handoff}],
+              '_claim': {'lease': 'lease-token-value',
+                         'at': '2026-12-20T22:00:00Z',
+                         'handoff': claim_handoff}}),
+        ])
+        self.assertEqual(out['currentTask']['handoff']['status'], 'running')
+        self.assertEqual(out['queue']['claimed'][0]['handoff']['summary'],
+                         'building token=[redacted]')
+        flattened = [h for h in out['handoffs'] if h['jobId'] == 'a']
+        self.assertIn('running', [h['status'] for h in flattened])
+        blob = json.dumps(out)
+        self.assertNotIn('lease-token-value', blob)
+        self.assertNotIn('_claim', blob)
+        self.assertNotIn('sekrit', blob)
+
+    def test_malformed_worktree_path_warns_and_healthy_job_ready(self):
+        repo, wt, candidate = git_fixture(self)
+        sha = candidate['sha']
+        healthy = job(repo, wt, candidate=candidate,
+                      review=receipt('worker2', sha), test=receipt('shell', sha))
+        healthy['id'] = 'healthy'
+        bad = job(repo, wt, candidate=candidate,
+                  review=receipt('worker2', sha), test=receipt('shell', sha))
+        bad['id'] = 'bad'
+        bad['worktrees'] = {'worker1': '/tmp/bad\x00path'}
+        out = self.build(job_files=[('bad.json', bad),
+                                    ('healthy.json', healthy)])
+        by_id = {j['id']: j for j in out['jobs']}
+        self.assertFalse(by_id['bad']['prReady'])
+        self.assertEqual(by_id['bad']['candidateState'], 'malformed')
+        self.assertTrue(by_id['healthy']['prReady'])
+        self.assertEqual(out['state'], 'pr_ready')
+        self.assertTrue(any('bad.json' in w and 'malformed' in w
+                            for w in out['warnings']))
+        self.assertNotIn('\x00', json.dumps(out))
+        self.assertNotIn('_warning', json.dumps(out))
+
+    def test_candidate_base_drift_is_actionable_blocked(self):
+        repo, wt, candidate = git_fixture(self)
+        sha = candidate['sha']
+        # Base branch moves after the candidate was frozen.
+        (repo / 'base2.txt').write_text('moved\n')
+        subprocess.run(['git', 'add', '.'], cwd=repo, check=True)
+        subprocess.run(['git', 'commit', '-m', 'base moves'], cwd=repo,
+                       check=True, capture_output=True)
+        with tempfile.TemporaryDirectory() as d:
+            q, s = Path(d) / 'queue', Path(d) / 'swarm'
+            q.mkdir(); s.mkdir()
+            path = write(s, 'job1.json', job(
+                repo, wt, candidate=candidate,
+                review=receipt('worker2', sha), test=receipt('shell', sha)))
+            before = path.read_bytes()
+            out = status.build_status(q, s, now=NOW)
+            self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(out['jobs'][0]['prReady'])
+        self.assertEqual(out['jobs'][0]['candidateState'], 'drift')
+        self.assertEqual(out['state'], 'blocked')
+        self.assertEqual(out['summary']['blocked'], 1)
+        self.assertTrue(out['blocked'][0]['actionable'])
+        self.assertTrue(out['blocked'][0]['reason'].startswith('candidate_drift'))
+
+    def test_candidate_git_unavailable_is_warning_not_blocked(self):
+        candidate = {'sha': 'abc1234', 'base': 'def5678',
+                     'baseBranch': 'refs/heads/main', 'revision': 2}
+        out = self.build(job_files=[('job1.json', job(
+            '/nonexistent/repo', '/nonexistent/wt', candidate=candidate,
+            review=receipt('worker2'), test=receipt('shell')))])
+        self.assertFalse(out['jobs'][0]['prReady'])
+        self.assertEqual(out['jobs'][0]['candidateState'], 'unavailable')
+        self.assertEqual(out['blocked'], [])
+        self.assertEqual(out['summary']['blocked'], 0)
+        self.assertEqual(out['state'], 'unknown')
+        self.assertTrue(any('unavailable' in w for w in out['warnings']))
+
+    def test_git_status_no_optional_locks_and_nul_cwd(self):
+        calls = []
+        candidate = {'sha': 'abc1234', 'base': 'def5678',
+                     'baseBranch': 'refs/heads/main', 'revision': 2}
+        record = job('/repo', '/wt', candidate=candidate)
+        # Identity reads must match the candidate for the status call.
+        outputs = iter(['refs/heads/worker1', 'refs/heads/main',
+                        'def5678', 'abc1234', ''])
+
+        def fake_run_seq(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=next(outputs) + '\n', stderr='')
+
+        with mock.patch.object(status.subprocess, 'run', fake_run_seq):
+            self.assertEqual(status._candidate_live(record, candidate), 'live')
+        self.assertIn(['git', '--no-optional-locks', 'status', '--porcelain'],
+                      calls)
+        self.assertIsNone(status._git('status', cwd='/tmp/bad\x00path'))
+
+    def test_http_bounded_workers_and_read_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, 'queue/queued/a.json', {'id': 'a', 'title': 'A'})
+            server = status.make_server(
+                '127.0.0.1', 0,
+                status.make_handler(Path(d) / 'queue', Path(d) / 'swarm'),
+                max_workers=2, read_timeout=0.3)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            partials = []
+            try:
+                port = server.server_address[1]
+                # Occupy both workers with unfinished requests.
+                for _ in range(2):
+                    sock = socket.create_connection(('127.0.0.1', port),
+                                                    timeout=5)
+                    sock.sendall(b'GET /api/status HTTP/1.1\r\n'
+                                 b'Host: 127.0.0.1\r\n')
+                    partials.append(sock)
+                # A third connection is refused with 503, not queued
+                # behind an unbounded thread pool.
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(
+                        f'http://127.0.0.1:{port}/api/health', timeout=5)
+                self.assertEqual(ctx.exception.code, 503)
+                # The read deadline frees the workers: partial sockets
+                # are closed by the server and health answers again.
+                for sock in partials:
+                    sock.settimeout(5)
+                    self.assertEqual(sock.recv(4096), b'')
+                deadline = time.time() + 5
+                while True:
+                    try:
+                        with urllib.request.urlopen(
+                                f'http://127.0.0.1:{port}/api/health',
+                                timeout=5) as r:
+                            self.assertTrue(json.load(r)['ok'])
+                        break
+                    except urllib.error.HTTPError:
+                        if time.time() > deadline:
+                            raise
+                        time.sleep(0.05)
+            finally:
+                for sock in partials:
+                    sock.close()
+                server.shutdown()
+                server.server_close()
 
     def test_http_read_only_and_host_guard(self):
         with tempfile.TemporaryDirectory() as d:

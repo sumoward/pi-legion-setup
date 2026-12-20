@@ -19,7 +19,10 @@ class LocalDispatchTest(unittest.TestCase):
             ("model: ollama/qwen3.5:9b", "ollama"),
             ("model: basalt/qwen4", "basalt"),
             ("local_profile: basalt\nmodel: ollama/qwen3.5:9b", "basalt"),
-            ("model: moonshot/kimi-k2.6", None),
+            ("model: moonshot/kimi-k2.6", "basalt"),
+            ("local_profile: moonshot", None),
+            ("Example:\n\x60\x60\x60yaml\nmodel: unsupported\n\x60\x60\x60", "basalt"),
+            ("~~~yaml\nmodel: ollama/qwen3.5:9b\nlocal_profile: ollama\n~~~", "basalt"),
         ):
             with self.subTest(header=header), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "outputs"

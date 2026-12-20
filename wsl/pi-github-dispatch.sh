@@ -23,6 +23,10 @@ FREE_MODE="${PI_FREE_MODE:-0}"
 if [[ "$MODEL" == "fallback/free" ]]; then
   FREE_MODE="1"
 fi
+if [[ "$FREE_MODE" == "1" || "${PI_BUDGET_CAP_USD:-}" =~ ^0+(\.0+)?$ ]]; then
+  unset MOONSHOT_API_KEY MISTRAL_API_KEY
+  FREE_MODE=1
+fi
 
 if [[ -z "$TARGET_REPO" || ! "$TARGET_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "[ERROR] Invalid or missing PI_TARGET_REPO: '$TARGET_REPO' (expected owner/repo)." >&2
@@ -129,6 +133,7 @@ secrets = [
     os.environ.get("GH_TOKEN", ""),
     os.environ.get("PI_DISPATCH_GH_TOKEN", ""),
     os.environ.get("MOONSHOT_API_KEY", ""),
+    os.environ.get("MISTRAL_API_KEY", ""),
 ]
 secrets = [s for s in secrets if s and len(s) >= 8]
 if not secrets:
@@ -190,7 +195,7 @@ PI_EXIT=0
   if [[ "$FREE_MODE" == "1" ]]; then
     export PI_FREE_MODE=1
     export PI_BUDGET_CAP_USD=0
-    unset MOONSHOT_API_KEY
+    unset MOONSHOT_API_KEY MISTRAL_API_KEY
   fi
   pi --model "$MODEL" --no-session -p "$PROMPT" < /dev/null
 ) > "$LOG_FILE" 2>&1 || PI_EXIT=$?

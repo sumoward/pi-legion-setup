@@ -79,6 +79,9 @@ interface SwarmWorkerState {
   assignment: string;
   commit: string;
   cost: number;
+  tokensIn?: number;
+  cachedTokensIn?: number;
+  tokensOut?: number;
   testsPassed: boolean | null;
   updatedAt: string;
 }
@@ -779,6 +782,7 @@ function renderActiveJobCard(): void {
             <span class="badge badge-neutral">${escapeHtml(w.status || "idle")}</span>
           </div>
           <div class="small muted">${escapeHtml(w.model || "")} ${w.branch ? `· <code>${escapeHtml(w.branch)}</code>` : ""}</div>
+          ${w.tokensIn !== undefined ? `<div class="small muted">Tokens: ${w.tokensIn} in (${w.cachedTokensIn ?? 0} cached) · ${w.tokensOut ?? 0} out · $${w.cost.toFixed(4)}</div>` : ""}
           ${w.commit ? `<div class="small">Commit: <code>${escapeHtml(w.commit.slice(0, 7))}</code></div>` : ""}
           ${w.assignment ? `<div class="small" style="margin-top:2px;">${escapeHtml(w.assignment.slice(0, 90))}</div>` : ""}
         </div>
@@ -960,7 +964,7 @@ function renderAll(): void {
                 </div>
                 <div class="meta-right">
                   <div><code>${escapeHtml(t.model || "fallback/builder")}</code></div>
-                  <div class="small muted">$${t.cost.toFixed(2)} / $${t.budget.toFixed(2)}</div>
+                  <div class="small muted">$${t.cost.toFixed(2)} / $${t.budget.toFixed(2)}${t.status === "done" ? " · cost for one completed task" : ""}</div>
                 </div>
               </div>
             `

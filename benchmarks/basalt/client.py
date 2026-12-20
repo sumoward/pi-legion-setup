@@ -45,12 +45,23 @@ class CompletionMetrics:
     effective_tok_s: float | None = None
     usage_estimated: bool = False
     error: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, (len(text) + 3) // 4)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(chunk["text"] for chunk in content
+                       if isinstance(chunk, dict) and chunk.get("type") == "text"
+                       and isinstance(chunk.get("text"), str))
+    return ""
 
 
 def _merge_tool_call_delta(acc: dict[int, dict[str, Any]], delta_calls: list[dict[str, Any]]) -> None:
@@ -117,8 +128,16 @@ def stream_chat_completion(
     extra_body: dict[str, Any] | None = None,
 ) -> CompletionMetrics:
     """Send a streaming OpenAI chat/completions request to a loopback endpoint."""
-    parsed = validate_loopback_url(base_url)
-    endpoint = base_url.rstrip("/") + "/chat/completions"
+    validate_loopback_url(base_url)
+    return _stream_chat_completion(base_url, model, messages, temperature=temperature,
+                                   max_tokens=max_tokens, tools=tools, api_key=api_key,
+                                   timeout_sec=timeout_sec, extra_body=extra_body)
+
+
+def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_tokens=256,
+                            tools=None, api_key="local", timeout_sec=180.0, extra_body=None):
+    parsed = urllib.parse.urlparse(base_url)
+    endpoint = parsed.path.rstrip("/") + "/chat/completions"
 
     payload: dict[str, Any] = {
         "model": model,
@@ -144,7 +163,6 @@ def stream_chat_completion(
 
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    path = urllib.parse.urlparse(endpoint).path
 
     conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     conn = conn_cls(host, port, timeout=timeout_sec)
@@ -157,7 +175,7 @@ def stream_chat_completion(
     timings: dict[str, Any] = {}
 
     try:
-        conn.request("POST", path, body=body, headers=headers)
+        conn.request("POST", endpoint, body=body, headers=headers)
         resp = conn.getresponse()
         status = resp.status
         content_type = (resp.getheader("Content-Type") or "").lower()
@@ -199,11 +217,11 @@ def stream_chat_completion(
                     if choices[0].get("finish_reason") is not None:
                         saw_finish_reason = True
                     delta = choices[0].get("delta") or {}
-                    text_piece = delta.get("content")
+                    text_piece = _content_text(delta.get("content"))
                     if text_piece:
                         if first_token_t is None:
                             first_token_t = time.perf_counter()
-                        content_parts.append(str(text_piece))
+                        content_parts.append(text_piece)
                     delta_tools = delta.get("tool_calls")
                     if delta_tools:
                         if first_token_t is None:
@@ -216,6 +234,7 @@ def stream_chat_completion(
                     status_code=status,
                     total_ms=round(total_ms, 3),
                     error="truncated SSE stream: closed before [DONE] or finish_reason",
+                    usage=usage,
                 )
         else:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -228,8 +247,7 @@ def stream_chat_completion(
             choices = data.get("choices") or []
             if choices:
                 msg = choices[0].get("message") or {}
-                if msg.get("content"):
-                    content_parts.append(str(msg["content"]))
+                content_parts.append(_content_text(msg.get("content")))
                 for idx, tc in enumerate(msg.get("tool_calls") or []):
                     tool_acc[idx] = tc
 
@@ -268,6 +286,7 @@ def stream_chat_completion(
             decode_tok_s=round(decode_tok_s, 3) if decode_tok_s is not None else None,
             effective_tok_s=round(effective_tok_s, 3) if effective_tok_s is not None else None,
             usage_estimated=usage_estimated,
+            usage=usage,
         )
     except Exception as exc:
         total_ms = (time.perf_counter() - t0) * 1000.0
@@ -276,6 +295,7 @@ def stream_chat_completion(
             status_code=0,
             total_ms=round(total_ms, 3),
             error=str(exc),
+            usage=usage,
         )
     finally:
         conn.close()

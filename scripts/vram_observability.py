@@ -39,6 +39,9 @@ def latest_snapshot(events):
 def metrics(records, snapshot):
     rates = []
     passed = total = input_tokens = output_tokens = token_rows = 0
+    cached_input_tokens = completed = 0
+    costs = []
+    cached_seen = completed_seen = False
     for row in records:
         if "corpus_runs" in row:
             runs = row["corpus_runs"]
@@ -61,8 +64,8 @@ def metrics(records, snapshot):
             if isinstance(run.get("tool_success"), bool):
                 passed += run["tool_success"]
                 total += 1
-            incoming = run.get("input_tokens", run.get("prompt_tokens"))
-            outgoing = run.get("output_tokens", run.get("completion_tokens"))
+            incoming = run.get("input_tokens", run.get("prompt_tokens", run.get("tokensIn")))
+            outgoing = run.get("output_tokens", run.get("completion_tokens", run.get("tokensOut")))
             if incoming is not None or outgoing is not None:
                 incoming = 0 if incoming is None else incoming
                 outgoing = 0 if outgoing is None else outgoing
@@ -71,16 +74,39 @@ def metrics(records, snapshot):
                 token_rows += 1
                 input_tokens += incoming
                 output_tokens += outgoing
+            cached = run.get("cached_input_tokens", run.get("cachedTokensIn"))
+            if cached is not None:
+                if type(cached) is not int or cached < 0:
+                    raise ValueError("cached input tokens must be a nonnegative integer")
+                cached_input_tokens += cached
+                cached_seen = True
+            cost = run.get("paid_cost_usd", run.get("costUsd"))
+            if cost is not None:
+                if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                    raise ValueError("paid cost must be a nonnegative finite number")
+                costs.append(cost)
+            completion = run.get("completed")
+            if isinstance(completion, bool):
+                completed += completion
+                completed_seen = True
     gpu = snapshot.get("gpu", {})
-    return {
+    report = {
         "tok_per_sec": {"median": median(rates) if rates else None,
                         "mean": mean(rates) if rates else None},
         "tool_success_rate": {"passed": passed, "total": total, "rate": passed / total if total else None},
         "vram": {name: gpu.get(name) for name in ("used_mib", "total_mib", "free_mib", "utilization_pct")},
         "thermals": {name: gpu.get(name) for name in ("temp_c", "throttle_active", "throttle_reasons")},
         "ram_free_mib": snapshot.get("ram_free_mib"),
-        "cost_saved_vs_kimi_usd": (2 * input_tokens + 10 * output_tokens) / 1_000_000 if token_rows else None,
+        "cost_saved_vs_kimi_usd": ((2 * input_tokens + 10 * output_tokens) / 1_000_000
+                                   - math.fsum(costs)) if token_rows else None,
     }
+    if cached_seen:
+        report["cached_input_tokens"] = cached_input_tokens
+    if costs:
+        report["paid_cost_usd"] = math.fsum(costs)
+        if completed_seen:
+            report["cost_per_completed_task_usd"] = math.fsum(costs) / completed if completed else None
+    return report
 
 
 def evaluate_alerts(events, report):

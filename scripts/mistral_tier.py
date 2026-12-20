@@ -234,7 +234,7 @@ def run_eval(tier, max_tier, evidence, tracker, *, local_url, live=False, tool_t
             usage = reply.usage
             estimated = False
             try:
-                cost = Decimal(0) if tier == "tier0" else compute_turn_cost(tier, usage)
+                cost = Decimal(0) if tier == "tier0" or (not reply.ok and not usage) else compute_turn_cost(tier, usage)
             except (ValueError, KeyError, AttributeError):
                 cost, estimated, usage = upper, True, {}
             completed = reply.ok and not estimated

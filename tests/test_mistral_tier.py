@@ -25,6 +25,7 @@ class MistralTierTest(unittest.TestCase):
         self.requests = []
         self.content = "OK"
         self.stream = False
+        self.status = 200
         self.usage = {"prompt_tokens": 1000, "completion_tokens": 100,
                       "prompt_tokens_details": {"cached_tokens": 500}}
         self.corpus = {"runs_per_prompt": 1, "prompts": [
@@ -50,7 +51,7 @@ class MistralTierTest(unittest.TestCase):
                 else:
                     body = json.dumps({"choices": [{"message": {"content": test.content}}],
                                        "usage": test.usage}).encode()
-                self.send_response(200)
+                self.send_response(test.status)
                 self.send_header("Content-Type", "text/event-stream" if test.stream else "application/json")
                 self.end_headers()
                 self.wfile.write(body)
@@ -166,6 +167,20 @@ class MistralTierTest(unittest.TestCase):
         self.assertIsNone(result["cost_per_completed_task_usd"])
         self.assertTrue(json.loads(self.cost.read_text())["estimated"])
         self.assertEqual(len(self.requests), 1)
+
+    def test_rejected_paid_request_does_not_consume_budget(self):
+        endpoint = self.serve()
+        self.status = 429
+        self.usage = {}
+        tracker = tier.SpendTracker("rejected", self.cost, self.out)
+        with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}), patch.object(tier, "load_corpus", return_value=self.corpus):
+            result = tier.run_eval("tier1", "tier1", self.out, tracker, local_url=endpoint, live=True)
+        row = json.loads(self.cost.read_text())
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["completed"], 0)
+        self.assertEqual(row["costUsd"], 0)
+        self.assertFalse(row["estimated"])
+        self.assertFalse(tracker.daily_path(row["ts"]).exists())
 
     def test_evaluation_gates_and_table(self):
         kimi = {"tool_total": 100, "tool_valid": 100, "silent_corruptions": 0, "patches": {"patch": True},

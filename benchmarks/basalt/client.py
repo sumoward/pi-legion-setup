@@ -234,6 +234,7 @@ def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_t
                     status_code=status,
                     total_ms=round(total_ms, 3),
                     error="truncated SSE stream: closed before [DONE] or finish_reason",
+                    usage=usage,
                 )
         else:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -294,6 +295,7 @@ def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_t
             status_code=0,
             total_ms=round(total_ms, 3),
             error=str(exc),
+            usage=usage,
         )
     finally:
         conn.close()

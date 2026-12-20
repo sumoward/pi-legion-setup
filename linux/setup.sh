@@ -20,6 +20,10 @@ pinned_pi_installed(){
 }
 missing=()
 for c in git tmux curl node npm; do need "$c" || missing+=("$c"); done
+if ! need python3; then
+  say "Missing: python3 (required for the pre-setup configuration backup). Install it before setup."
+  exit 1
+fi
 if [ "$CHECK" != 1 ]; then
   python3 "$ROOT/scripts/config_backup.py" backup wsl --auto
 fi

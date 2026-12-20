@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTest(unittest.TestCase):
+    def test_linux_check_and_setup_require_python_for_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / "bin"
+            tools.mkdir()
+            for name in ("git", "tmux", "curl", "node", "npm"):
+                (tools / name).symlink_to(shutil.which("true"))
+            (tools / "dirname").symlink_to(shutil.which("dirname"))
+            env = {**os.environ, "HOME": directory, "PATH": str(tools)}
+            env.pop("PI_VERSION", None)
+            cmd = [shutil.which("bash"), str(ROOT / "linux/setup.sh"), "--skip-ollama"]
+            for args in ([*cmd, "--check"], cmd):
+                result = subprocess.run(args, cwd=home, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Missing: python3", result.stdout)
+                self.assertEqual(set(home.iterdir()), {tools})
+
     def test_role_compaction_and_read_only_reviewer_are_examples(self):
         roles = json.loads((ROOT / "config/pi-roles.example.json").read_text())
         self.assertEqual(set(roles), {"lead", "worker", "reviewer"})

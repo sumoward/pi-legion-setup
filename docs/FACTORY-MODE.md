@@ -1,0 +1,79 @@
+# Factory mode (supervised, free first)
+
+Queue item 5. Single-feature free mode — one request split across
+workers — stays the default forever. Factory mode is opt-in for
+several independent features at once, and it never merges anything
+itself.
+
+## Shape
+
+- **Workers are free local by default** (Basalt/Qwen4 on the Legion,
+  or the best free tier the hardware supports).
+- **Lead is optional.** A paid or subscription lead
+  (architect/reviewer) is allowed, but a paid lane requires explicit
+  run + daily cost caps and a per-feature cost estimate before
+  planning. Unknown spend is not planned.
+- **Supervised first:** at most 3 features in parallel. Unattended
+  factory waits for eval v2 pass^k + false-completion evidence.
+- **One worktree + branch per feature** (`factory/<id>`,
+  `.worktrees/<id>`), with declared file-ownership hints; overlapping
+  ownership refuses the plan instead of colliding mid-run.
+- **Merge queue with eval gate:** a feature reaches the queue only
+  with recorded eval evidence — suite fully passing, zero critical
+  failures, false-completion rate at/under threshold (default 0).
+  A named human approves; merging stays a human action.
+- **Cost caps + kill switch:** recorded actual cost breaching the
+  run or daily cap trips the kill switch and blocks running
+  features. `kill`/`resume` are explicit operator actions.
+- **Ledger:** feature completion/merge appends a build-ledger record
+  with provider/model/classification and known-or-unknown cost
+  (unknown stays `null`, never invented).
+- **Visibility:** the T3 status payload (`/api/status`) carries a
+  `factory` summary — counts, merge queue, daily spend, per-feature
+  lane/model/cost/eval — allowlisted like the rest of the payload.
+
+## Use
+
+```bash
+cat > features.json <<'JSON'
+[{"title": "Alpha widget", "ownership": ["src/alpha"]},
+ {"title": "Beta widget", "ownership": ["src/beta"]}]
+JSON
+python3 swarm-history/factory.py plan --features features.json
+python3 swarm-history/factory.py start alpha-widget
+# ... dispatch the feature through the existing queue/Herdr/T3 lane,
+# in its worktree, on the free local worker ...
+python3 swarm-history/factory.py complete alpha-widget --cost-usd 0 \
+  --pr-url https://github.com/sumoward/pi-legion-setup/pull/NN
+python3 swarm-history/factory.py eval alpha-widget --passed 8 --total 8
+python3 swarm-history/factory.py merge-next
+python3 swarm-history/factory.py approve-merge alpha-widget \
+  --approved-by Brian
+# Brian merges the PR; then:
+python3 swarm-history/factory.py mark-merged alpha-widget --commit <sha>
+python3 swarm-history/factory.py status
+python3 swarm-history/factory.py kill --reason "stop the line"
+python3 swarm-history/factory.py resume
+```
+
+Paid lead example (caps are mandatory):
+
+```bash
+python3 swarm-history/factory.py plan --features features.json \
+  --lead-json '{"provider":"moonshot","model":"kimi",
+                "classification":"paid","estimatedCostUsd":1.50}' \
+  --run-cost-cap-usd 10 --daily-cost-cap-usd 20
+```
+
+State: `~/pi-factory/state.json` (atomic writes, symlinks refused).
+Dispatch/execution stays with the existing queue, Herdr panes, and
+T3 threads; factory mode is the policy layer — planning, caps, gate,
+queue, ledger — not another orchestrator.
+
+## Not yet
+
+- Live supervised 2–3 feature run on the Legion (needs the merged
+  stack on the Legion checkout; Legion main checkout's uncommitted
+  socat fixes are untouched by this work).
+- Automatic dispatch from factory state into queue/Herdr/T3.
+- Unattended mode (gated on eval evidence, above).

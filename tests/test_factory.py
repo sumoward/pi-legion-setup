@@ -1,0 +1,171 @@
+import json, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[1] / 'swarm-history'))
+import factory
+
+
+def features():
+    return [{"title": "Alpha widget", "ownership": ["src/alpha"]},
+            {"title": "Beta widget", "ownership": ["src/beta"]},
+            {"title": "Gamma widget", "ownership": ["docs/gamma.md"]}]
+
+
+class Factory(unittest.TestCase):
+    def planned(self, **kw):
+        state = factory.empty_state()
+        state, run = factory.plan_run(state, features(), run_id="run-1", **kw)
+        return state, run
+
+    def test_free_local_defaults_and_branches(self):
+        state, run = self.planned()
+        self.assertEqual(run["estimatedCostUsd"], 0)
+        for f in state["features"]:
+            self.assertEqual(f["worker"]["classification"], "local")
+            self.assertEqual(f["lead"]["classification"], "local")
+            self.assertTrue(f["branch"].startswith("factory/"))
+            self.assertTrue(f["worktree"].startswith(".worktrees/"))
+
+    def test_single_feature_is_not_factory(self):
+        with self.assertRaises(ValueError):
+            factory.plan_run(factory.empty_state(), features()[:1])
+
+    def test_supervised_parallelism_cap(self):
+        with self.assertRaises(ValueError):
+            self.planned(max_parallel=4)
+        state, _ = self.planned(max_parallel=2)
+        factory.start_feature(state, "alpha-widget")
+        factory.start_feature(state, "beta-widget")
+        with self.assertRaises(ValueError):
+            factory.start_feature(state, "gamma-widget")
+
+    def test_ownership_conflicts_and_unsafe_paths(self):
+        bad = [{"title": "A", "ownership": ["src"]},
+               {"title": "B", "ownership": ["src/beta"]}]
+        with self.assertRaises(ValueError):
+            factory.plan_run(factory.empty_state(), bad)
+        with self.assertRaises(ValueError):
+            factory.plan_run(factory.empty_state(),
+                             [{"title": "A", "ownership": ["../etc"]},
+                              {"title": "B", "ownership": ["src"]}])
+
+    def test_paid_lead_requires_caps_and_estimate(self):
+        lead = {"provider": "moonshot", "model": "kimi",
+                "classification": "paid", "estimatedCostUsd": 1.0}
+        with self.assertRaises(ValueError):
+            self.planned(lead=lead)
+        with self.assertRaises(ValueError):
+            self.planned(lead={**lead, "estimatedCostUsd": None},
+                         run_cost_cap_usd=10, daily_cost_cap_usd=10)
+        with self.assertRaises(ValueError):  # 3 features x $1 > $2 cap
+            self.planned(lead=lead, run_cost_cap_usd=2,
+                         daily_cost_cap_usd=10)
+        state, run = self.planned(lead=lead, run_cost_cap_usd=10,
+                                  daily_cost_cap_usd=10)
+        self.assertEqual(run["estimatedCostUsd"], 3.0)
+
+    def test_cost_breach_trips_kill_switch(self):
+        lead = {"provider": "moonshot", "model": "kimi",
+                "classification": "paid", "estimatedCostUsd": 1.0}
+        state, _ = self.planned(lead=lead, run_cost_cap_usd=5,
+                                daily_cost_cap_usd=5)
+        factory.start_feature(state, "alpha-widget")
+        factory.record_cost(state, "alpha-widget", 6.0, today="2026-12-20")
+        self.assertTrue(state["killSwitch"])
+        self.assertEqual(factory._feature(state, "alpha-widget")["state"],
+                         "blocked")
+        with self.assertRaises(ValueError):
+            factory.start_feature(state, "beta-widget")
+        factory.resume(state)
+        factory.start_feature(state, "beta-widget")
+
+    def test_eval_gate_and_merge_queue(self):
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        factory.complete_feature(state, "alpha-widget", cost_usd=0)
+        factory.record_eval(state, "alpha-widget", passed=8, total=8)
+        self.assertEqual([f["id"] for f in factory.merge_queue(state)],
+                         ["alpha-widget"])
+        with self.assertRaises(ValueError):
+            factory.approve_merge(state, "alpha-widget", approved_by="")
+        factory.approve_merge(state, "alpha-widget", approved_by="Brian")
+        factory.mark_merged(state, "alpha-widget", commit="abc123")
+        self.assertEqual(factory._feature(state, "alpha-widget")["state"],
+                         "done")
+
+    def test_eval_failures_block_merge(self):
+        state, _ = self.planned()
+        for fid, kw in (("alpha-widget", dict(passed=7, total=8)),
+                        ("beta-widget", dict(passed=8, total=8,
+                                             critical_failures=1)),
+                        ("gamma-widget", dict(passed=8, total=8,
+                                              false_completion_rate=0.5))):
+            factory.start_feature(state, fid)
+            factory.complete_feature(state, fid, cost_usd=0)
+            factory.record_eval(state, fid, **kw)
+            self.assertEqual(factory._feature(state, fid)["state"], "blocked")
+        self.assertEqual(factory.merge_queue(state), [])
+
+    def test_kill_switch_blocks_running(self):
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        factory.kill(state, "stop")
+        self.assertEqual(factory._feature(state, "alpha-widget")["state"],
+                         "blocked")
+        with self.assertRaises(ValueError):
+            factory.plan_run(state, features(), run_id="run-2")
+
+    def test_ledger_entry_unknown_cost_and_record(self):
+        state, _ = self.planned()
+        feature = factory._feature(state, "alpha-widget")
+        entry = factory.ledger_entry(feature)
+        self.assertIsNone(entry["costUsd"])
+        self.assertEqual(entry["classification"], "local")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            factory.record_ledger(feature, ledger)
+            factory.record_ledger(feature, ledger)  # idempotent
+            rows = Path(ledger).read_text().strip().splitlines()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(json.loads(rows[0])["id"],
+                             "factory:run-1:alpha-widget")
+
+    def test_status_summary_allowlisted(self):
+        state, _ = self.planned()
+        summary = factory.status_summary(state)
+        self.assertEqual(summary["counts"]["queued"], 3)
+        self.assertEqual(summary["features"][0]["worker"], "basalt/qwen4")
+        self.assertIsNone(summary["features"][0]["costUsd"])
+        json.dumps(summary)  # serialisable for T3
+
+    def test_worktree_creation(self):
+        state, _ = self.planned()
+        feature = factory._feature(state, "alpha-widget")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t",
+                            "-c", "user.name=t", "commit", "-q",
+                            "--allow-empty", "-m", "init"], check=True)
+            target = factory.create_worktree(feature, str(repo))
+            self.assertTrue(Path(target).is_dir())
+            branch = subprocess.run(
+                ["git", "-C", target, "branch", "--show-current"],
+                capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(branch, "factory/alpha-widget")
+            with self.assertRaises(ValueError):
+                factory.create_worktree(feature, str(repo))
+
+    def test_state_roundtrip(self):
+        state, _ = self.planned()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "state.json")
+            factory.save_state(state, path)
+            loaded = factory.load_state(path)
+            self.assertEqual(len(loaded["features"]), 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

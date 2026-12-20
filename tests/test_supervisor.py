@@ -85,6 +85,31 @@ emit("end")
     def receipt(self, state, key):
         return json.loads((self.queue / state / f"{key}.json").read_text())
 
+    def test_renamed_completion_blocks_submission_and_file_drop(self):
+        self.submit("completed")
+        self.command("once")
+        done = self.queue / "done"
+        (done / "completed.json").rename(done / "renamed.json")
+        self.assertIn("Duplicate submission ignored", self.submit("completed").stdout)
+        (self.queue / "queued" / "another-drop.json").write_text(
+            json.dumps(dict(id="completed", repo=str(self.repo), localProfile="basalt")))
+        self.command("once")
+        self.assertEqual(self.event_list().count(["completed", "start", "basalt"]), 1)
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_cancel_by_payload_id_preserves_renamed_pending_drops(self):
+        self.submit("cancel-me")
+        queued = self.queue / "queued"
+        payload = (queued / "cancel-me.json").read_text()
+        (queued / "cancel-me.json").rename(queued / "drop-a.json")
+        (queued / "drop-b.json").write_text(payload)
+        self.command("cancel", "cancel-me", "operator cancelled")
+        self.command("cancel", "cancel-me", "repeat request")
+        self.command("once")
+        self.assertEqual(self.event_list(), [])
+        self.assertEqual(self.receipt("cancelled", "cancel-me")["cancel"]["reason"], "operator cancelled")
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):
             self.submit(key)

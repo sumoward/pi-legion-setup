@@ -104,13 +104,27 @@ class Queue:
                                               "operatorUid": os.getuid()})
             self.report("-", mode, reason)
 
+    def matching_paths(self, state, key):
+        canonical = self.path(state, key)
+        if canonical.exists():
+            yield canonical
+        for path in sorted(canonical.parent.glob("*.json")):
+            if path == canonical:
+                continue
+            try:
+                task = read(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(task, dict) and task_id(task.get("id")) == key:
+                yield path
+
     def submit(self, task):
         key = task_id(task.get("id")) if isinstance(task, dict) else ""
         if not key:
             raise ValueError("submission requires a valid id")
         task = {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
         with self.locked():
-            if any(self.path(state, key).exists() for state in STATES[:5]):
+            if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
                 print(f"Duplicate submission ignored: {key}")
                 return
             write(self.path("queued", key), task)
@@ -121,23 +135,28 @@ class Queue:
         if not key:
             raise ValueError("cancel requires a valid task ID")
         with self.locked():
-            for state in ("claimed", "queued"):
-                path = self.path(state, key)
-                if not path.exists():
+            claimed = next(self.matching_paths("claimed", key), None)
+            pending = list(self.matching_paths("queued", key))
+            cancelled = next(self.matching_paths("cancelled", key), None)
+            if not (claimed or pending or cancelled):
+                raise ValueError(f"no pending or active task: {key}")
+            if claimed:
+                task = read(claimed)
+                if "_destination" not in task and "cancel" not in task:
+                    task["cancel"] = {"reason": reason, "at": now(), "operatorUid": os.getuid()}
+                    write(claimed, task)
+                    self.report(key, "cancel-requested", reason)
+            for path in pending:
+                if claimed or cancelled:
+                    self.archive_duplicate(path)
                     continue
                 task = read(path)
-                if (state == "claimed" and "_destination" in task) or "cancel" in task:
-                    return
                 task["cancel"] = {"reason": reason, "at": now(), "operatorUid": os.getuid()}
-                if state == "queued":
-                    self.finish(path, task, "cancelled", "cancelled", reason)
-                else:
-                    write(path, task)
-                    self.report(key, "cancel-requested", reason)
-                return
-            if self.path("cancelled", key).exists():
-                return
-            raise ValueError(f"no pending or active task: {key}")
+                canonical = self.path("queued", key)
+                if path != canonical:
+                    path.rename(canonical)
+                self.finish(canonical, task, "cancelled", "cancelled", reason)
+                cancelled = canonical
 
     def finish(self, path, task, state, reason, detail, exit_code=None, **evidence):
         key = path.stem
@@ -208,7 +227,7 @@ class Queue:
                 self.report(path.stem, "failed", "invalid_payload: original submission preserved")
                 continue
             canonical = self.path("queued", key)
-            if any(self.path(state, key).exists() for state in STATES[1:5]) or (
+            if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]) or (
                     path != canonical and canonical.exists()):
                 self.archive_duplicate(path)
                 continue

@@ -194,6 +194,10 @@ def parse_basalt_prometheus_metrics(text):
         if value is not None:
             samples.setdefault(name, []).append(value)
 
+    return _summarize_basalt_samples(samples)
+
+
+def _summarize_basalt_samples(samples):
     def counter(*names):
         for name in names:
             for key in (name, f"{name}_total"):
@@ -219,6 +223,19 @@ def parse_basalt_prometheus_metrics(text):
     }
 
 
+def _parse_basalt_json_metrics(body):
+    metrics = json.loads(body)
+    if not isinstance(metrics, dict):
+        raise ValueError("expected a Basalt metrics JSON object")
+    result = _summarize_basalt_samples({
+        name: [value] for name, raw in metrics.items() if (value := _number(raw)) is not None
+    })
+    for key in result:
+        if (value := _number(metrics.get(key))) is not None:
+            result[key] = value
+    return result
+
+
 def fetch_basalt_metrics(base_url, timeout_sec=5.0):
     parsed = validate_loopback_url(base_url)
     if parsed.username is not None or parsed.password is not None:
@@ -227,11 +244,15 @@ def fetch_basalt_metrics(base_url, timeout_sec=5.0):
     host = "127.0.0.1" if parsed.hostname == "localhost" else parsed.hostname
     conn = connection(host, parsed.port, timeout=timeout_sec)
     try:
-        conn.request("GET", "/metrics")
+        conn.request("GET", "/metrics", headers={"Accept": "text/plain; version=0.0.4, text/plain; q=0.9"})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError(f"Basalt metrics returned HTTP {response.status}")
-        return parse_basalt_prometheus_metrics(response.read().decode("utf-8"))
+        content_type = (response.getheader("Content-Type") or "").partition(";")[0].strip().lower()
+        body = response.read().decode("utf-8")
+        if content_type == "application/json" or body.lstrip().startswith("{"):
+            return _parse_basalt_json_metrics(body)
+        return parse_basalt_prometheus_metrics(body)
     finally:
         conn.close()
 

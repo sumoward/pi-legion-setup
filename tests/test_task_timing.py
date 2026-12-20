@@ -166,16 +166,21 @@ basalt_draft_proposed_tokens 8
     def test_fetch_loopback_and_refuse_redirect(self):
         class Handler(BaseHTTPRequestHandler):
             status = 200
+            accept = None
+            content_type = "text/plain; version=0.0.4"
+            body = b"basalt_prompt_tokens 100\n"
 
             def log_message(self, *_):
                 pass
 
             def do_GET(self):
+                type(self).accept = self.headers.get("Accept")
                 self.send_response(self.status if self.path == "/metrics" else 404)
+                self.send_header("Content-Type", self.content_type)
                 if self.status == 302:
                     self.send_header("Location", "http://example.invalid/")
                 self.end_headers()
-                self.wfile.write(b"basalt_prompt_tokens 100\n")
+                self.wfile.write(self.body)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             worker = threading.Thread(target=server.serve_forever)
@@ -183,6 +188,19 @@ basalt_draft_proposed_tokens 8
             try:
                 base = f"http://127.0.0.1:{server.server_port}/v1"
                 self.assertEqual(timing.fetch_basalt_metrics(base)["prompt_tokens"], 100)
+                self.assertEqual(Handler.accept, "text/plain; version=0.0.4, text/plain; q=0.9")
+                Handler.content_type = "application/json; charset=utf-8"
+                Handler.body = b'{"basalt_queue_wait_seconds": 0.025, "cached_prompt_tokens": 12}'
+                result = timing.fetch_basalt_metrics(base)
+                self.assertEqual(result["queue_wait_ms"], 25)
+                self.assertEqual(result["cached_prompt_tokens"], 12)
+                self.assertIsNone(result["prompt_tokens"])
+                Handler.content_type = "text/plain"
+                self.assertEqual(timing.fetch_basalt_metrics(base), result)
+                Handler.content_type = "application/json"
+                Handler.body = b"[]"
+                with self.assertRaisesRegex(ValueError, "expected a Basalt metrics JSON object"):
+                    timing.fetch_basalt_metrics(base)
                 Handler.status = 302
                 with self.assertRaisesRegex(ValueError, "HTTP 302"):
                     timing.fetch_basalt_metrics(base)

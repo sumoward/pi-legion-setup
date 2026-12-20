@@ -21,27 +21,37 @@ pre{white-space:pre-wrap;font-size:12px}button,input,select{font:inherit;padding
 <input type=range id=slider min=0 value=0 style=width:300px> <span id=pos></span></header>
 <main><div id=sessions></div><div id=view></div></main>
 <script>
-let D=null,cur=null,idx=0,evs=[];
-async function load(){D=await(await fetch('/api/data')).json();
+let D=null,cur=null,curKey=null,idx=0,evs=[],lastPayload='';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const keyOf=s=>s.id+'|'+s.file;
+async function load(){
+ const payload=await(await fetch('/api/data')).text();
+ if(payload===lastPayload)return;  // unchanged: keep place, filters, open logs
+ lastPayload=payload; D=JSON.parse(payload);
+ const keepKind=kind.value;
  stats.textContent=`${D.summary.sessions} sessions · ${D.summary.events} events · ${D.summary.queue} queue jobs · agents: ${D.summary.agents.join(', ')}`;
- sessions.innerHTML=D.sessions.map((s,i)=>`<div class=sess onclick=pick(${i})><span class=agent>${s.agent}</span> ${s.started.slice(0,16).replace('T',' ')}<br><small>${s.cwd}<br>${s.model} · ${s.events.length} events</small></div>`).join('')
- +'<h3>Queue / handoffs</h3>'+D.queue.map(j=>`<div class=sess><b>${j.state}</b> ${j.id}<br><small>${j.summary}</small></div>`).join('');
+ sessions.innerHTML=D.sessions.map((s,i)=>`<div class="sess${keyOf(s)===curKey?' on':''}" onclick=pick(${i})><span class=agent>${esc(s.agent)}</span> ${esc(s.started.slice(0,16).replace('T',' '))}<br><small>${esc(s.cwd)}<br>${esc(s.model)} · ${s.events.length} events · ${esc(s.source||'session')}</small></div>`).join('')
+ +'<h3>Queue / handoffs</h3>'+D.queue.map(j=>`<div class=sess><b>${esc(j.state)}</b> ${esc(j.id)}<br><small>${esc(j.summary)}</small></div>`).join('');
  let kinds=[...new Set(D.sessions.flatMap(s=>s.events.map(e=>e.kind)))];
- kind.innerHTML='<option value="">all kinds</option>'+kinds.map(k=>`<option>${k}</option>`).join('');
- if(D.sessions.length)pick(0);}
-function pick(i){cur=D.sessions[i];document.querySelectorAll('.sess').forEach((e,j)=>e.classList.toggle('on',j==i));render()}
+ kind.innerHTML='<option value="">all kinds</option>'+kinds.map(k=>`<option>${esc(k)}</option>`).join('');
+ if(kinds.includes(keepKind))kind.value=keepKind;
+ const keepIdx=D.sessions.findIndex(s=>keyOf(s)===curKey);
+ if(keepIdx>=0){cur=D.sessions[keepIdx];render(false)}
+ else if(D.sessions.length)pick(0);
+}
+function pick(i){cur=D.sessions[i];curKey=keyOf(cur);idx=0;document.querySelectorAll('.sess').forEach((e,j)=>e.classList.toggle('on',j==i));render(true)}
 function filtered(){return cur.events.filter(e=>(!kind.value||e.kind==kind.value)&&(!q.value||(e.summary+e.detail).toLowerCase().includes(q.value.toLowerCase())))}
-function render(){evs=filtered();slider.max=Math.max(0,evs.length-1);idx=Math.min(idx,Math.max(0,evs.length-1));slider.value=idx;
+function render(scroll){evs=filtered();slider.max=Math.max(0,evs.length-1);idx=Math.min(idx,Math.max(0,evs.length-1));slider.value=idx;
  pos.textContent=evs.length?`${idx+1} / ${evs.length}`:'0';
- view.innerHTML=`<h2>${cur.agent} — ${cur.cwd}</h2><small>${cur.started} → ${cur.ended} · ${cur.model}</small>`+
- evs.map((e,i)=>`<div class="ev ${e.kind}" id=ev${i} style="${i==idx?'outline:2px solid #990f3d':''}"><span class=kind>${e.kind}</span> <small>${e.ts}</small><div>${e.summary.replace(/</g,'&lt;')}</div>${e.detail?`<details><summary>raw log</summary><pre>${e.detail.replace(/</g,'&lt;')}</pre></details>`:''}</div>`).join('');
- document.getElementById('ev'+idx)?.scrollIntoView({block:'center'})}
-function step(d){idx=Math.max(0,Math.min(evs.length-1,idx+d));render()}
-slider.oninput=()=>{idx=+slider.value;render()};q.oninput=()=>{idx=0;render()};kind.onchange=()=>{idx=0;render()};
+ view.innerHTML=`<h2>${esc(cur.agent)} — ${esc(cur.cwd)}</h2><small>${esc(cur.started)} → ${esc(cur.ended)} · ${esc(cur.model)}</small>`+
+ evs.map((e,i)=>`<div class="ev ${esc(e.kind)}" id=ev${i} style="${i==idx?'outline:2px solid #990f3d':''}"><span class=kind>${esc(e.kind)}</span> <small>${esc(e.ts)}</small><div>${esc(e.summary)}</div>${e.detail?`<details><summary>raw log</summary><pre>${esc(e.detail)}</pre></details>`:''}</div>`).join('');
+ if(scroll)document.getElementById('ev'+idx)?.scrollIntoView({block:'center'})}
+function step(d){idx=Math.max(0,Math.min(evs.length-1,idx+d));render(true)}
+slider.oninput=()=>{idx=+slider.value;render(true)};q.oninput=()=>{idx=0;render(true)};kind.onchange=()=>{idx=0;render(true)};
 load();setInterval(load,15000);
 </script></body></html>"""
 
-def make_handler(sessions, queue):
+def make_handler(sessions, queue, logs='~/pi-logs'):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def send_body(self, body, ctype):
@@ -50,14 +60,17 @@ def make_handler(sessions, queue):
             self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
         def do_GET(self):
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
-            elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue)), 'application/json')
+            elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
     return H
+
 if __name__ == '__main__':
     a = argparse.ArgumentParser(); a.add_argument('--host', default='127.0.0.1')
     a.add_argument('--port', type=int, default=8790)
-    a.add_argument('--sessions', default='~/.pi/agent/sessions'); a.add_argument('--queue', default='~/pi-queue')
+    a.add_argument('--sessions', default='~/.pi/agent/sessions')
+    a.add_argument('--queue', default='~/pi-queue')
+    a.add_argument('--logs', default='~/pi-logs')
     x = a.parse_args()
     print(f"Pi Swarm History http://{x.host}:{x.port}")
-    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue)).serve_forever()
+    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs)).serve_forever()

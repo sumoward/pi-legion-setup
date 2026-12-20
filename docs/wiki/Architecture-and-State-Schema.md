@@ -117,10 +117,10 @@ Run `~/pi-swarm.sh tag-panes` at any time to verify or re-apply `@pi_role` tags 
 
 ## 3. Cost Ledger JSONL (`~/pi-logs/cost-ledger.jsonl`)
 
-`damage-control.ts` appends one JSON line per assistant `turn_end` (and `pi-supervisor.sh` appends a `supervisor_complete` audit record):
+`damage-control.ts` appends one JSON line per assistant `turn_end` (and `pi-supervisor.sh` appends a `supervisor_complete` audit record). Example with uncached Kimi input:
 
 ```json
-{"ts":"2026-12-16T14:02:11Z","taskId":"my-cli-task","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":6400,"tokensOut":920,"totalTokens":7320,"costUsd":0.0184}
+{"ts":"2026-12-16T14:02:11Z","taskId":"my-cli-task","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":6400,"tokensOut":920,"totalTokens":7320,"costUsd":0.022}
 ```
 
 ---

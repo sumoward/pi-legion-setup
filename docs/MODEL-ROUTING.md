@@ -53,8 +53,10 @@ For fail-closed local-only Pi, use the [backend profile and isolated WSL launch]
 
 ## 5. Cost Ledger Format (`~/pi-logs/cost-ledger.jsonl`)
 
+Example with uncached Kimi input:
+
 ```json
-{"ts":"2026-12-16T09:00:00Z","taskId":"feat-cli","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":14200,"tokensOut":2100,"totalTokens":16300,"costUsd":0.0348}
+{"ts":"2026-12-16T09:00:00Z","taskId":"feat-cli","role":"lead","provider":"moonshot","model":"kimi-k3.1-pro","tokensIn":14200,"tokensOut":2100,"totalTokens":16300,"costUsd":0.0494}
 ```
 
 ---

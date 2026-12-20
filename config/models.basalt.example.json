@@ -64,10 +64,10 @@
           "contextWindow": 262144,
           "maxTokens": 32768,
           "cost": {
-            "input": 0.6,
-            "output": 2.5,
-            "cacheRead": 0.15,
-            "cacheWrite": 0.6
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.2,
+            "cacheWrite": 2
           }
         },
         {

@@ -276,6 +276,19 @@ class SchedulerTests(unittest.TestCase):
 
 
 class ObservabilityTests(unittest.TestCase):
+    def test_kimi_savings_baseline_matches_model_configs(self):
+        input_usd = obs.metrics([{"input_tokens": 1_000_000}], {})["cost_saved_vs_kimi_usd"]
+        output_usd = obs.metrics([{"output_tokens": 1_000_000}], {})["cost_saved_vs_kimi_usd"]
+        self.assertEqual((input_usd, output_usd), (2, 10))
+        for name in ("models.wsl.json", "models.windows.json", "models.basalt.example.json"):
+            with self.subTest(config=name):
+                config = json.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
+                moonshot = config["providers"]["moonshot"]
+                kimi = next(model for model in moonshot["models"] if model["id"] == "kimi-k3.1-pro")
+                self.assertEqual(kimi["cost"], {
+                    "input": input_usd, "output": output_usd, "cacheRead": 0.2, "cacheWrite": 2,
+                })
+
     def test_idle_gpu_is_not_throttling(self):
         for reasons, throttled in (
             ("0x0000000000000001", False),

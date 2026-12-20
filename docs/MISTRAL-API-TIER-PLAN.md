@@ -36,7 +36,7 @@ Preview facts checked 2026-12-18 (models released 2026-12-17). **Re-verify exact
 
 Relative to the `$2.00 / $10.00` Kimi K3.1 Pro baseline, Mistral 5 Nano and Flash are roughly 10–19× cheaper on input and 17–33× cheaper on output.
 
-> **Pricing table reconciliation note:** `config/models.wsl.json` and `config/models.basalt.example.json` currently list `moonshot/kimi-k3.1-pro` at `$0.60 / $2.50` per 1M tokens, while `scripts/vram_observability.py` uses `$2.00 / $10.00`. Reconcile all provider cost tables against current vendor pricing before running the Step 4 eval so cost-per-task comparisons are apples-to-apples.
+> **Pricing table reconciliation note:** The WSL, Windows, and Basalt model configs now match the `scripts/vram_observability.py` savings baseline of **$2.00 per 1M uncached input tokens and $10.00 per 1M output tokens**, as listed for standard `kimi-k3.1-pro` in [Kimi's public API pricing guide](https://www.kimi.ai/resources/kimi-k3-1-pro-pricing). The configs also use the listed $0.20 cache-read and $2.00 default (5-minute) cache-write rates per 1M tokens. Savings reports use the uncached baseline; ledger costs can reflect cache usage. Recheck vendor pricing before the Step 4 eval.
 
 ---
 

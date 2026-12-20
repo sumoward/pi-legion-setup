@@ -85,7 +85,7 @@ def validate_tool_call(
         return ToolEvalResult(
             valid=False,
             schema_valid=False,
-            silent_arg_corruption=True,
+            silent_arg_corruption=False,
             reason=f"expected exactly 1 tool call, got {len(tool_calls)}",
         )
 

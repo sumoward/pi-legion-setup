@@ -1,0 +1,15 @@
+{
+  "packages": [
+    "npm:@erikenz/pi-model-fallback",
+    "npm:pi-antigravity-acp-provider",
+    "npm:@gotgenes/pi-permission-system",
+    "npm:pi-advisor-flow"
+  ],
+  "defaultProvider": "basalt",
+  "defaultModel": "qwen4",
+  "lastChangelogVersion": "1.10.0",
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:@gotgenes/pi-permission-system\",\"scope\":\"user\"}": "52.1.0",
+    "{\"source\":\"npm:pi-advisor-flow\",\"scope\":\"user\"}": "0.18.3"
+  }
+}

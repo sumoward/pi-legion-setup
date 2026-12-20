@@ -1198,15 +1198,8 @@ const html = `<!DOCTYPE html>
 
       <div class="swarm-opts-row" id="swarmOptsRow" style="display:none;">
         <label>Repo <code>~/code/</code><input id="swarmRepoInput" type="text" placeholder="auto-from-spec (e.g. swarm-test-stats)" style="width:200px;" /></label>
-        <label>Routing
-          <select id="swarmFanOutSelect">
-            <option value="auto" selected>Auto (Direct Clauses or Lead Planning)</option>
-            <option value="lead-only">Lead Plans; Operator Delegates</option>
-            <option value="direct-clauses">Direct Multi-Pane Clauses</option>
-          </select>
-        </label>
-        <span class="badge badge-ok" id="swarmModeBadge">Hybrid · Cap $0.50</span>
-        <span class="muted small">Creates fresh worktrees + .swarm state, respawns panes in-place (never kills tmux / never auto-merges).</span>
+        <span class="badge badge-ok">Local · $0.00</span>
+        <span class="muted small">Initializes a structured task without changing panes. Start planning from WSL.</span>
       </div>
 
       <div class="dispatch-row">

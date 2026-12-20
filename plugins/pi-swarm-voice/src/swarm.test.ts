@@ -4,16 +4,15 @@ import {
   parseNaturalDispatch,
   parseSwarmClauses,
   sanitizeSlug,
-  swarmDispatchReceipt,
+  structuredSwarmCommands,
 } from "./server.ts";
 
-test("does not confirm a lead-only or shell-only swarm dispatch as assigned to a worker", () => {
-  const lead = "JOB_INIT_OK:fixture\nLEAD_SENT_OK\n";
-  expect(swarmDispatchReceipt(lead)).toEqual({ roles: ["lead"], workerAssigned: false });
-  expect(swarmDispatchReceipt(lead + "SHELL_DELEGATED_OK\n").workerAssigned).toBe(false);
-  expect(swarmDispatchReceipt(lead + "W1_DELEGATED_OK\n")).toEqual({
-    roles: ["lead", "worker1"], workerAssigned: true,
-  });
+test("initializes only a free structured job and provides the separate lead command", () => {
+  const repo = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const { taskId, init, next } = structuredSwarmCommands(repo, "Lead, plan. Worker one, build");
+  expect(taskId).toBe("abcdefghijklmnopqrstuvwxyz01234");
+  expect(init).toBe(`~/pi-swarm.sh job-init "$HOME/code/${repo}" '${taskId}' free 0 'Lead, plan. Worker one, build'`);
+  expect(next).toBe(`~/pi-swarm.sh delegate lead 'plan' '${taskId}'`);
 });
 
 describe("Single-pane natural parser (preserved)", () => {

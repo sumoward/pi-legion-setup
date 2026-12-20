@@ -243,6 +243,34 @@ class T(unittest.TestCase):
             candidate={'sha': 'abc1234'}, review=wrong_stage, test=receipt('shell')))])
         self.assertFalse(out['jobs'][0]['prReady'])
 
+    def test_candidate_live_git_status_uses_no_optional_locks(self):
+        # Read-only status must not rewrite the worktree index.
+        calls = []
+        original = status._git
+        answers = iter([
+            'refs/heads/worker1',      # worktree symbolic-ref
+            'refs/heads/main',         # repo symbolic-ref
+            'base123',                 # repo HEAD
+            'abc1234',                 # worktree HEAD
+            '',                        # clean status
+        ])
+        def scripted_git(*args, cwd):
+            calls.append(args)
+            return next(answers)
+        status._git = scripted_git
+        try:
+            live = status._candidate_live(
+                {'repo': '/repo', 'revision': 2,
+                 'worktrees': {'worker1': '/wt'},
+                 'branches': {'worker1': 'worker1'}},
+                {'revision': 2, 'baseBranch': 'refs/heads/main',
+                 'base': 'base123', 'sha': 'abc1234'})
+        finally:
+            status._git = original
+        self.assertTrue(live)
+        self.assertIn(('--no-optional-locks', 'status', '--porcelain'), calls)
+        self.assertNotIn(('status', '--porcelain'), calls)
+
     def test_http_read_only_and_host_guard(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, 'queue/queued/a.json', {'id': 'a', 'title': 'A'})

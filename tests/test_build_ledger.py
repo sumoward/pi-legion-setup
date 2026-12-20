@@ -1,4 +1,4 @@
-import json, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import contextlib, io, json, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -179,6 +179,265 @@ class T(unittest.TestCase):
         s = self.payload()['summary']
         self.assertEqual(s['failedOrCancelled'], 1)
         self.assertEqual(s['builds'], 1)
+
+    def test_queue_completed_at_is_recent_timestamp_with_fallbacks(self):
+        # Supervisor finish() stamps result.completedAt; without it
+        # queue completions sorted as undated and vanished from recent.
+        write(self.queue, 'done/recent.json',
+              {'id': 'recent', 'title': 'Recent queue build',
+               'localProfile': 'basalt',
+               'result': {'status': 'done', 'profile': 'basalt',
+                          'provider': 'basalt', 'model': 'qwen4',
+                          'completedAt': '2026-12-20T12:00:00Z'}})
+        write(self.queue, 'done/at.json',
+              {'id': 'at', 'title': 'At fallback',
+               'result': {'profile': 'basalt',
+                          'at': '2026-12-20T10:00:00Z'}})
+        write(self.queue, 'done/updated.json',
+              {'id': 'updated', 'title': 'Updated fallback',
+               'updatedAt': '2026-12-20T11:00:00Z',
+               'result': {'profile': 'ollama',
+                          'completedAt': 'not-a-date'}})
+        write(self.queue, 'done/attempt.json',
+              {'id': 'attempt', 'title': 'Attempt fallback',
+               'result': {'profile': 'basalt'},
+               'attempts': [{'completedAt': '2026-12-20T09:00:00Z'}]})
+        data = self.payload()
+        self.assertEqual([e['taskId'] for e in data['summary']['recent']],
+                         ['recent', 'updated', 'at', 'attempt'])
+        self.assertEqual(data['entries'][0]['timestamp'],
+                         '2026-12-20T12:00:00+00:00')
+
+    def test_queue_actual_model_evidence_and_older_receipts(self):
+        receipts = {
+            # Explicit evidence wins over requested/resolved profile.
+            'evidence': {'localProfile': 'basalt',
+                         'result': {'profile': 'basalt', 'provider': 'ollama',
+                                    'model': 'qwen3.5:9b'}},
+            # Older receipts: resolved profile, known local mapping.
+            'older-ollama': {'localProfile': 'basalt',
+                             'result': {'profile': 'ollama'}},
+            'older-basalt': {'localProfile': 'ollama',
+                             'result': {'profile': 'basalt'}},
+            # Requested profile alone proves nothing was run.
+            'requested-only': {'localProfile': 'basalt', 'result': {}},
+            # New receipt, execution never started: empty evidence
+            # must not be promoted via the resolved profile.
+            'not-started': {'localProfile': 'basalt',
+                            'result': {'profile': 'basalt', 'provider': '',
+                                       'model': ''}},
+            # Unknown profile/model: unknown, cost never invented.
+            'unknown-profile': {'result': {'profile': 'strata'}},
+            'paid-evidence': {'result': {'provider': 'moonshot',
+                                         'model': 'kimi'}},
+            # Bare local provider, no model: not established local.
+            'bare-local': {'result': {'provider': 'basalt', 'model': ''}},
+        }
+        for task_id, receipt in receipts.items():
+            write(self.queue, f'done/{task_id}.json',
+                  {'id': task_id, 'title': task_id, **receipt})
+        data = self.payload()
+        by_task = {e['taskId']: e for e in data['entries']}
+        self.assertEqual((by_task['evidence']['provider'],
+                          by_task['evidence']['model'],
+                          by_task['evidence']['costUsd']),
+                         ('ollama', 'qwen3.5:9b', 0))
+        self.assertEqual((by_task['older-ollama']['provider'],
+                          by_task['older-ollama']['model']),
+                         ('ollama', 'qwen3.5:9b'))
+        self.assertEqual((by_task['older-basalt']['provider'],
+                          by_task['older-basalt']['model']),
+                         ('basalt', 'qwen4'))
+        for task_id in ('requested-only', 'not-started'):
+            self.assertEqual((by_task[task_id]['provider'],
+                              by_task[task_id]['model'],
+                              by_task[task_id]['classification'],
+                              by_task[task_id]['costUsd']),
+                             ('', '', 'unknown', None))
+        self.assertIsNone(by_task['unknown-profile']['costUsd'])
+        self.assertEqual(by_task['unknown-profile']['classification'],
+                         'unknown')
+        self.assertIsNone(by_task['paid-evidence']['costUsd'])
+        self.assertEqual(by_task['paid-evidence']['classification'],
+                         'unknown')
+        self.assertIsNone(by_task['bare-local']['costUsd'])
+        self.assertEqual(by_task['bare-local']['classification'], 'unknown')
+        s = data['summary']
+        self.assertEqual(s['builds'], 8)
+        self.assertEqual(s['freeOrLocalBuilds'], 3)
+        self.assertEqual(s['zeroCostBuilds'], 3)
+        self.assertEqual(s['unknownBuilds'], 5)
+        self.assertNotIn('basalt/basalt', s['byModel'])
+
+    def test_queue_totals_include_more_than_500_receipts(self):
+        for i in range(501):
+            write(self.queue, f'done/q{i:04d}.json',
+                  {'id': f'q{i:04d}', 'title': f'Build {i}',
+                   'result': {'profile': 'basalt', 'provider': 'basalt',
+                              'model': 'qwen4',
+                              'completedAt': '2026-12-20T12:00:00Z'}})
+        data = self.payload()
+        s = data['summary']
+        self.assertEqual(s['builds'], 501)
+        self.assertEqual(s['zeroCostBuilds'], 501)
+        self.assertEqual(s['byModel']['basalt/qwen4']['builds'], 501)
+        self.assertEqual(len(s['recent']), 20)  # display cap only
+        self.assertEqual(len(data['entries']), 200)  # display cap only
+        self.assertEqual(data['warnings'], [])
+
+    def test_supervisor_held_retry_markers_are_not_builds(self):
+        def marker(task, status, ts):
+            # Exact supervisor_complete shape: local/<profile> model,
+            # no provider, no tokens, no cost.
+            return {'ts': ts, 'taskId': task, 'role': 'supervisor',
+                    'event': 'supervisor_complete', 'mode': 'free',
+                    'exitCode': 69, 'model': 'local/basalt',
+                    'lease': 'a' * 32, 'status': status,
+                    'reason': 'profile_unavailable'}
+        self.cost.write_text('\n'.join(json.dumps(r) for r in [
+            marker('held-only', 'held', '2026-12-20T09:00:00Z'),
+            marker('retry-only', 'retry', '2026-12-20T09:01:00Z'),
+            {'ts': '2026-12-20T09:02:00Z', 'taskId': 'held-task',
+             'role': 'worker1', 'provider': 'basalt', 'model': 'qwen4',
+             'totalTokens': 10, 'costUsd': 0},
+            marker('held-task', 'held', '2026-12-20T09:03:00Z'),
+            {'ts': '2026-12-20T09:04:00Z', 'taskId': 'retry-task',
+             'role': 'worker1', 'provider': 'basalt', 'model': 'qwen4',
+             'totalTokens': 10, 'costUsd': 0},
+            marker('retry-task', 'retry', '2026-12-20T09:05:00Z'),
+            {'ts': '2026-12-20T09:06:00Z', 'taskId': 'done-task',
+             'role': 'worker1', 'provider': 'basalt', 'model': 'qwen4',
+             'totalTokens': 10, 'costUsd': 0},
+            marker('done-task', 'held', '2026-12-20T09:07:00Z'),
+            marker('done-task', 'done', '2026-12-20T09:08:00Z'),
+        ]))
+        data = self.payload()
+        s = data['summary']
+        # Markers alone create no entries; worker entries keep the
+        # held/retry outcome evidence but are not builds.
+        self.assertEqual({e['taskId'] for e in data['entries']},
+                         {'held-task', 'retry-task', 'done-task'})
+        outcomes = {e['taskId']: e['outcome'] for e in data['entries']}
+        self.assertEqual(outcomes, {'held-task': 'held',
+                                    'retry-task': 'retry',
+                                    'done-task': 'done'})
+        self.assertEqual(s['builds'], 1)
+        self.assertEqual(s['freeOrLocalBuilds'], 1)
+        self.assertEqual(s['zeroCostBuilds'], 1)
+        self.assertEqual(s['heldOrRetry'], 2)
+
+    def test_queue_terminal_receipt_supersedes_held_marker(self):
+        self.cost.write_text('\n'.join(json.dumps(r) for r in [
+            {'ts': '2026-12-20T09:00:00Z', 'taskId': 'q1',
+             'role': 'worker1', 'provider': 'basalt', 'model': 'qwen4',
+             'costUsd': 0},
+            {'ts': '2026-12-20T09:01:00Z', 'taskId': 'q1',
+             'role': 'supervisor', 'event': 'supervisor_complete',
+             'model': 'local/basalt', 'status': 'held'},
+        ]))
+        write(self.queue, 'done/q1.json',
+              {'id': 'q1', 'title': 'Finished later',
+               'result': {'profile': 'basalt', 'provider': 'basalt',
+                          'model': 'qwen4',
+                          'completedAt': '2026-12-20T12:00:00Z'}})
+        data = self.payload()
+        self.assertEqual(data['summary']['builds'], 1)
+        self.assertEqual(data['entries'][0]['outcome'], 'done')
+        self.assertEqual(data['entries'][0]['timestamp'],
+                         '2026-12-20T12:00:00+00:00')
+
+    def test_failed_build_charge_in_known_spend_not_build_count(self):
+        self.cost.write_text('\n'.join(json.dumps(r) for r in [
+            {'ts': '2026-12-20T10:00:00Z', 'taskId': 'broke',
+             'role': 'worker1', 'provider': 'moonshot', 'model': 'kimi',
+             'totalTokens': 100, 'costUsd': 0.25},
+            {'ts': '2026-12-20T10:01:00Z', 'taskId': 'broke',
+             'role': 'supervisor', 'event': 'supervisor_complete',
+             'model': 'local/basalt', 'status': 'failed'},
+        ]))
+        ledger.append_entry(ledger.normalize(
+            {'id': 'ok', 'title': 'Local build', 'provider': 'basalt',
+             'model': 'qwen4', 'classification': 'local', 'costUsd': 0,
+             'outcome': 'done'}, 'manual'), self.ledger)
+        data = self.payload()
+        s = data['summary']
+        self.assertEqual(s['builds'], 1)  # failure is not a build
+        self.assertEqual(s['failedOrCancelled'], 1)
+        self.assertAlmostEqual(s['knownCostUsd'], 0.25)
+        self.assertAlmostEqual(s['buildKnownCostUsd'], 0)
+        self.assertAlmostEqual(s['failedOrCancelledKnownCostUsd'], 0.25)
+        self.assertEqual(s['byModel']['moonshot/kimi']['builds'], 0)
+        self.assertAlmostEqual(
+            s['byModel']['moonshot/kimi']['failedCostUsd'], 0.25)
+        page = ledger.render_html(data)
+        self.assertIn('failed/cancelled known cost', page)
+        self.assertIn('$0.25', page)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ledger.main(['report', '--ledger', str(self.ledger),
+                         '--cost-ledger', str(self.cost),
+                         '--queue', str(self.queue),
+                         '--eval-root', str(self.eval)])
+        self.assertIn('failed/cancelled $0.2500', out.getvalue())
+
+    def test_http_host_guard_mirrors_status(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), ledger.make_handler(
+            ledger=self.ledger, cost_ledger=self.cost,
+            queue_root=self.queue, eval_root=self.eval))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f'http://127.0.0.1:{server.server_address[1]}'
+            for path in ('/api/ledger', '/ledger', '/api/health'):
+                req = urllib.request.Request(
+                    base + path, headers={'Host': 'evil.example'})
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, 403)
+            req = urllib.request.Request(base + '/api/ledger',
+                                         headers={'Host': 'localhost'})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+        # Bind-host and allow_remote semantics match status.py.
+        server = ThreadingHTTPServer(('127.0.0.1', 0), ledger.make_handler(
+            bind_host='100.' + '64.0.5',
+            ledger=self.ledger, cost_ledger=self.cost,
+            queue_root=self.queue, eval_root=self.eval))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f'http://127.0.0.1:{server.server_address[1]}'
+            req = urllib.request.Request(
+                base + '/api/ledger',
+                headers={'Host': '100.' + '64.0.5:8792'})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+        server = ThreadingHTTPServer(('127.0.0.1', 0), ledger.make_handler(
+            allow_remote=True,
+            ledger=self.ledger, cost_ledger=self.cost,
+            queue_root=self.queue, eval_root=self.eval))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f'http://127.0.0.1:{server.server_address[1]}'
+            req = urllib.request.Request(base + '/api/ledger',
+                                         headers={'Host': 'evil.example'})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertTrue(ledger.host_allowed('127.0.0.1'))
+        self.assertTrue(ledger.host_allowed('::1'))
+        self.assertTrue(ledger.host_allowed('100.' + '64.0.1'))
+        self.assertTrue(ledger.host_allowed('fd7a:' + '115c:a1e0::1'))
+        self.assertFalse(ledger.host_allowed('0.0.0.0'))
+        self.assertFalse(ledger.host_allowed('192.168.1.10'))
+        self.assertTrue(ledger.host_allowed('192.168.1.10',
+                                            allow_remote=True))
 
     def test_classification(self):
         self.assertEqual(ledger.classify('basalt', 'qwen4'), 'local')

@@ -10,9 +10,16 @@ built without spending money.
   from the Pi extension and queue supervisor. Grouped by task + role +
   provider + model into build entries; supervisor completion rows set
   the outcome.
-- `~/pi-queue/{done,failed,cancelled}/*.json` — dispatch outcomes and
-  local profile. Local-profile builds are explicitly $0; anything else
-  has unknown cost.
+- `~/pi-queue/{done,failed,cancelled}/*.json` — dispatch outcomes.
+  Every terminal receipt is aggregated (only recent/display lists are
+  capped), timestamped by `result.completedAt` with `at`/`updatedAt`
+  fallbacks. The supervisor persists the resolved provider/model as
+  result evidence once execution starts (empty when it never started);
+  older receipts fall back to the resolved `result.profile` mapped
+  only where established (basalt → basalt/qwen4, ollama →
+  ollama/qwen3.5:9b). The requested `localProfile` alone proves
+  nothing. Cost is $0 only for an established local provider+model;
+  anything else has unknown cost.
 - `eval/results/*/results.json` — eval agent, pass counts, cost.
 - Dashboard sessions already show models/tokens per session; the ledger
   adds the build/feature view across sources.
@@ -27,7 +34,9 @@ built without spending money.
 - The T3 status payload (`/api/status`, PR #26) now carries a
   `buildLedger` summary; the ledger page serves at `/ledger` and JSON
   at `/api/ledger` on port 8792 beside the dashboard (8790) and status
-  API (8791), same FT look, read-only, loopback/Tailscale only.
+  API (8791), same FT look, read-only, loopback/Tailscale only, with
+  the same Host-header guard as the status API (DNS-rebinding
+  defence; `--allow-remote` overrides bind and Host checks).
 
 ## Recording
 
@@ -49,9 +58,15 @@ python3 swarm-history/build_ledger.py import-file \
 Classification: `free` / `local` / `subscription` / `paid` /
 `unknown`. Local is also free but counted separately. Unknown cost
 stays `null` (`costKnown: false`) and is never invented; a $0 build is
-only a build whose recorded cost is explicitly 0. Summary shows total
-builds, free/local, $0, paid, subscription, unknown, known cost, cost
-by provider/model, and recent builds.
+only a build whose recorded cost is explicitly 0 (including an
+established local queue build). Supervisor completion markers with no
+usage — held/retry dispatches in particular — are outcome evidence,
+not build contributions. Failed/cancelled work is not counted as
+builds, but its known charges are included in known spend
+(`knownCostUsd`) with a visible `failedOrCancelledKnownCostUsd`
+subtotal in the report, API and page. Summary shows total builds,
+free/local, $0, paid, subscription, unknown, known spend and its
+subtotals, cost by provider/model, and recent builds.
 
 ## Backfill
 

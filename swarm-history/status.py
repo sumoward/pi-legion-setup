@@ -199,7 +199,10 @@ def _candidate_live(job, candidate):
                 candidate.get("sha"))
     if identity != expected:
         return False
-    return _git("status", "--porcelain", cwd=worktree) == ""
+    # --no-optional-locks: this read-only check must not rewrite the
+    # worktree index (git status otherwise refreshes it opportunistically).
+    return _git("--no-optional-locks", "status", "--porcelain",
+                cwd=worktree) == ""
 
 
 def _pr_ready(job, stages):

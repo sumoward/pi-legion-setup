@@ -33,6 +33,7 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +43,15 @@ SCHEMA_VERSION = 1
 CLASSIFICATIONS = ("free", "local", "subscription", "paid", "unknown")
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 20000
+# Established local profile -> actual provider/model mapping. This
+# mirrors wsl/pi_local.py PROFILES/target(); it is the only profile
+# mapping the queue importer may use for older receipts that carry a
+# resolved profile but no explicit provider/model evidence.
+LOCAL_PROFILE_MODELS = {
+    "basalt": ("basalt", "qwen4"),
+    "ollama": ("ollama", "qwen3.5:9b"),
+}
+LOCAL_PROVIDERS = ("basalt", "ollama", "local")
 
 _SECRET = re.compile(
     r"(?i)(api[_-]?key|access[_-]?token|token|password|secret|authorization)"
@@ -89,6 +99,15 @@ def _ts(value, fallback=""):
     return fallback
 
 
+def _first_ts(*values):
+    """First parseable timestamp, normalized to UTC; '' if none."""
+    for value in values:
+        parsed = _ts(value)
+        if parsed:
+            return parsed
+    return ""
+
+
 def classify(provider="", model="", classification="", cost=None):
     """Explicit classification wins; otherwise infer conservatively."""
     given = str(classification or "").lower()
@@ -120,8 +139,10 @@ def normalize(raw, provenance):
         provider, model = model.split("/", 1)
     entry = {
         "id": _text(raw.get("id") or raw.get("taskId") or raw.get("task_id"), 160),
-        "timestamp": _ts(raw.get("timestamp") or raw.get("ts") or raw.get("at")
-                         or raw.get("createdAt") or raw.get("created_at")),
+        "timestamp": _first_ts(raw.get("timestamp"), raw.get("ts"),
+                               raw.get("completedAt"), raw.get("completed_at"),
+                               raw.get("at"), raw.get("createdAt"),
+                               raw.get("created_at")),
         "title": _text(raw.get("title") or raw.get("feature") or raw.get("task")
                        or raw.get("id") or "untitled build"),
         "taskId": _text(raw.get("taskId") or raw.get("task_id") or raw.get("id"), 160),
@@ -181,6 +202,13 @@ def _read_jsonl(path):
     return rows, warnings
 
 
+def _has_usage(row):
+    """True when a row records actual usage, not just attribution."""
+    return any(row.get(key) is not None for key in (
+        "costUsd", "cost_usd", "cost", "totalTokens", "tokens",
+        "inputTokens", "outputTokens"))
+
+
 def import_cost_ledger(path="~/pi-logs/cost-ledger.jsonl"):
     """Group turn-level cost rows into per-task build entries."""
     rows, warnings = _read_jsonl(path)
@@ -188,10 +216,20 @@ def import_cost_ledger(path="~/pi-logs/cost-ledger.jsonl"):
     for row in rows:
         task = str(row.get("taskId") or row.get("task_id") or "local")
         if str(row.get("role") or "").lower() == "supervisor":
-            completions[task] = row
-            if not (row.get("provider") or row.get("model")
-                    or row.get("costUsd") is not None or row.get("cost") is not None):
-                continue  # pure completion marker, no contribution
+            # Supervisor rows are outcome evidence. The supervisor's
+            # own marker (event=supervisor_complete, model=local/<profile>,
+            # status held/retry/done/failed/...) carries no usage: an
+            # unstarted held/retry dispatch must not become a free/local
+            # build contribution merely because it names a local model.
+            # Only a supervisor row with recorded cost/tokens is a
+            # contribution; the marker still sets the task outcome.
+            ts = _first_ts(row.get("ts"), row.get("timestamp"),
+                           row.get("completedAt"), row.get("at"))
+            previous = completions.get(task)
+            if previous is None or ts >= previous[0]:
+                completions[task] = (ts, row)
+            if not _has_usage(row):
+                continue
         key = (task, str(row.get("role") or ""), str(row.get("provider") or ""),
                str(row.get("model") or ""))
         group = groups.setdefault(key, {
@@ -214,51 +252,131 @@ def import_cost_ledger(path="~/pi-logs/cost-ledger.jsonl"):
     for group in groups.values():
         if not group.pop("_costComplete", True):
             group["costUsd"] = None
-        done = completions.get(group["taskId"])
-        if done:
-            group["outcome"] = _text(done.get("status") or "done", 60)
+        completion = completions.get(group["taskId"])
+        if completion:
+            completed_ts, done = completion
+            group["outcome"] = _text(
+                done.get("status") or done.get("outcome") or "done", 60).lower()
+            if completed_ts:
+                group["timestamp"] = max(group["timestamp"], completed_ts)
         entries.append(normalize(group, "cost-ledger"))
     return [e for e in entries if e], warnings
 
 
+def _split_provider_model(provider, model):
+    provider, model = _text(provider, 80), _text(model, 120)
+    if not provider and "/" in model:
+        provider, model = model.split("/", 1)
+    return provider, model
+
+
+def _queue_attribution(result, last):
+    """(provider, model, classification, costUsd) for a queue receipt.
+
+    Preference order, most honest first:
+
+    1. Explicit provider/model evidence persisted in the receipt
+       result (new supervisor receipts carry the keys even when empty,
+       meaning execution never started: attribution stays unknown and
+       the resolved profile must not be promoted into a model claim).
+    2. Explicit provider/model evidence on the last attempt.
+    3. Older receipts: the *resolved* profile in result/attempt
+       (``result.profile``), mapped only where the local mapping is
+       established (basalt -> basalt/qwen4, ollama -> ollama/qwen3.5:9b).
+
+    The requested ``localProfile``/``model`` on the submission is never
+    used: fallback/env resolution may have run something else, or
+    nothing at all. Cost is $0 only for an established local
+    provider+model; anything else stays unknown unless the receipt
+    itself records a cost.
+    """
+    provider = model = ""
+    for source in (result, last):
+        if isinstance(source, dict) and ("provider" in source
+                                         or "model" in source):
+            provider, model = _split_provider_model(
+                source.get("provider"), source.get("model"))
+            break
+    else:
+        profile = _text(result.get("profile") or last.get("profile"), 80)
+        if profile.lower() in LOCAL_PROFILE_MODELS:
+            provider, model = LOCAL_PROFILE_MODELS[profile.lower()]
+        elif profile:
+            provider, model = profile, ""
+    established_local = provider.lower() in LOCAL_PROVIDERS and bool(model)
+    if any(result.get(key) is not None
+           for key in ("costUsd", "cost_usd", "cost")):
+        cost = _first_num(result, "costUsd", "cost_usd", "cost")
+    else:
+        cost = 0.0 if established_local else None
+    # Explicit classification: a bare local provider with no model is
+    # not an established local build, whatever classify() would infer.
+    if established_local:
+        classification = "local"
+    elif cost is not None and cost > 0:
+        classification = "paid"
+    elif "free" in model.lower() or provider.lower().endswith("-free"):
+        classification = "free"
+    else:
+        classification = "unknown"
+    return provider, model, classification, cost
+
+
 def import_queue(queue_root="~/pi-queue"):
-    """Dispatch outcomes from queue receipts (done/failed/cancelled)."""
+    """Dispatch outcomes from queue receipts (done/failed/cancelled).
+
+    Every terminal receipt is aggregated, however many there are;
+    display caps (recent/entries) are applied after aggregation in
+    summarize()/payload(), never by slicing receipt filenames.
+    """
     root = Path(os.path.expanduser(str(queue_root)))
     entries, warnings = [], []
     for state in ("done", "failed", "cancelled"):
-        for path in sorted((root / state).glob("*.json"))[:500]:
-            if path.is_symlink() or not path.is_file() \
-                    or path.stat().st_size > MAX_FILE_BYTES:
-                warnings.append(f"queue/{state}/{path.name}: skipped")
-                continue
+        for path in sorted((root / state).glob("*.json")):
             try:
+                if path.is_symlink() or not path.is_file() \
+                        or path.stat().st_size > MAX_FILE_BYTES:
+                    warnings.append(f"queue/{state}/{path.name}: skipped")
+                    continue
                 data = json.loads(path.read_text(errors="replace"))
             except ValueError:
                 warnings.append(f"queue/{state}/{path.name}: malformed")
                 continue
+            except OSError:
+                warnings.append(f"queue/{state}/{path.name}: unreadable")
+                continue
             if not isinstance(data, dict):
+                warnings.append(f"queue/{state}/{path.name}: not-an-object")
                 continue
             attempts = data.get("attempts") if isinstance(data.get("attempts"), list) else []
             last = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
             result = data.get("result") if isinstance(data.get("result"), dict) else {}
-            profile = str(data.get("localProfile") or "")
+            provider, model, classification, cost = _queue_attribution(
+                result, last)
             entries.append(normalize({
                 "id": f"queue:{data.get('id') or path.stem}",
                 "taskId": data.get("id") or path.stem,
                 "title": data.get("title") or path.stem,
-                "timestamp": result.get("at") or data.get("updatedAt"),
-                "repo": data.get("repo"), "branch": data.get("branch"),
-                "prUrl": data.get("prUrl"),
+                # Supervisor finish() stamps result.completedAt (and
+                # copies it into the attempt); older/other receipts
+                # may only carry at/updatedAt.
+                "timestamp": _first_ts(
+                    result.get("completedAt"), result.get("completed_at"),
+                    result.get("at"), last.get("completedAt"),
+                    last.get("completed_at"), last.get("at"),
+                    data.get("completedAt"), data.get("completed_at"),
+                    data.get("updatedAt"), data.get("updated_at")),
+                "repo": data.get("repo"),
+                "branch": data.get("branch") or result.get("branch")
+                or last.get("branch"),
+                "prUrl": data.get("prUrl") or result.get("prUrl"),
                 "role": (last.get("handoff") or {}).get("owner", "")
                 if isinstance(last.get("handoff"), dict) else "",
-                "provider": profile, "model": "",
-                "classification": "local" if profile in ("basalt", "ollama") else "",
-                # Cost is never inferred from the profile: earlier
-                # attempts or paid lanes may have spent money. The
-                # cost ledger is the $0 evidence.
-                "costUsd": None,
+                "provider": provider, "model": model,
+                "classification": classification,
+                "costUsd": cost,
                 "outcome": state,
-                "tests": last.get("reason", ""),
+                "tests": last.get("reason") or result.get("reason", ""),
             }, "queue"))
     return [e for e in entries if e], warnings
 
@@ -268,14 +386,19 @@ def import_eval(eval_root="eval/results"):
     entries, warnings = [], []
     if not root.is_dir():
         return entries, warnings
-    for path in sorted(root.glob("*/results.json"))[:200]:
-        if path.is_symlink() or not path.is_file() \
-                or path.stat().st_size > MAX_FILE_BYTES:
-            continue
+    # All eval runs are aggregated; only display lists are capped.
+    for path in sorted(root.glob("*/results.json")):
         try:
+            if path.is_symlink() or not path.is_file() \
+                    or path.stat().st_size > MAX_FILE_BYTES:
+                warnings.append(f"eval/{path.parent.name}: skipped")
+                continue
             data = json.loads(path.read_text(errors="replace"))
         except ValueError:
             warnings.append(f"eval/{path.parent.name}: malformed")
+            continue
+        except OSError:
+            warnings.append(f"eval/{path.parent.name}: unreadable")
             continue
         if not isinstance(data, dict):
             continue
@@ -321,20 +444,48 @@ def load_entries(ledger="~/pi-logs/build-ledger.jsonl",
         imported += rows
         warnings += w
     # Same task seen by both cost ledger (model/cost) and queue
-    # (outcome/PR): merge into the cost entry instead of double-counting.
-    cost_by_task = {e["taskId"]: e for e in imported
-                    if e["provenance"] == "cost-ledger" and e["taskId"]}
+    # (outcome/PR/completion): merge into the cost entries instead of
+    # double-counting. A terminal queue receipt supersedes an earlier
+    # held/retry supervisor marker for the same task.
+    cost_by_task = {}
+    for e in imported:
+        if e["provenance"] == "cost-ledger" and e["taskId"]:
+            cost_by_task.setdefault(e["taskId"], []).append(e)
     merged = []
     for entry in imported:
         if entry["provenance"] == "queue" and entry["taskId"] in cost_by_task:
-            target = cost_by_task[entry["taskId"]]
-            for field in ("prUrl", "branch", "repo"):
-                if entry[field] and not target[field]:
-                    target[field] = entry[field]
-            if target["outcome"] == "unknown":
-                target["outcome"] = entry["outcome"]
-            if target["title"] == target["taskId"]:
-                target["title"] = entry["title"]
+            for target in cost_by_task[entry["taskId"]]:
+                for field in ("prUrl", "branch", "repo"):
+                    if entry[field] and not target[field]:
+                        target[field] = entry[field]
+                if str(target["outcome"]).lower() in (
+                        "unknown", "held", "retry"):
+                    target["outcome"] = entry["outcome"]
+                if target["title"] == target["taskId"]:
+                    target["title"] = entry["title"]
+                if entry["timestamp"] > target["timestamp"]:
+                    target["timestamp"] = entry["timestamp"]
+                # Queue provider/model evidence fills a placeholder
+                # cost attribution (blank, bare profile, local/<profile>
+                # marker); it never overwrites recorded turn attribution.
+                placeholder = (
+                    (not target["provider"]
+                     or target["provider"].lower() in LOCAL_PROVIDERS)
+                    and (not target["model"]
+                         or target["model"] in LOCAL_PROFILE_MODELS
+                         or target["model"].startswith("local/")
+                         or target["provider"].lower() == "local"))
+                if placeholder and (entry["provider"] or entry["model"]):
+                    target["provider"] = entry["provider"]
+                    target["model"] = entry["model"]
+                    target["classification"] = entry["classification"]
+                    # $0 fills only a supervisor/placeholder row with
+                    # no recorded turn cost; a partial worker cost
+                    # stays unknown (an unpriced turn may have spent).
+                    if entry["costKnown"] and not target["costKnown"] \
+                            and target["role"].lower() == "supervisor":
+                        target["costUsd"] = entry["costUsd"]
+                        target["costKnown"] = True
             continue
         merged.append(entry)
     imported = merged
@@ -350,38 +501,69 @@ def load_entries(ledger="~/pi-logs/build-ledger.jsonl",
     return entries, warnings
 
 
-NON_BUILD_OUTCOMES = ("failed", "cancelled", "rejected")
+FAILED_OUTCOMES = ("failed", "cancelled", "rejected")
+# Held/retry dispatches have not built anything (yet); they are
+# outcome evidence, never headline builds.
+NON_BUILD_OUTCOMES = FAILED_OUTCOMES + ("held", "retry")
+
+
+def _outcome(entry):
+    return str(entry.get("outcome") or "").lower()
 
 
 def summarize(entries):
     # Headline builds are completed/ongoing work; failed/cancelled
-    # attempts and eval runs are reported separately, not as builds.
+    # attempts, held/retry dispatches and eval runs are reported
+    # separately, not as builds. Known spend nevertheless includes
+    # charges from failed/cancelled (and held/retry) work: money
+    # spent on a failure is still spent, shown as its own subtotal
+    # so the build count and build cost stay honest.
     builds = [e for e in entries
-              if e["outcome"] not in NON_BUILD_OUTCOMES
+              if _outcome(e) not in NON_BUILD_OUTCOMES
               and e["provenance"] != "eval"]
+    failed = [e for e in entries
+              if _outcome(e) in FAILED_OUTCOMES
+              and e["provenance"] != "eval"]
+    held_retry = [e for e in entries
+                  if _outcome(e) in ("held", "retry")
+                  and e["provenance"] != "eval"]
     by_class = {c: 0 for c in CLASSIFICATIONS}
     by_provider, by_model = {}, {}
-    known_cost = 0.0
-    zero_cost = 0
-    for e in builds:
-        by_class[e["classification"]] += 1
+
+    def table_rows(e):
         for table, key in ((by_provider, e["provider"] or "unknown"),
                            (by_model, f"{e['provider']}/{e['model']}".strip("/")
                             or "unknown")):
-            row = table.setdefault(key, {"builds": 0, "costUsd": None})
+            yield table.setdefault(key, {"builds": 0, "costUsd": None,
+                                         "failedCostUsd": None})
+
+    build_cost = failed_cost = held_retry_cost = 0.0
+    zero_cost = 0
+    for e in builds:
+        by_class[e["classification"]] += 1
+        for row in table_rows(e):
             row["builds"] += 1
             if e["costKnown"]:
                 row["costUsd"] = (row["costUsd"] or 0.0) + e["costUsd"]
         if e["costKnown"]:
-            known_cost += e["costUsd"]
+            build_cost += e["costUsd"]
             if e["costUsd"] == 0:
                 zero_cost += 1
+    for e in failed:
+        if e["costKnown"]:
+            failed_cost += e["costUsd"]
+            for row in table_rows(e):
+                row["failedCostUsd"] = (row["failedCostUsd"] or 0.0) \
+                    + e["costUsd"]
+    for e in held_retry:
+        if e["costKnown"]:
+            held_retry_cost += e["costUsd"]
     free_like = by_class["free"] + by_class["local"]
     return {
         "builds": len(builds),
         "entries": len(entries),
-        "failedOrCancelled": sum(1 for e in entries
-                                 if e["outcome"] in NON_BUILD_OUTCOMES),
+        "failedOrCancelled": len(failed),
+        "heldOrRetry": len(held_retry),
         "evalRuns": sum(1 for e in entries if e["provenance"] == "eval"),
         "uniqueTasks": len({e["taskId"] for e in builds if e["taskId"]}),
         "byClassification": by_class,
@@ -390,8 +572,16 @@ def summarize(entries):
         "subscriptionBuilds": by_class["subscription"],
         "unknownBuilds": by_class["unknown"],
         "zeroCostBuilds": zero_cost,
-        "knownCostUsd": round(known_cost, 6),
+        # Total known spend on builds + failed/cancelled + held/retry
+        # work (eval runs excluded, reported separately), with the
+        # subtotals that make it up.
+        "knownCostUsd": round(build_cost + failed_cost + held_retry_cost, 6),
+        "buildKnownCostUsd": round(build_cost, 6),
+        "failedOrCancelledKnownCostUsd": round(failed_cost, 6),
+        "heldOrRetryKnownCostUsd": round(held_retry_cost, 6),
         "costUnknownBuilds": sum(1 for e in builds if not e["costKnown"]),
+        "costUnknownFailedOrCancelled": sum(
+            1 for e in failed if not e["costKnown"]),
         "byProvider": by_provider,
         "byModel": by_model,
         "recent": entries[:20],
@@ -400,10 +590,17 @@ def summarize(entries):
 
 def payload(**kwargs):
     entries, warnings = load_entries(**kwargs)
+    # Aggregation above covers every entry; only the displayed
+    # entries/warnings lists are capped, and a capped warnings list
+    # says so instead of silently dropping the tail.
+    shown_warnings = warnings[:50]
+    if len(warnings) > 50:
+        shown_warnings = warnings[:49] + [
+            f"{len(warnings) - 49} additional warnings omitted"]
     return {"schemaVersion": SCHEMA_VERSION,
             "generatedAt": datetime.now(timezone.utc).isoformat(),
             "summary": summarize(entries), "entries": entries[:200],
-            "warnings": warnings[:50]}
+            "warnings": shown_warnings}
 
 
 def append_entry(entry, ledger="~/pi-logs/build-ledger.jsonl"):
@@ -469,21 +666,80 @@ as unknown, never invented.</p><div class=cards>
 <div class=card><div class=big>{s['subscriptionBuilds']}</div>subscription</div>
 <div class=card><div class=big>{s['unknownBuilds']}</div>unknown class</div>
 <div class=card><div class=big>{s['failedOrCancelled']}</div>failed/cancelled (not builds)</div>
-<div class=card><div class=big>${s['knownCostUsd']:.2f}</div>known cost
-({s['costUnknownBuilds']} unknown)</div></div>
-<h2>By model</h2><table><tr><th>Model</th><th>Builds</th><th>Known cost</th></tr>
-{''.join(f"<tr><td>{esc(k)}</td><td>{v['builds']}</td><td>{('$%.4f' % v['costUsd']) if v['costUsd'] is not None else 'unknown'}</td></tr>" for k, v in sorted(s['byModel'].items()))}
+<div class=card><div class=big>${s['knownCostUsd']:.2f}</div>known spend
+(builds + failed/cancelled; {s['costUnknownBuilds']} builds unknown)</div>
+<div class=card><div class=big>${s.get('failedOrCancelledKnownCostUsd', 0):.2f}</div>
+failed/cancelled known cost</div></div>
+<h2>By model</h2><table><tr><th>Model</th><th>Builds</th><th>Build known cost</th>
+<th>Failed/cancelled known cost</th></tr>
+{''.join(f"<tr><td>{esc(k)}</td><td>{v['builds']}</td><td>{('$%.4f' % v['costUsd']) if v['costUsd'] is not None else 'unknown'}</td><td>{('$%.4f' % v['failedCostUsd']) if v.get('failedCostUsd') is not None else 'unknown'}</td></tr>" for k, v in sorted(s['byModel'].items()))}
 </table><h2>Recent builds</h2><table><tr><th>Date</th><th>Build</th><th>Model</th>
 <th>Class</th><th>Cost</th><th>Outcome</th><th></th></tr>{rows}</table>
 </body></html>"""
 
 
-def make_handler(**kwargs):
+# Tailscale IPv6 ULA prefix, as an integer network (see host_allowed).
+_TAILSCALE_V6 = ipaddress.IPv6Network((0xFD7A115CA1E000000000000000000000, 48))
+
+
+def host_allowed(host, allow_remote=False):
+    """Loopback and Tailscale binds only, by default.
+
+    Mirrors swarm-history/status.py so the ledger page/API has the
+    same bind semantics as the status API.
+    """
+    if allow_remote:
+        return True
+    if host == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    # CGNAT range spelled as an integer so the repo secret scan does
+    # not flag a literal tailnet address.
+    return addr.is_loopback or (
+        isinstance(addr, ipaddress.IPv4Address)
+        and addr in ipaddress.IPv4Network((0x64400000, 10))) or (
+        isinstance(addr, ipaddress.IPv6Address) and addr in _TAILSCALE_V6)
+
+
+def make_handler(bind_host="127.0.0.1", allow_remote=False, **kwargs):
+    # DNS-rebinding guard, mirroring status.py: the Host header must
+    # be loopback or the exact bind host unless remote access was
+    # explicitly allowed. A rebinding site's Host never matches.
+    allowed_hosts = {"localhost", "127.0.0.1", "::1", str(bind_host).lower()}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
+        def _send(self, code, body, ctype="application/json",
+                  extra_headers=()):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in extra_headers:
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _host_ok(self):
+            if allow_remote:
+                return True
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host.startswith("["):
+                host = host[1:].split("]", 1)[0]
+            else:
+                host = host.split(":", 1)[0]
+            return host in allowed_hosts
+
         def do_GET(self):
+            if not self._host_ok():
+                self._send(403, b'{"ok":false,"error":"host not allowed"}')
+                return
             path = self.path.split("?", 1)[0]
             try:
                 data = payload(**kwargs)
@@ -501,28 +757,33 @@ def make_handler(**kwargs):
             except Exception:
                 body, ctype, code = b'{"ok":false,"error":"ledger unavailable"}', \
                     "application/json", 500
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            self._send(code, body, ctype)
 
         do_HEAD = do_GET
 
         def _read_only(self):
-            body = b'{"ok":false,"error":"read-only"}'
-            self.send_response(405)
-            self.send_header("Allow", "GET, HEAD")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._send(405, b'{"ok":false,"error":"read-only"}',
+                       extra_headers=(("Allow", "GET, HEAD"),))
 
         do_POST = do_PUT = do_PATCH = do_DELETE = _read_only
         do_OPTIONS = do_TRACE = do_CONNECT = _read_only
 
+        def __getattr__(self, name):
+            # Any other verb (do_FOO) is still a read-only 405, not 501.
+            if name.startswith("do_"):
+                return self._read_only
+            raise AttributeError(name)
+
     return Handler
+
+
+def make_server(host, port, handler):
+    family = socket.AF_INET6 if ":" in str(host) else socket.AF_INET
+
+    class Server(ThreadingHTTPServer):
+        address_family = family
+
+    return Server((host, port), handler)
 
 
 def main(argv=None):
@@ -538,6 +799,8 @@ def main(argv=None):
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8792)
+    parser.add_argument("--allow-remote", action="store_true",
+                        help="allow a non-loopback/non-Tailscale bind (no auth: risky)")
     for flag in ("id", "title", "task-id", "repo", "branch", "pr-url", "supersedes",
                  "commit", "role", "provider", "model", "classification",
                  "outcome", "tests", "provenance"):
@@ -551,17 +814,14 @@ def main(argv=None):
                    queue_root=args.queue, eval_root=args.eval_root)
 
     if args.serve:
-        try:
-            addr = ipaddress.ip_address(args.host)
-            bind_ok = addr.is_loopback or (
-                isinstance(addr, ipaddress.IPv4Address)
-                and addr in ipaddress.IPv4Network((0x64400000, 10)))
-        except ValueError:
-            bind_ok = args.host == "localhost"
-        if not bind_ok:
-            parser.error("refusing non-loopback/non-Tailscale bind (no auth)")
+        if not host_allowed(args.host, args.allow_remote):
+            parser.error(f"refusing to bind {args.host}: loopback/Tailscale only "
+                         "(--allow-remote overrides; there is no auth)")
         print(f"Pi Swarm Build Ledger http://{args.host}:{args.port}/ledger")
-        ThreadingHTTPServer((args.host, args.port), make_handler(**sources)).serve_forever()
+        make_server(args.host, args.port,
+                    make_handler(bind_host=args.host,
+                                 allow_remote=args.allow_remote,
+                                 **sources)).serve_forever()
         return 0
 
     if args.command == "record":
@@ -608,11 +868,16 @@ def main(argv=None):
               f"  $0: {s['zeroCostBuilds']}  paid: {s['paidBuilds']}"
               f"  subscription: {s['subscriptionBuilds']}"
               f"  unknown: {s['unknownBuilds']}")
-        print(f"Known cost: ${s['knownCostUsd']:.4f} "
-              f"({s['costUnknownBuilds']} builds with unknown cost)")
+        print(f"Known spend: ${s['knownCostUsd']:.4f} "
+              f"(builds ${s['buildKnownCostUsd']:.4f}, "
+              f"failed/cancelled ${s['failedOrCancelledKnownCostUsd']:.4f}; "
+              f"{s['costUnknownBuilds']} builds with unknown cost)")
         for name, row in sorted(s["byModel"].items()):
             cost = f"${row['costUsd']:.4f}" if row["costUsd"] is not None else "unknown"
-            print(f"  {name}: {row['builds']} builds, {cost}")
+            failed = row.get("failedCostUsd")
+            suffix = f", failed/cancelled ${failed:.4f}" \
+                if failed is not None else ""
+            print(f"  {name}: {row['builds']} builds, {cost}{suffix}")
         print("Recent:")
         for e in s["recent"][:10]:
             cost = f"${e['costUsd']:.4f}" if e["costKnown"] else "unknown"

@@ -113,7 +113,27 @@ def relay(port, model):
     return Handler
 
 
-def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke):
+def linked_git_mount(workspace):
+    gitfile = workspace / ".git"
+    if not gitfile.is_file():
+        return []
+    marker, _, target = gitfile.read_text(encoding="utf-8").rstrip("\r\n").partition(": ")
+    admin = Path(target)
+    if marker != "gitdir" or admin.parent.name != "worktrees":
+        return []
+    if not admin.is_absolute():
+        raise ValueError("linked worktrees must use absolute Git metadata paths")
+    common = admin.parent.parent
+    declared = (admin / "commondir").read_text(encoding="utf-8").rstrip("\r\n")
+    source = common.resolve()
+    if (common.name != ".git" or not common.is_relative_to(Path.home()) or
+            not source.is_relative_to(Path.home().resolve()) or common.is_relative_to("/home/pi") or
+            (admin / declared).resolve() != source):
+        raise ValueError("linked worktree metadata must be in a standard .git directory under WSL home")
+    return ["--ro-bind", str(source), str(common)]
+
+
+def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=()):
     port, model = PROFILES[profile]
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
@@ -130,6 +150,7 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke):
         "--ro-bind", str(config), "/home/pi/agent/models.json",
         "--ro-bind", str(package), "/pi-package", "--ro-bind", str(node), "/pi-node/node",
         "--ro-bind", str(bridge), "/bridge",
+        *git_mount,
         "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
         "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),
@@ -152,6 +173,7 @@ def launch(profile, smoke):
         raise ValueError("use native WSL paths for the workspace, Node and Pi")
     if workspace in {Path("/"), Path.home(), Path("/home"), Path("/run"), Path("/tmp")}:
         raise ValueError("run from a dedicated WSL worktree")
+    git_mount = linked_git_mount(workspace)
     with tempfile.TemporaryDirectory(prefix="pi-local-", dir="/tmp") as private:
         root = Path(private)
         bridge = root / "bridge"
@@ -163,7 +185,8 @@ def launch(profile, smoke):
             sock.chmod(0o600)
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
-            argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile, smoke)
+            argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
+                           smoke, git_mount)
             try:
                 if not smoke:
                     return subprocess.run(argv).returncode

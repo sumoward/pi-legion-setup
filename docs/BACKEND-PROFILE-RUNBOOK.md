@@ -63,6 +63,9 @@ were restored; exit **1** means do not launch Pi until recovery is verified.
 ## 2. Exercise the active profile in WSL
 
 Use a dedicated trusted WSL worktree (not a Windows drive); Pi can edit it.
+For a linked Git worktree, run from its root and use standard absolute Git
+metadata paths under your WSL home. The common `.git` directory is mounted
+read-only: inspect with `git status` inside Free Mode and stage or commit outside it.
 The script uses Linux Node and the Linux Pi installed under `~/.npm-global`,
 and expects mirrored networking to reach the Windows localhost endpoints.
 Install prerequisites once, before starting Free Mode:

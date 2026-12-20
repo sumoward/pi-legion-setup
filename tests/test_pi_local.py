@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from wsl import pi_local
 
@@ -42,6 +43,29 @@ class FreeModeTest(unittest.TestCase):
                                 "/only/bridge", "/new/models.json", "basalt", False)
         symlink = args.index("--symlink")
         self.assertEqual(args[symlink + 1:symlink + 3], ["usr/bin", "/bin"])
+
+    def test_linked_worktree_mounts_only_absolute_common_metadata_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            main = home / "primary"
+            worktree = home / "linked"
+
+            def git(*args):
+                subprocess.run(["git", *args], check=True, capture_output=True)
+
+            git("init", str(main))
+            git("-C", str(main), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "--allow-empty", "-m", "initial")
+            git("-C", str(main), "worktree", "add", "--detach", str(worktree))
+
+            with patch.object(pi_local.Path, "home", return_value=home):
+                self.assertEqual(pi_local.linked_git_mount(main), [])
+                mount = pi_local.linked_git_mount(worktree)
+            common = str(main / ".git")
+            self.assertEqual(mount, ["--ro-bind", common, common])
+            args = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", worktree,
+                                    "/only/bridge", "/new/models.json", "basalt", False, mount)
+            self.assertLess(args.index(common), args.index("--"))
 
     def test_relay_denies_other_endpoints_models_and_redirects(self):
         requests = []

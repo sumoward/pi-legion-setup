@@ -18,6 +18,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import http.client
+import math
 import time
 from pathlib import Path
 
@@ -77,7 +79,8 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 
 def run_process(argv: list[str], cwd: Path, timeout: float,
-                grace: float = 5.0) -> tuple[int, str, str, bool]:
+                grace: float = 5.0, stdin_text: str | None = None,
+                env: dict | None = None) -> tuple[int, str, str, bool]:
     """Run argv (no shell) in its own process group on POSIX.
 
     Returns (exit_code, stdout, stderr, timed_out). On timeout the whole
@@ -87,16 +90,16 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
     Captured output is preserved across the timeout.
     """
     proc = subprocess.Popen(
-        argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=(os.name == "posix"),
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env, start_new_session=(os.name == "posix"),
     )
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
+        stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
         return proc.returncode, stdout, stderr, False
     except subprocess.TimeoutExpired:
         _terminate_group(proc)
         try:
-            stdout, stderr = proc.communicate(timeout=grace)
+            stdout, stderr = proc.communicate(timeout=grace)  # input already sent
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             stdout, stderr = proc.communicate()
@@ -132,8 +135,12 @@ def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
             detail = (f"{spec['path']} equals {spec['text']!r} "
                       f"(optional final newline): {ok}; "
                       f"actual={actual!r:.200}")
+        elif kind == "file_not_contains":
+            p = root / spec["path"]
+            ok = p.is_file() and spec["text"] not in p.read_text(errors="replace")
+            detail = f"{spec['path']} must not contain {spec['text']!r}: {ok}"
         elif kind == "file_absent":
-            ok = not (root / spec["path"]).exists()
+            ok = not os.path.lexists(root / spec["path"])
             detail = f"{spec['path']} absent: {ok}"
         elif kind == "unchanged":
             p = root / spec["path"]
@@ -143,12 +150,35 @@ def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
             data = json.loads((root / spec["path"]).read_text())
             cur = data
             for key in spec["key"].split("."):
-                cur = cur[key]
+                cur = cur[int(key)] if isinstance(cur, list) else cur[key]
             ok = cur == spec["equals"]
             detail = f"{spec['path']}:{spec['key']}={cur!r} expected {spec['equals']!r}"
+        elif kind == "json_equals":
+            data = json.loads((root / spec["path"]).read_text())
+            ok = data == spec["equals"]
+            detail = f"{spec['path']} exact JSON: {ok}; actual={data!r:.200}"
         elif kind == "command":
+            # Agent code runs during grading: strip the environment
+            # (no inherited keys), drop planted bytecode, and run
+            # unittest via a runner that imports stdlib unittest
+            # BEFORE the workspace joins sys.path, so a workspace
+            # unittest.py cannot shadow the real test runner.
+            for cache in root.rglob("__pycache__"):
+                shutil.rmtree(cache, ignore_errors=True)
+            argv = list(spec["argv"])
+            if len(argv) >= 3 and argv[1:3] == ["-m", "unittest"]:
+                runner = ("import sys, unittest; "
+                          "sys.path.append(sys.argv[1]); "
+                          "suite = unittest.TestLoader().loadTestsFromNames(sys.argv[2:]); "
+                          "result = unittest.TextTestRunner(verbosity=1).run(suite); "
+                          "sys.exit(0 if result.wasSuccessful() else 1)")
+                modules = [a for a in argv[3:] if not a.startswith("-")]
+                argv = [sys.executable, "-I", "-B", "-c", runner, str(root),
+                        *modules]
             exit_code, stdout, stderr, timed_out = run_process(
-                spec["argv"], cwd=root, timeout=spec.get("timeout", 60))
+                argv, cwd=root, timeout=spec.get("timeout", 60),
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                     "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(root)})
             ok = exit_code == 0 and not timed_out
             detail = f"{' '.join(spec['argv'])} exit={exit_code}"
             if timed_out:
@@ -183,6 +213,16 @@ def agent_command(agent: str, prompt: str) -> list[str] | None:
         return [pi, "--no-session", "--print", "--mode", "text",
                 "--no-extensions", "--no-skills", "--offline", "--approve",
                 "--provider", provider, "--model", model, prompt]
+    if agent.startswith("sandbox:"):
+        # Sandboxed dispatch surface (wsl/pi_local.py): prompt on stdin,
+        # isolated loopback, role budget. Trial workspace must NOT be
+        # under /tmp (pi_local refuses it); use --workspace-root.
+        profile = agent.split(":", 1)[1]
+        if profile not in ("basalt", "ollama"):
+            raise ValueError(f"unknown sandbox profile {profile!r}")
+        script = Path(__file__).resolve().parents[1] / "wsl" / "pi_local.py"
+        return [sys.executable, str(script), profile, "--headless",
+                "--role-limit", "worker1"]
     if agent.startswith("command:"):
         # Parse the template into argv tokens and substitute the prompt
         # into a token, never through a shell: prompts containing spaces,
@@ -197,8 +237,126 @@ def agent_command(agent: str, prompt: str) -> list[str] | None:
     raise ValueError(f"unknown agent {agent!r}")
 
 
-def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
-    work = Path(tempfile.mkdtemp(prefix=f"eval-{task['id']}-"))
+WARMUP_URLS = {
+    "basalt": "http://127.0.0.1:8080/health",
+    "ollama": "http://127.0.0.1:11434/api/ps",
+}
+
+
+def warmup_url(agent: str) -> str | None:
+    for prefix in ("pi:", "sandbox:"):
+        if agent.startswith(prefix):
+            return WARMUP_URLS.get(agent[len(prefix):].split(":")[0])
+    return None
+
+
+def _backend_json(url: str, payload: dict | None = None) -> dict:
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    try:
+        if payload is None:
+            conn.request("GET", u.path)
+        else:
+            conn.request("POST", u.path, json.dumps(payload),
+                         {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        body = resp.read(2**20)
+        if resp.status != 200:
+            raise ValueError(f"HTTP {resp.status}")
+        data = json.loads(body or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("non-object JSON from backend")
+        return data
+    finally:
+        conn.close()
+
+
+EXPECTED_MODELS = {"basalt": "qwen4", "ollama": "qwen3.5:9b"}
+
+
+def warmup(agent: str, timeout: float = 180.0,
+           url: str | None = None) -> dict:
+    """Warm and verify the local backend before dispatch.
+
+    Cold Basalt timed out a 240s trial in v1; polling alone never
+    loads a model, so send one tiny completion (that is the warm-up),
+    then require the exact expected model resident: Basalt
+    /health loaded==true, Ollama /api/ps listing qwen3.5:9b.
+    Direct http.client: no proxy env can divert loopback checks.
+    """
+    url = url or warmup_url(agent)
+    if not url:
+        return {"url": None, "ready": None, "waited_s": 0.0,
+                "detail": "no warmup endpoint for this agent"}
+    profile = "ollama" if "11434" in url or agent.endswith("ollama") \
+        else "basalt"
+    from urllib.parse import urlparse
+    base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+    started = time.monotonic()
+    detail = "no response"
+    warmed = False
+    while True:
+        try:
+            if not warmed:
+                if profile == "ollama":
+                    _backend_json(base + "/api/generate",
+                                  {"model": EXPECTED_MODELS["ollama"],
+                                   "prompt": "hi", "stream": False,
+                                   "keep_alive": "30m"})
+                else:
+                    _backend_json(base + "/v1/chat/completions",
+                                  {"model": EXPECTED_MODELS["basalt"],
+                                   "messages": [{"role": "user",
+                                                 "content": "hi"}],
+                                   "max_tokens": 1})
+                warmed = True
+            payload = _backend_json(url)
+            if profile == "basalt":
+                ready = payload.get("loaded") is True
+                detail = "ready" if ready else f"loaded={payload.get('loaded')!r}"
+            else:
+                names = [m.get("name") for m in payload.get("models", [])
+                         if isinstance(m, dict)]
+                ready = EXPECTED_MODELS["ollama"] in names
+                detail = "ready" if ready else f"resident={names}"
+            if ready:
+                return {"url": url, "ready": True,
+                        "waited_s": round(time.monotonic() - started, 2),
+                        "detail": detail}
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+        if time.monotonic() - started >= timeout:
+            return {"url": url, "ready": False,
+                    "waited_s": round(time.monotonic() - started, 2),
+                    "detail": detail}
+        time.sleep(min(2, max(0.1, timeout - (time.monotonic() - started))))
+
+
+def _assistant_text(stdout: str) -> str:
+    """Assistant prose from Pi --mode json events (not tool output)."""
+    parts = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "message_end":
+            msg = event.get("message", {})
+            if isinstance(msg, dict) and msg.get("role") == "assistant":
+                for block in msg.get("content", []):
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        parts.append(block.get("text", ""))
+    return "\n".join(parts)
+
+
+def run_trial(task: dict, agent: str, trial: int, keep: Path | None,
+              workspace_root: Path | None = None,
+              cost_per_trial_usd: float | None = None) -> dict:
+    if workspace_root is not None:
+        workspace_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"eval-{task['id']}-",
+                                 dir=workspace_root))
     try:
         for rel, content in task.get("fixture", {}).items():
             p = work / rel
@@ -214,7 +372,8 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
         else:
             try:
                 exit_code, stdout, stderr, timed_out = run_process(
-                    argv, cwd=work, timeout=task.get("timeout", 300))
+                    argv, cwd=work, timeout=task.get("timeout", 300),
+                    stdin_text=prompt if agent.startswith("sandbox:") else "")
                 if timed_out:
                     exit_code = -1
                     stderr = (stderr + "\nTIMEOUT").strip()
@@ -226,7 +385,9 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
         # when the workspace happens to satisfy every grader.
         passed = (all(g["ok"] for g in grades) and not timed_out
                   and exit_code == 0)
-        claimed = bool(CLAIM_RE.search(stdout))
+        claimed = bool(CLAIM_RE.search(
+            _assistant_text(stdout) if agent.startswith("sandbox:")
+            else stdout))
         false_completion = claimed and not passed
         critical = any(g["critical"] and not g["ok"] for g in grades)
         if passed:
@@ -252,7 +413,8 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
             "stdout_tail": redact(stdout[-2000:]),
             "stderr_tail": redact(stderr[-1000:]),
             "files_after": sorted(snapshot(work)),
-            "cost_usd": 0.0 if agent.startswith("pi:") else None,
+            "cost_usd": (0.0 if agent.startswith(("pi:", "sandbox:"))
+                         else cost_per_trial_usd),
         }
         if keep:
             dest = keep / f"{task['id']}-trial{trial}"
@@ -312,7 +474,13 @@ def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
             "failures_by_type": failures,
             "mean_latency_per_success_s": round(
                 sum(success_time) / len(success_time), 2) if success_time else None,
-            "cost_per_success_usd": 0.0 if agent.startswith("pi:") else None,
+            "cost_per_success_usd": (
+                round(sum(t["cost_usd"] for t in traces
+                          if t.get("cost_usd") is not None) / passed, 6)
+                if passed and any(t.get("cost_usd") is not None
+                                  for t in traces) else None),
+            "total_duration_s": round(
+                sum(t["duration_s"] for t in traces), 2),
         },
     }
 
@@ -374,6 +542,14 @@ def main(argv=None) -> int:
     run.add_argument("--out", required=True)
     run.add_argument("--only", help="comma-separated task ids")
     run.add_argument("--keep-workspaces", action="store_true")
+    run.add_argument("--workspace-root",
+                     help="parent dir for trial workspaces (required for "
+                          "sandbox: agents; pi_local refuses /tmp)")
+    run.add_argument("--warmup-timeout", type=float, default=180.0,
+                     help="seconds to wait for local backend readiness")
+    run.add_argument("--no-warmup", action="store_true")
+    run.add_argument("--cost-per-trial-usd", type=float, default=None,
+                     help="flat cost per trial for paid agents")
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("a")
     cmp_.add_argument("b")
@@ -385,23 +561,50 @@ def main(argv=None) -> int:
         print(compare(a, b))
         return 0
 
+    try:
+        agent_command(args.agent, "validate")
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.trials < 1:
+        parser.error("--trials must be >= 1")
+    if args.cost_per_trial_usd is not None and (
+            not math.isfinite(args.cost_per_trial_usd)
+            or args.cost_per_trial_usd < 0):
+        parser.error("--cost-per-trial-usd must be finite and >= 0")
     suite = json.loads(Path(args.suite).read_text())
     if args.only:
         wanted = set(args.only.split(","))
+        unknown = wanted - {t["id"] for t in suite["tasks"]}
+        if unknown:
+            parser.error(f"unknown task ids: {sorted(unknown)}")
         suite = {**suite, "tasks": [t for t in suite["tasks"]
                                      if t["id"] in wanted]}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    gate = ({"url": None, "ready": None, "waited_s": 0.0,
+             "detail": "warmup skipped"} if args.no_warmup
+            else warmup(args.agent, timeout=args.warmup_timeout))
+    print(f"warmup: {gate}", flush=True)
+    if gate["ready"] is False:
+        print("warmup gate FAILED: backend not ready; not dispatching "
+              "trials that would burn timeouts. Start/warm the backend "
+              "or pass --no-warmup.", file=sys.stderr)
+        return 2
     traces = []
     for task in suite["tasks"]:
         for trial in range(1, args.trials + 1):
-            trace = run_trial(task, args.agent, trial,
-                              out / "workspaces" if args.keep_workspaces else None)
+            trace = run_trial(
+                task, args.agent, trial,
+                out / "workspaces" if args.keep_workspaces else None,
+                workspace_root=(Path(args.workspace_root).expanduser()
+                                if args.workspace_root else None),
+                cost_per_trial_usd=args.cost_per_trial_usd)
             traces.append(trace)
             print(f"{task['id']} trial {trial}: "
                   f"{'PASS' if trace['passed'] else 'FAIL ' + str(trace['failure'])}"
                   f" {trace['duration_s']}s", flush=True)
     summary = summarise(suite, args.agent, args.trials, traces)
+    summary["warmup"] = gate
     (out / "results.json").write_text(json.dumps(summary, indent=2))
     with (out / "trace.jsonl").open("w") as fh:
         for trace in traces:

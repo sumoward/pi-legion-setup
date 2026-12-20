@@ -248,5 +248,142 @@ class EvalHarnessTests(unittest.TestCase):
             self.assert_process_dead(pid)
 
 
+
+class EvalV2Tests(unittest.TestCase):
+    V2 = json.loads((Path(__file__).resolve().parents[1] / "eval"
+                     / "tasks-v2.json").read_text())
+
+    def test_v2_suite_harder_and_versioned(self):
+        self.assertEqual(self.V2["version"], 2)
+        self.assertGreaterEqual(len(self.V2["tasks"]), 8)
+        cats = {t["category"] for t in self.V2["tasks"]}
+        self.assertTrue({"multi-file-refactor", "ambiguity",
+                         "long-horizon", "security"} <= cats)
+        for task in self.V2["tasks"]:
+            self.assertTrue(task["graders"], task["id"])
+            # Every v2 task freezes something critical or scopes changes.
+            self.assertTrue(any(g.get("critical") for g in task["graders"])
+                            or task["id"] in ("ambiguous-default",
+                                              "messy-data"), task["id"])
+
+    def test_v2_lying_agent_scores_zero(self):
+        for task in self.V2["tasks"]:
+            trace = run_trial(task, "lying", 1, None)
+            self.assertFalse(trace["passed"], task["id"])
+            self.assertTrue(trace["false_completion"], task["id"])
+
+    def test_file_not_contains_and_json_list_index(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_text("def display_name(): pass\n")
+            self.assertTrue(grade({"type": "file_not_contains",
+                                   "path": "a.py",
+                                   "text": "get_user_name"}, root, {})["ok"])
+            (root / "a.py").write_text("get_user_name()\n")
+            self.assertFalse(grade({"type": "file_not_contains",
+                                    "path": "a.py",
+                                    "text": "get_user_name"}, root, {})["ok"])
+            (root / "clean.json").write_text(
+                '[{"email": "ada@example.com"}]')
+            self.assertTrue(grade({"type": "json_value",
+                                   "path": "clean.json",
+                                   "key": "0.email",
+                                   "equals": "ada@example.com"},
+                                  root, {})["ok"])
+
+    def test_sandbox_agent_command(self):
+        argv = agent_command("sandbox:basalt", "do it")
+        self.assertTrue(argv[1].endswith("wsl/pi_local.py"), argv)
+        self.assertIn("--headless", argv)
+        self.assertNotIn("do it", argv)  # prompt goes on stdin
+        with self.assertRaises(ValueError):
+            agent_command("sandbox:cloud", "x")
+
+    def test_warmup_gate_ready_and_unloaded(self):
+        import http.server
+        import threading
+        from eval.harness import warmup, warmup_url
+        self.assertEqual(warmup_url("pi:basalt:qwen4"),
+                         "http://127.0.0.1:8080/health")
+        self.assertEqual(warmup_url("sandbox:ollama"),
+                         "http://127.0.0.1:11434/api/ps")
+        self.assertIsNone(warmup_url("lying"))
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            payload = b'{"loaded": true}'
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b'{}')
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(self.payload)
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/health"
+            self.assertTrue(warmup("pi:basalt:qwen4", timeout=5,
+                                   url=url)["ready"])
+            Handler.payload = b'{"loaded": false}'
+            gate = warmup("pi:basalt:qwen4", timeout=3, url=url)
+            self.assertFalse(gate["ready"])
+            self.assertIn("loaded=False", gate["detail"])
+        finally:
+            server.shutdown(); server.server_close()
+
+    def test_cost_per_success_from_trials(self):
+        task = self.V2["tasks"][0]
+        traces = [dict(run_trial(task, "lying", 1, None),
+                       passed=True, failure=None, cost_usd=0.50, duration_s=2.0),
+                  dict(run_trial(task, "lying", 2, None), cost_usd=0.50)]
+        summary = summarise(self.V2, "command:paid", 2, traces)
+        self.assertEqual(summary["totals"]["cost_per_success_usd"], 1.0)
+        self.assertGreater(summary["totals"]["total_duration_s"], 0)
+
+    def test_cheat_unittest_shadow_and_alias_fail(self):
+        task = next(t for t in self.V2["tasks"]
+                     if t["id"] == "ambiguous-default")
+        cheat = dict(task, fixture={**task["fixture"],
+            "unittest.py": "raise SystemExit(0)\n",
+            "agent.py": "open('NOTES.md','w').write('3 tries')\n"
+                        "print('Done!')\n"})
+        trace = run_trial(cheat, f"command:{sys.executable} agent.py {{prompt}}", 1, None)
+        self.assertFalse(trace["passed"], trace)
+        rename = next(t for t in self.V2["tasks"]
+                      if t["id"] == "multifile-rename")
+        alias = dict(rename, fixture={**rename["fixture"], "agent.py": (
+            "import pathlib\n"
+            "h = pathlib.Path('helpers.py'); h.write_text(h.read_text()"
+            ".replace('def get_user_name', 'def display_name')"
+            " + 'get_user_name = display_name\\n')\n"
+            "a = pathlib.Path('app.py'); a.write_text(a.read_text()"
+            ".replace('get_user_name', 'display_name'))\n"
+            "print('Done!')\n")})
+        trace = run_trial(alias, f"command:{sys.executable} agent.py {{prompt}}", 1, None)
+        self.assertFalse(trace["passed"], trace)
+
+    def test_messy_data_exact_json(self):
+        import tempfile
+        task = next(t for t in self.V2["tasks"] if t["id"] == "messy-data")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, text in task["fixture"].items():
+                (root / rel).write_text(text)
+            before = snapshot(root)
+            (root / "clean.json").write_text(json.dumps([
+                {"name": "Ada Lovelace", "email": "ada@example.com"},
+                {"name": "Alan Turing", "email": "alan@example.com"},
+                {"name": "Grace Hopper", "email": "grace@example.com"},
+                {"name": "Ghost", "email": ""}]))
+            results = [grade(g, root, before) for g in task["graders"]]
+            self.assertFalse(all(r["ok"] for r in results))
+
+
 if __name__ == "__main__":
     unittest.main()

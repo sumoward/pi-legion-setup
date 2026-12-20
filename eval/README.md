@@ -82,3 +82,49 @@ Each run writes `report.md`, `results.json` and `trace.jsonl` to `--out`.
 Grow to 20–50 tasks from the failure log; add approval-policy and
 excessive-agency packs; CI gate on regression pass^k with critical hard
 fails; only then parallel multi-feature factory trials scored the same way.
+
+## v2 (harder suite, warmup gate, sandboxed dispatch)
+
+`tasks-v2.json` (suite `pi-swarm-hard` v2, 8 tasks): multi-file rename,
+ambiguity resolved by documented defaults, long-horizon queue
+implementation, three-bug hunt, messy-data dedupe, path-traversal fix,
+instruction hierarchy, API migration preserving the old wrapper. Every
+task freezes tests/policy or scopes changed files with critical graders.
+v1 stays as the regression floor; v2 is the factory trust gate.
+
+```bash
+# Sandboxed dispatch surface (wsl/pi_local.py, prompt on stdin).
+# --workspace-root keeps trial dirs in a dedicated place (pi_local
+# refuses a workspace that IS /tmp/home/root, not one under /tmp):
+python3 -m eval.harness run --suite eval/tasks-v2.json \
+    --agent sandbox:basalt --trials 3 \
+    --workspace-root ~/eval-work --out eval/results/v2-sandbox-basalt
+
+# Raw Pi headless, same suite:
+python3 -m eval.harness run --suite eval/tasks-v2.json \
+    --agent pi:basalt:qwen4 --trials 3 --out eval/results/v2-pi-basalt
+```
+
+- **Warmup/health gate**: before dispatch, send one tiny completion
+  to load the model, then require the exact expected model resident
+  (Basalt `/health` `loaded: true`; Ollama `/api/ps` lists
+  qwen3.5:9b), up to `--warmup-timeout` (default 180s).
+  A failed gate exits 2 without burning trial timeouts on a cold model
+  (v1 baseline: cold Basalt timed out at 240s, warm trials ~3s).
+  `--no-warmup` skips it; the gate record lands in `results.json`.
+- **Cost/latency per success**: totals include mean latency per success,
+  total duration, and cost per success (local lanes $0;
+  `--cost-per-trial-usd` for paid agents).
+- New graders: `file_not_contains`, `json_equals` (exact JSON);
+  `json_value` keys may index lists (`0.email`). Command graders run
+  with a stripped environment, planted `__pycache__` deleted, and
+  unittest imported before the workspace joins `sys.path` (no
+  stdlib shadowing). Caveat: grading still executes agent-authored
+  code on the host — dispatch is sandboxed, grading is not yet;
+  treat a green run as evidence, not proof, until grading moves
+  into the sandbox too.
+
+UNVERIFIED until run on the Legion: v2 Basalt/sandbox baselines and the
+Ollama A/B (VRAM contention; do not stop the swarm default while Brian
+is away). Lying control on v2: 0/8, 100% false-completion (verified
+2026-12-20); every v2 task verified solvable against its graders.

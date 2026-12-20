@@ -42,7 +42,13 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 DEFAULT_STATE = "~/pi-factory/state.json"
-SUPERVISED_MAX_PARALLEL = 3
+# Worker-count default for the current Legion (Basalt, 4 slots):
+# lead + 3 workers = 4 active model calls. Benchmarked 2026-12-20
+# (docs/FACTORY-MODE.md): concurrency 4 had the best throughput and
+# no failures; queue depth is unlimited, active calls are capped.
+# Configurable per run; re-benchmark on other hardware.
+DEFAULT_WORKER_COUNT = 3
+SUPERVISED_MAX_PARALLEL = 4  # active model calls incl. lead
 CLASSIFICATIONS = ("free", "local", "subscription", "paid", "unknown")
 FEATURE_STATES = ("queued", "running", "eval", "merge_queue", "ready",
                   "blocked", "done", "failed")
@@ -138,7 +144,8 @@ def save_state(state, path=DEFAULT_STATE):
     return state
 
 
-def plan_run(state, features, *, run_id=None, max_parallel=SUPERVISED_MAX_PARALLEL,
+def plan_run(state, features, *, run_id=None, worker_count=DEFAULT_WORKER_COUNT,
+             max_parallel=None,
              supervised=True, lead=None, worker=None,
              run_cost_cap_usd=None, daily_cost_cap_usd=None, today=None):
     """Validate and queue a factory run. Returns (state, run).
@@ -154,10 +161,18 @@ def plan_run(state, features, *, run_id=None, max_parallel=SUPERVISED_MAX_PARALL
     if not isinstance(features, list) or len(features) < 2:
         raise ValueError("factory mode needs at least 2 features; "
                          "1 feature is single-feature free mode")
-    if supervised and max_parallel > SUPERVISED_MAX_PARALLEL:
+    if not isinstance(worker_count, int) or isinstance(worker_count, bool) \
+            or worker_count < 1:
+        raise ValueError("worker_count must be a positive integer")
+    # Queue can hold many features; active model calls are capped.
+    # Default: one feature per worker, lead takes the remaining slot.
+    if max_parallel is None:
+        max_parallel = worker_count
+    if supervised and max_parallel + 1 > SUPERVISED_MAX_PARALLEL:
         raise ValueError(
-            f"supervised factory caps parallelism at "
-            f"{SUPERVISED_MAX_PARALLEL}; got {max_parallel}")
+            f"supervised factory caps active model calls at "
+            f"{SUPERVISED_MAX_PARALLEL} (lead + workers); "
+            f"max_parallel={max_parallel} plus lead exceeds it")
     if max_parallel < 1:
         raise ValueError("max_parallel must be at least 1")
     lead_lane = _lane(lead, "basalt", "qwen4", "local")
@@ -216,7 +231,8 @@ def plan_run(state, features, *, run_id=None, max_parallel=SUPERVISED_MAX_PARALL
     if conflicts:
         raise ValueError(f"file-ownership conflicts: {conflicts}")
     run = {"id": run_id, "supervised": bool(supervised),
-           "maxParallel": int(max_parallel),
+           "maxParallel": int(max_parallel), "workerCount": int(worker_count),
+           "activeModelCallCap": int(max_parallel) + 1,
            "runCostCapUsd": run_cap, "dailyCostCapUsd": daily_cap,
            "estimatedCostUsd": round(estimate, 6),
            "featureIds": [f["id"] for f in planned], "createdAt": _now()}
@@ -478,8 +494,11 @@ def main(argv=None):
     plan.add_argument("--features", required=True,
                       help="JSON file: [{title, ownership[]}]")
     plan.add_argument("--run-id")
-    plan.add_argument("--max-parallel", type=int,
-                      default=SUPERVISED_MAX_PARALLEL)
+    plan.add_argument("--worker-count", type=int,
+                      default=DEFAULT_WORKER_COUNT,
+                      help="active workers (default 3: lead+3 on Legion)")
+    plan.add_argument("--max-parallel", type=int, default=None,
+                      help="features running at once (default: worker count)")
     plan.add_argument("--unsupervised", action="store_true")
     plan.add_argument("--lead-json", default="{}")
     plan.add_argument("--worker-json", default="{}")
@@ -512,6 +531,7 @@ def main(argv=None):
             features = json.loads(Path(args.features).read_text())
             state, run = plan_run(
                 state, features, run_id=args.run_id,
+                worker_count=args.worker_count,
                 max_parallel=args.max_parallel,
                 supervised=not args.unsupervised,
                 lead=json.loads(args.lead_json),

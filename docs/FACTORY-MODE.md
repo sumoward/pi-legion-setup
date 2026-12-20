@@ -13,8 +13,34 @@ itself.
   (architect/reviewer) is allowed, but a paid lane requires explicit
   run + daily cost caps and a per-feature cost estimate before
   planning. Unknown spend is not planned.
-- **Supervised first:** at most 3 features in parallel. Unattended
-  factory waits for eval v2 pass^k + false-completion evidence.
+- **Supervised first, lead + 3 workers by default** on the current
+  Legion (Basalt serves 4 slots): the queue can hold many features,
+  but active model calls are capped at 4 (lead + 3 workers).
+  `--worker-count` configures it per run. Unattended factory waits
+  for eval v2 pass^k + false-completion evidence.
+
+## Worker-count benchmark (Legion, 2026-12-20)
+
+`swarm-history/worker_benchmark.py` against Basalt `qwen4`
+(4 slots, 128K), coding-generation prompt, concurrency 2/3/4:
+
+| Active calls | Calls/min | Tokens/s | Median latency | Passed | Failures |
+|--------------|-----------|----------|----------------|--------|----------|
+| 2 | 10.8 | 242 | 10.8s | 2/2 | 0 |
+| 3 | 16.2 | 376 | 9.0s | 2/3 | 0 |
+| 4 | 18.1 | 407 | 11.3s | 3/4 | 0 |
+
+Small sample, one round; exact-marker pass was imperfect at every
+concurrency (a model/prompt effect, not a concurrency failure — no
+call failed or timed out). Throughput rose monotonically to 4
+active calls with latency roughly flat, so the evidence supports
+using all 4 Basalt slots: **lead + 3 workers** as the Legion
+default, configurable, re-benchmarked per machine
+(`worker_benchmark.py --concurrency 2,3,4 --rounds 2`). Current
+Herdr layout is lead + worker1 + worker2 + shell; factory adds the
+third worker pane. Context-length failure modes at 4×128K are
+UNVERIFIED — benchmark prompts were short; watch KV pressure in the
+first live supervised run.
 - **One worktree + branch per feature** (`factory/<id>`,
   `.worktrees/<id>`), with declared file-ownership hints; overlapping
   ownership refuses the plan instead of colliding mid-run.

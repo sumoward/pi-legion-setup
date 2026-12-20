@@ -173,6 +173,33 @@ class Factory(unittest.TestCase):
         self.assertEqual(by_id["a-one"]["state"], "running")
         self.assertEqual(by_id["b-two"]["group"], "widgets")
 
+    def test_worker_count_default_lead_plus_three(self):
+        state, run = self.planned()
+        self.assertEqual(run["workerCount"], 3)
+        self.assertEqual(run["maxParallel"], 3)
+        self.assertEqual(run["activeModelCallCap"], 4)  # lead + 3
+        state, run = self.planned(worker_count=2)
+        self.assertEqual(run["activeModelCallCap"], 3)
+        with self.assertRaises(ValueError):
+            self.planned(worker_count=0)
+
+    def test_worker_benchmark_recommendation(self):
+        import worker_benchmark
+        results = [
+            {"concurrency": 2, "calls": 4, "passed": 4, "failures": 0,
+             "callsPerMin": 10.0},
+            {"concurrency": 3, "calls": 6, "passed": 6, "failures": 0,
+             "callsPerMin": 15.0},
+            {"concurrency": 4, "calls": 8, "passed": 7, "failures": 0,
+             "callsPerMin": 16.0}]
+        self.assertEqual(worker_benchmark.recommend(results), 3)
+        fake = lambda base, model, n: {"n": n, "ok": True,
+                                       "latencySec": 0.1, "tokens": 10,
+                                       "error": ""}
+        out = worker_benchmark.benchmark("http://x", "m", (2, 3), 1,
+                                         caller=fake)
+        self.assertEqual(out["recommendedWorkers"], 3)
+
     def test_state_roundtrip(self):
         state, _ = self.planned()
         with tempfile.TemporaryDirectory() as tmp:

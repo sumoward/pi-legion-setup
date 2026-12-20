@@ -227,6 +227,7 @@ def switch_mode(io, code, *, allow_strata=False):
         state = io.inventory()
         backend.require(all(engine in target and model == target[engine] for engine, model in state.items()),
                         "conflicting engine still running after unload")
+    retained = list(state.items())
     pending = [(engine, model) for engine, model in mode.engines if engine not in state]
     reserved_vram = mode.min_free_vram_mib
     if code == "A":
@@ -234,8 +235,6 @@ def switch_mode(io, code, *, allow_strata=False):
         reserved_vram = sum(floors[engine] for engine, _ in pending)
     attempted = []
     try:
-        for engine, model in state.items():
-            io.retain(engine, model)
         for engine, model in pending:
             def check_resources():
                 others = {name: value for name, value in io.inventory().items() if name != engine}
@@ -250,6 +249,8 @@ def switch_mode(io, code, *, allow_strata=False):
             state[engine] = model
             if code == "A":
                 reserved_vram -= floors[engine]
+        for engine, model in retained:
+            io.retain(engine, model)
         backend.require(io.inventory() == target, "engine state changed during switch")
     except (*ERRORS, KeyboardInterrupt):
         for engine in reversed(attempted):

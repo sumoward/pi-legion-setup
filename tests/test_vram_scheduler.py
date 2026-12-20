@@ -189,7 +189,7 @@ class SchedulerTests(unittest.TestCase):
             io.load("ollama", "qwen3.8:27b", check_resources)
         host.http.assert_called_once_with("ollama", "/api/tags")
 
-    def test_switch_pins_resident_ollama_before_loading_a_missing_engine(self):
+    def test_switch_pins_resident_ollama_after_loading_missing_engines(self):
         args = argparse.Namespace(log=self.log, trial_dir=None)
         for mode, model, missing in (("A", "qwen3.5:9b", True), ("C", "qwen3.8:27b", False)):
             with self.subTest(mode=mode), patch.object(vram.backend, "Windows") as windows:
@@ -203,9 +203,7 @@ class SchedulerTests(unittest.TestCase):
                 io.unload = Mock()
 
                 def load(engine, loaded_model, _check_resources):
-                    host.http.assert_called_with("ollama", "/api/generate",
-                                                 {"model": model, "keep_alive": -1, "stream": False},
-                                                 timeout=90)
+                    host.http.assert_not_called()
                     resident[engine] = loaded_model
 
                 io.load = Mock(side_effect=load)
@@ -216,6 +214,16 @@ class SchedulerTests(unittest.TestCase):
                 host.http.assert_called_with("ollama", "/api/generate",
                                              {"model": model, "keep_alive": -1, "stream": False},
                                              timeout=90)
+
+    def test_admission_refusal_does_not_pin_resident_ollama(self):
+        resident = {"ollama": "qwen3.5:9b"}
+        io = MockIO(self.log, resident, free=1999)
+        io.retain = Mock()
+        with self.assertRaises(vram.ContentionError):
+            vram.switch_mode(io, "A")
+        io.retain.assert_not_called()
+        self.assertEqual(io.operations, [])
+        self.assertEqual(io.inventory(), resident)
 
     def test_retention_does_not_reload_an_evicted_model(self):
         args = argparse.Namespace(log=self.log, trial_dir=None)

@@ -3,17 +3,19 @@
 Automatically brings up Brian's entire Pi Legion bench when signing in to Windows — **idempotent, logged, and requiring NO Administrator privileges**.
 
 ## What Runs on Logon (`scripts/legion-autostart.ps1`)
-1. **Windows Native Ollama (`:11434`)**: Checks `http://localhost:11434/api/tags`; starts native Windows Ollama if absent, then preloads **only** `qwen3.5:9b` with `keep_alive: "30m"` (keeping VRAM lean).
-2. **WSL2 Ubuntu (`sumow`) + Mirrored Ollama Check**: Boots WSL2 cleanly (which also wakes systemd services `pi-supervisor.timer`, `sshd`, and the `legion-wsl` GitHub Actions runner) and verifies `http://localhost:11434` reachability from Linux.
+1. **One Windows backend**: Basalt/qwen4 on `127.0.0.1:8080` by default; select Ollama/qwen3.5:9b on `127.0.0.1:11434` explicitly for rollback. Autostart never switches engines or stops competitors; it refuses a conflict. It preloads only the selected model if needed (Ollama keep-alive: 30m).
+2. **WSL2 Ubuntu + mirrored loopback**: Boots WSL2 and probes the selected Windows backend. New wall panes select that same model.
 3. **`tmux` Session `pi` (`lead` / `worker1` / `worker2` / `shell` + `ops`)**: Checks `tmux has-session -t pi`. If absent, runs `~/pi-swarm.sh start ~/code default`. If already running, leaves it untouched.
 4. **Tailscale Status Check**: Verifies Tailscale IPv4 and `muse` peer visibility (read-only).
-5. **Logs**: Writes to `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log` (auto-prunes logs older than 14 days).
+5. **Logs**: Writes to `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log`. `logs/autostart-backend-*.jsonl` contains UTC timestamps and elapsed milliseconds since backend warm-up began for `listener-up`, `model-ready` and the first successful completion probe of that run. `-SkipPreload` stops after listener-up; Basalt can still load on its own.
 
 ---
 
 ## Install (No Admin Needed)
 
-Prefers a per-user Scheduled Task (`PiLegionAutostart`, `RunLevel=Limited`, 15-second logon delay, runs on battery too). Automatically falls back to the user Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PiLegionAutostart.lnk`) if Task Scheduler is restricted.
+Requires Windows Python 3.10+ (`py -3`) and an already-provisioned backend. Prefers a per-user Scheduled Task (`PiLegionAutostart`, `RunLevel=Limited`, 15-second logon delay, runs on battery too). Automatically falls back to the user Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PiLegionAutostart.lnk`) if Task Scheduler is restricted. Use `-BackendProfile ollama` instead for an Ollama installation.
+
+If an existing WSL Pi configuration predates Basalt support, back it up and merge the `providers.basalt` entry from [the WSL model template](../config/models.wsl.json) into `~/.pi/agent/models.json` before starting new Basalt wall panes.
 
 ```powershell
 # Install and run immediately to verify
@@ -72,5 +74,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjec
 ## Copy-Paste Prompt for Other AIs (Muse / Antigravity / PyCharm)
 
 ```text
-Brian's Legion laptop has non-admin logon autostart installed via `C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1` (Scheduled Task `PiLegionAutostart` or Startup folder fallback). On logon it starts Windows native Ollama (:11434, 9B warm with 30m keep-alive), boots WSL2 Ubuntu (`sumow`), starts the 4-pane tmux session `pi` (`lead`/`worker1`/`worker2`/`shell` + `ops`) if absent, and checks Tailscale. Never kill an existing `pi` tmux session unless Brian asks; inspect `logs/autostart-latest.log` to verify boot health or run `scripts/legion-autostart.ps1` (idempotent) if Ollama or tmux is down.
+Brian's Legion laptop uses non-admin logon autostart via `scripts/legion-autostart.ps1`. Check the selected backend (Basalt by default), `logs/autostart-latest.log` and the per-run `autostart-backend-*.jsonl` timings. Never kill an existing `pi` tmux session unless Brian asks.
 ```

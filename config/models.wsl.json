@@ -40,6 +40,31 @@
         }
       ]
     },
+    "basalt": {
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "api": "openai-completions",
+      "apiKey": "basalt",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false
+      },
+      "models": [
+        {
+          "id": "qwen4",
+          "name": "Qwen4-35B-A3B STQ (Basalt default)",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 131072,
+          "maxTokens": 32768,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    },
     "mistral": {
       "baseUrl": "https://api.mistral.ai/v1",
       "api": "openai-completions",

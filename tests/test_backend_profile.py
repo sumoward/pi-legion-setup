@@ -6,12 +6,17 @@ from scripts import backend_profile as profile
 
 class FakeLegion:
     def __init__(self):
-        self.procs = {"basalt": [], "ollama": [10], "whisper": [20, 21]}
+        self.procs = {"basalt": [], "ollama": [10], "whisper": [20, 21], "strata": []}
         self.models = [{"name": "qwen3.8:27b", "size_vram": 5000}]
         self.events = []
         self.free = 11000
         self.fail_basalt = False
         self.unknown_listener = False
+        self.basalt_model = "qwen4"
+        self.backups = 0
+
+    def backup(self):
+        self.backups += 1
 
     def snapshot(self):
         profile.require(not self.unknown_listener, "unknown listener")
@@ -36,6 +41,8 @@ class FakeLegion:
         assert not self.procs["basalt"] and not self.procs["ollama"]
         assert name != "basalt" or not self.procs["whisper"]
         self.procs[name] = [30]
+        if name == "basalt":
+            self.basalt_model = "qwen4"
 
     def wait(self, message, check):
         profile.require(check(), message)
@@ -58,7 +65,8 @@ class FakeLegion:
                 {"name": data["model"], "size_vram": 6000}]
             return {}
         if path == "/health":
-            return {"loaded": True} if engine == "basalt" else {"model": "large-v3-turbo"}
+            return ({"loaded": True, "model": self.basalt_model} if engine == "basalt" else
+                    {"model": "large-v3-turbo"})
         if path == "/v1/chat/completions":
             self.events.append(("smoke", engine))
             return {"choices": [{"message": {"content":
@@ -104,13 +112,74 @@ class BackendProfileTest(unittest.TestCase):
     def test_running_basalt_failing_smoke_still_triggers_rollback(self):
         io = FakeLegion()
         io.procs = {"basalt": [30], "ollama": [], "whisper": []}
+        io.basalt_model = "not-qwen4"
         io.fail_basalt = True
         self.assertEqual(profile.switch(io, "basalt"), 2)
-        self.assertEqual(io.events[:4], [
-            ("before", None), ("smoke", "basalt"), ("rollback", "ollama"), ("stop", "basalt"),
+        self.assertEqual(io.events[:7], [
+            ("before", None), ("stop", "basalt"), ("admission", "basalt"), ("start", "basalt"),
+            ("smoke", "basalt"), ("rollback", "ollama"), ("stop", "basalt"),
         ])
         self.assertEqual(io.events[-1], ("active", "ollama"))
         self.assertTrue(io.procs["whisper"])
+
+    def test_healthy_resident_profiles_do_not_back_up_restart_or_generate(self):
+        for engine in ("basalt", "ollama"):
+            with self.subTest(engine=engine):
+                io = FakeLegion()
+                if engine == "basalt":
+                    io.procs = {"basalt": [30], "ollama": [], "whisper": []}
+                io.models = [{"name": "qwen3.5:9b", "size_vram": 6000}]
+                state = io.snapshot()
+                self.assertEqual(profile.switch(io, engine), 0)
+                self.assertEqual(io.events, [("before", None), ("unchanged", engine)])
+                self.assertEqual(io.snapshot(), state)
+                self.assertEqual(io.backups, 0)
+
+    def test_force_backs_up_then_restarts_and_runs_smoke(self):
+        for engine in ("basalt", "ollama"):
+            with self.subTest(engine=engine):
+                io = FakeLegion()
+                if engine == "basalt":
+                    io.procs = {"basalt": [30], "ollama": [], "whisper": []}
+                io.models = [{"name": "qwen3.5:9b", "size_vram": 6000}]
+                with patch.object(io, "backup", side_effect=lambda: io.events.append(("backup", None))):
+                    self.assertEqual(profile.switch(io, engine, force=True), 0)
+                sequence = [("backup", None), ("stop", engine), ("start", engine), ("smoke", engine)]
+                self.assertEqual([event for event in io.events if event in sequence], sequence)
+
+    def test_backup_failure_does_not_switch_or_roll_back(self):
+        io = FakeLegion()
+        with patch.object(io, "backup", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                profile.switch(io, "basalt")
+        self.assertEqual(io.events, [("before", None)])
+
+    def test_autostart_only_loads_selected_backend_and_records_ordered_timings(self):
+        for engine in ("basalt", "ollama"):
+            with self.subTest(engine=engine):
+                io = FakeLegion()
+                io.procs = dict.fromkeys(io.procs, [])
+                io.models = []
+                with patch.object(io, "record", wraps=io.record) as record:
+                    profile.warm_selected(io, engine)
+                sequence = [("start", engine), ("listener-up", engine)]
+                if engine == "ollama":
+                    sequence.append(("generate", "qwen3.5:9b", "30m"))
+                sequence += [("model-ready", engine), ("smoke", engine), ("first-completion", engine)]
+                self.assertEqual([event for event in io.events if event[0] != "admission"], sequence)
+                phases = [call.kwargs for call in record.call_args_list if "timestamp" in call.kwargs]
+                self.assertEqual(len(phases), 3)
+                self.assertTrue(all(phase["timestamp"].endswith("+00:00") for phase in phases))
+                self.assertEqual([phase["elapsed_ms"] for phase in phases],
+                                 sorted(phase["elapsed_ms"] for phase in phases))
+
+    def test_autostart_refuses_conflict_and_can_skip_preload(self):
+        io = FakeLegion()
+        with self.assertRaisesRegex(profile.SwitchError, "conflicting engine"):
+            profile.warm_selected(io, "basalt")
+        self.assertEqual(io.events, [])
+        profile.warm_selected(io, "ollama", skip_preload=True)
+        self.assertEqual(io.events, [("listener-up", "ollama")])
 
     def test_cold_basalt_admission_refusal_still_triggers_rollback(self):
         io = FakeLegion()

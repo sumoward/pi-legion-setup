@@ -1,0 +1,12 @@
+{
+  "lead": {
+    "settings": {"compaction": {"enabled": true, "reserveTokens": 16384, "keepRecentTokens": 20000}}
+  },
+  "worker": {
+    "settings": {"compaction": {"enabled": true, "reserveTokens": 16384, "keepRecentTokens": 12000}}
+  },
+  "reviewer": {
+    "settings": {"compaction": {"enabled": true, "reserveTokens": 16384, "keepRecentTokens": 8000}},
+    "args": ["--tools", "read,grep,find,ls"]
+  }
+}

@@ -12,19 +12,24 @@
     Logon delay in seconds for Task Scheduler (default: 15).
 .PARAMETER RunNow
     Immediately trigger the autostart script after installing to verify it works.
+.PARAMETER BackendProfile
+    Select the single local backend to warm at logon (default: basalt).
 #>
 [CmdletBinding()]
 param(
     [ValidateSet("Auto", "TaskScheduler", "StartupFolder")]
     [string]$Method = "Auto",
     [int]$DelaySeconds = 15,
-    [switch]$RunNow
+    [switch]$RunNow,
+    [ValidateSet("basalt", "ollama")]
+    [string]$BackendProfile = "basalt"
 )
 
 $ErrorActionPreference = "Stop"
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot    = Split-Path -Parent $ScriptDir
 $AutoScript  = Join-Path $ScriptDir "legion-autostart.ps1"
+$AutoArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AutoScript`" -BackendProfile $BackendProfile"
 $TaskName    = "PiLegionAutostart"
 $StartupDir  = [Environment]::GetFolderPath("Startup")
 $ShortcutLnk = Join-Path $StartupDir "$TaskName.lnk"
@@ -43,7 +48,7 @@ if ($Method -eq "Auto" -or $Method -eq "TaskScheduler") {
     try {
         $action = New-ScheduledTaskAction `
             -Execute "powershell.exe" `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AutoScript`"" `
+            -Argument $AutoArgs `
             -WorkingDirectory $RepoRoot
 
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
@@ -67,7 +72,7 @@ if ($Method -eq "Auto" -or $Method -eq "TaskScheduler") {
             -Trigger $trigger `
             -Principal $principal `
             -Settings $settings `
-            -Description "Starts Windows Ollama (9B preload), WSL2 Ubuntu, tmux 'pi' 4-pane wall if absent, and checks Tailscale on logon." `
+            -Description "Warms $BackendProfile, starts WSL2 Ubuntu and the tmux wall if absent, and checks Tailscale." `
             -Force
 
         # Clean up any fallback Startup shortcut to avoid double-running
@@ -87,7 +92,7 @@ if (-not $installedVia) {
     $wsh = New-Object -ComObject WScript.Shell
     $sc = $wsh.CreateShortcut($ShortcutLnk)
     $sc.TargetPath = "powershell.exe"
-    $sc.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AutoScript`""
+    $sc.Arguments = $AutoArgs
     $sc.WorkingDirectory = $RepoRoot
     $sc.WindowStyle = 7  # Minimized/Hidden
     $sc.Description = "Pi Legion Logon Autostart"
@@ -102,7 +107,7 @@ Write-Host "Log file location      : $(Join-Path $RepoRoot 'logs\autostart-lates
 
 if ($RunNow) {
     Write-StepHeader "Running Autostart Verification Now"
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $AutoScript
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $AutoScript -BackendProfile $BackendProfile
     if ($LASTEXITCODE -ne 0) {
         throw "Autostart verification exited with code $LASTEXITCODE."
     }

@@ -115,9 +115,11 @@ sequenceDiagram
 
 ## One-Click Setup (`RUN-ALL.bat`)
 
-On a fresh setup, provision the reviewed native WSL Node/npm and Windows
-Ollama releases first. Then run **[RUN-ALL.bat](RUN-ALL.bat)** (or
-`.\RUN-ALL.ps1` in PowerShell). Back up before rerunning on an existing host:
+On a fresh setup, provision the reviewed native WSL Node/npm, Windows Python
+3.10+ (`py -3`), and Windows Ollama releases first. Then run
+**[RUN-ALL.bat](RUN-ALL.bat)** (or `.\RUN-ALL.ps1` in PowerShell). The
+orchestrator backs up existing allowlisted configs into each user's private
+`.pi-legion-backups` directory before changing them.
 
 1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale (redacted), and BOM diagnostics.
 2. `scripts/02-install-wsl-ubuntu.ps1` — Self-elevates via UAC **only** if Ubuntu is missing. Restart if asked, launch Ubuntu once to create your non-root Linux user, then re-run `RUN-ALL.bat`.
@@ -175,8 +177,8 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 # Sync & build the bundled Pi Swarm Voice MCP App plugin
 .\scripts\06-install-voice-plugin.ps1
 
-# Install non-admin Windows logon autostart (Ollama + WSL2 + tmux swarm + Tailscale check)
-.\scripts\install-autostart.ps1 -RunNow
+# Install non-admin Windows logon autostart (select just one local backend)
+.\scripts\install-autostart.ps1 -BackendProfile basalt -RunNow
 
 # Run Windows repo verification (see CI checks below for the full test matrix)
 .\tests\Verify-Repo.ps1

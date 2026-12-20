@@ -3,18 +3,21 @@
 .SYNOPSIS
     Idempotent Windows logon autostart script for Brian's Pi Legion setup (NO admin required).
 .DESCRIPTION
-    1. Checks Windows native Ollama on http://localhost:11434; starts it if absent and preloads
-       ONLY qwen3.5:9b with 30m keep-alive.
-    2. Boots WSL2 Ubuntu (user sumow) and verifies mirrored WSL -> Windows Ollama reachability.
+    1. Starts or warms only the selected Windows loopback backend; never switches engines.
+    2. Boots WSL2 Ubuntu and probes the selected backend over mirrored loopback.
     3. Starts tmux session 'pi' (4-pane wall: lead / worker1 / worker2 / shell + ops) ONLY if absent.
     4. Checks Tailscale status and logs peer reachability.
     5. Writes timestamped logs to logs/autostart-YYYYMMDD.log (and logs/autostart-latest.log).
 .PARAMETER SkipPreload
-    Skip preloading qwen3.5:9b into Ollama VRAM.
+    Stop backend verification after listener-up (Basalt may load on its own).
+.PARAMETER BackendProfile
+    Basalt (default) or Ollama.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipPreload
+    [switch]$SkipPreload,
+    [ValidateSet("basalt", "ollama")]
+    [string]$BackendProfile = "basalt"
 )
 
 $ErrorActionPreference = "Continue"
@@ -54,15 +57,6 @@ function Write-AutoLog {
     Write-Host $line
 }
 
-function Test-OllamaReady {
-    try {
-        $null = Invoke-RestMethod -Uri "http://localhost:11434/api/tags" -TimeoutSec 3
-        return $true
-    } catch {
-        return $false
-    }
-}
-
 $exitCode = 0
 Write-AutoLog "INFO" "=== Pi Legion Autostart Begin (User=$env:USERNAME, Host=$env:COMPUTERNAME) ==="
 
@@ -74,81 +68,49 @@ try {
 } catch {}
 
 # -------------------------------------------------------------------------
-# 1. Windows Native Ollama (:11434) + 9B-only preload (keep-alive 30m)
+# 1. Selected Windows backend
 # -------------------------------------------------------------------------
-if (Test-OllamaReady) {
-    Write-AutoLog "PASS" "Ollama already reachable on http://localhost:11434."
+$backendScript = Join-Path $ScriptDir "backend_profile.py"
+$backendEvidence = Join-Path $LogDir ("autostart-backend-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff") + ".jsonl")
+$backendArgs = @($BackendProfile.ToLowerInvariant(), "--autostart", "--evidence", $backendEvidence)
+if ($SkipPreload) { $backendArgs += "--skip-preload" }
+if (-not (Get-Command py.exe -ErrorAction SilentlyContinue)) {
+    Write-AutoLog "FAIL" "Windows Python launcher py.exe not found."
+    $exitCode = 1
 } else {
-    Write-AutoLog "INFO" "Ollama not responding on :11434; starting Windows native Ollama..."
-    $ollamaApp = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
-    $ollamaExe = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
-    if (Test-Path $ollamaApp) {
-        Start-Process -FilePath $ollamaApp -WindowStyle Hidden
-    } elseif (Test-Path $ollamaExe) {
-        Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden
-    } elseif (Get-Command ollama -ErrorAction SilentlyContinue) {
-        Start-Process -FilePath (Get-Command ollama).Source -ArgumentList "serve" -WindowStyle Hidden
-    } else {
-        Write-AutoLog "FAIL" "Ollama executable not found."
-        $exitCode = 1
-    }
-
-    $ready = $false
-    for ($i = 0; $i -lt 15; $i++) {
-        Start-Sleep -Seconds 2
-        if (Test-OllamaReady) { $ready = $true; break }
-    }
-    if ($ready) {
-        Write-AutoLog "PASS" "Ollama started and responding on http://localhost:11434."
-    } else {
-        Write-AutoLog "FAIL" "Ollama did not become ready on :11434 within 30s."
-        $exitCode = 1
-    }
-}
-
-if (-not $SkipPreload -and (Test-OllamaReady)) {
-    try {
-        $ps = Invoke-RestMethod -Uri "http://localhost:11434/api/ps" -TimeoutSec 5
-        $loadedNames = @($ps.models | ForEach-Object { $_.name })
-        if ($loadedNames -contains "qwen3.5:9b") {
-            Write-AutoLog "PASS" "Ollama qwen3.5:9b already warm in VRAM."
-        } else {
-            Write-AutoLog "INFO" "Preloading Ollama qwen3.5:9b (keep_alive=30m)..."
-            $null = Invoke-RestMethod -Method Post -Uri "http://localhost:11434/api/generate" `
-                -ContentType "application/json" -Body '{"model":"qwen3.5:9b","keep_alive":"30m"}' -TimeoutSec 90
-            Write-AutoLog "PASS" "Preloaded qwen3.5:9b (keep_alive=30m)."
-        }
-    } catch {
-        Write-AutoLog "WARN" "Could not preload qwen3.5:9b: $_"
-    }
+    $backendOut = @(& py.exe -3 $backendScript @backendArgs 2>&1)
+    if ($LASTEXITCODE -ne 0) { $exitCode = 1 }
+    $level = if ($exitCode -eq 0) { "PASS" } else { "FAIL" }
+    foreach ($line in $backendOut) { Write-AutoLog $level "Backend: $line" }
 }
 
 # -------------------------------------------------------------------------
-# 2. Boot WSL2 Ubuntu + verify mirrored Ollama + start tmux 'pi' if absent
+# 2. Boot WSL2 Ubuntu + verify selected backend + start tmux 'pi' if absent
 # -------------------------------------------------------------------------
 $distro = Get-WslUbuntuName
 if (-not $distro) {
     Write-AutoLog "FAIL" "WSL Ubuntu distro not found."
     $exitCode = 1
-} else {
+} elseif ($exitCode -eq 0) {
     Write-AutoLog "INFO" "Booting WSL2 distro '$distro' and checking tmux session 'pi'..."
+    $backendUrl = if ($BackendProfile -eq "basalt") { "http://127.0.0.1:8080/health" } else { "http://127.0.0.1:11434/api/tags" }
+    $backendModel = if ($BackendProfile -eq "basalt") { "basalt/qwen4" } else { "ollama/qwen3.5:9b" }
+    $curlFlags = if ($SkipPreload) { "-sS" } else { "-fsS" }
     $wslBootScript = @'
 set -euo pipefail
 export PATH="$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 echo "WSL_USER=$(whoami)"
-if curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-  echo "WSL_OLLAMA=OK"
-else
-  echo "WSL_OLLAMA=UNREACHABLE"
-fi
+curl --noproxy '*' @CURL_FLAGS@ --max-time 3 '@BACKEND_URL@' >/dev/null
+echo "WSL_BACKEND=OK"
 
 if tmux has-session -t pi 2>/dev/null; then
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
   ~/pi-swarm.sh tag-panes >/dev/null 2>&1 || true
   echo "TMUX_ACTION=ALREADY_RUNNING (re-tagged @pi_role, sourced ~/.tmux.conf)"
 else
-  ~/pi-swarm.sh start "$HOME/code" default >/dev/null
+  PI_LEAD_MODEL='@BACKEND_MODEL@' PI_WORKER1_MODEL='@BACKEND_MODEL@' PI_WORKER2_MODEL='@BACKEND_MODEL@' \
+    ~/pi-swarm.sh start "$HOME/code" default >/dev/null
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
   echo "TMUX_ACTION=STARTED"
 fi
@@ -182,6 +144,7 @@ if [ -d "$HOME/code/.swarm" ]; then
   done
 fi
 '@
+    $wslBootScript = $wslBootScript.Replace("@BACKEND_URL@", $backendUrl).Replace("@BACKEND_MODEL@", $backendModel).Replace("@CURL_FLAGS@", $curlFlags)
     $wslOut = @(Invoke-WslBash -Distro $distro -Script $wslBootScript -LoginShell 2>&1)
     if ($LASTEXITCODE -ne 0) {
         Write-AutoLog "FAIL" ("WSL bootstrap failed (exit {0}): {1}" -f $LASTEXITCODE, ($wslOut -join " | "))

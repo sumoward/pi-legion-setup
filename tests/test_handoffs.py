@@ -198,6 +198,7 @@ sys.exit(int(os.environ.get("STOP", "0")))
 
     def test_human_confirmation_merges_the_pinned_commit_only(self):
         sha = self.freeze()
+        base = self.state()["candidate"]["base"]
         self.ok("delegate", "worker2", "Review")
         self.ok("delegate", "shell", '["python3","-c","assert True"]')
         self.ok("job-done", "job", "Ready")
@@ -208,4 +209,37 @@ sys.exit(int(os.environ.get("STOP", "0")))
                 with job.locked() as state:
                     job.gate(state, "approve", "")
             self.assertEqual(self.state()["merge_approved"], answer == "yes")
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD^1"), base)
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD^2"), sha)
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD^{tree}"),
+                         self.git(self.repo, "rev-parse", sha + "^{tree}"))
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_approval_rejects_base_ref_advancing_at_publication(self):
+        self.freeze()
+        self.ok("delegate", "worker2", "Review")
+        self.ok("delegate", "shell", '["python3","-c","assert True"]')
+        self.ok("job-done", "job", "Ready")
+        job = Job(self.state_path)
+        advanced = None
+
+        def advance_base(repo, *args, **kwargs):
+            nonlocal advanced
+            if args[0] == "update-ref":
+                git(repo, "commit", "--allow-empty", "-m", "Advance base after validation")
+                advanced = git(repo, "rev-parse", "HEAD")
+            return git(repo, *args, **kwargs)
+
+        with patch.dict(os.environ, self.env), \
+                patch("wsl.pi_handoff.open", create=True, side_effect=[io.StringIO("yes"), io.StringIO()]), \
+                patch("wsl.pi_handoff.git", side_effect=advance_base), job.locked() as state:
+            with self.assertRaisesRegex(ValueError, "receipts invalidated"):
+                job.gate(state, "approve", "")
+        self.assertIsNotNone(advanced)
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), advanced)
+        state = self.state()
+        self.assertFalse(state["merge_approved"])
+        self.assertEqual(state["status"], "blocked")
+        for stage in ("review", "test"):
+            self.assertEqual(state["handoffs"]["1"][stage]["receipt"]["invalidatedAt"],
+                             state["candidate"]["invalidatedAt"])

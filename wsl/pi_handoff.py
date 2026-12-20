@@ -32,8 +32,8 @@ def complete(record, revision, owner, status, **result):
     record.update(status=status, completedAt=now(), **result)
 
 
-def git(repo, *args):
-    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+def git(repo, *args, input=None):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True, input=input).strip()
 
 
 def clean(repo):
@@ -319,11 +319,29 @@ class Job:
             if terminal.readline().strip().lower() not in {"y", "yes"}:
                 print("Merge cancelled by human.")
                 return
+        message = f"merge(pi-swarm): approve {state['id']}"
+        # Freeze requires base to be an ancestor, so the no-ff merge has the candidate's tree.
+        merged = git(self.repo, "commit-tree", sha + "^{tree}", "-p", base, "-p", sha, "-m", message)
         self.candidate(state)
         clean(self.repo)
-        print(git(self.repo, "merge", "--no-ff", "-m", f"merge(pi-swarm): approve {state['id']}", sha))
+        worker_branch = "refs/heads/" + state["branches"]["worker1"]
+        try:
+            git(self.repo, "update-ref", "-m", message, "--stdin",
+                input=(f"verify {worker_branch} {sha}\n"
+                       f"update {candidate['baseBranch']} {merged} {base}\n"))
+        except subprocess.CalledProcessError:
+            self.candidate(state)
+            raise
         state.update(status="merged", merge_approved=True, merged_at=now())
         self.save(state)
+        try:
+            if (git(self.repo, "symbolic-ref", "HEAD") != candidate["baseBranch"] or
+                    git(self.repo, "rev-parse", "HEAD") != merged):
+                raise ValueError("base checkout changed")
+            git(self.repo, "read-tree", "-m", "-u", base, merged)
+        except (ValueError, subprocess.CalledProcessError) as exc:
+            raise ValueError(f"approved merge {merged} was recorded; inspect the base checkout before continuing") from exc
+        print(f"Merged approved candidate {sha} as {merged}.")
 
 
 def review_passed(log):

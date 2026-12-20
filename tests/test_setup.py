@@ -1,0 +1,105 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SetupTest(unittest.TestCase):
+    def test_linux_setup_from_clean_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / "bin"
+            tools.mkdir()
+            for name, command in {
+                "tmux": "echo tmux fixture",
+                "pi": "echo 0.0.0",
+                "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
+                "curl": 'touch "$HOME/unexpected-network"; exit 1',
+            }.items():
+                path = tools / name
+                path.write_text(f"#!/bin/sh\n{command}\n")
+                path.chmod(0o755)
+            env = {**os.environ, "HOME": directory, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+            env.pop("PI_VERSION", None)
+            cmd = ["bash", str(ROOT / "linux/setup.sh"), "--skip-ollama"]
+            result = subprocess.run([*cmd, "--check"], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Check only: nothing changed.", result.stdout)
+            self.assertEqual(set(home.iterdir()), {tools})
+            result = subprocess.run(cmd, cwd=home, env={**env, "PI_VERSION": "latest"}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertEqual(set(home.iterdir()), {tools})
+            result = subprocess.run(cmd, cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertRegex((home / "npm.log").read_text(), r"install -g @earendil-works/pi-coding-agent@[0-9]+\.[0-9]+\.[0-9]+")
+            self.assertFalse((home / "unexpected-network").exists())
+            for name in ("pi-swarm.sh", "pi-worktree.sh"):
+                self.assertTrue(os.access(home / name, os.X_OK))
+                self.assertEqual((home / name).read_bytes(), (ROOT / "wsl" / name).read_bytes())
+            self.assertEqual(
+                (home / ".pi/damage-control-rules.yaml").read_bytes(),
+                (ROOT / "config/damage-control-rules.yaml").read_bytes(),
+            )
+            for source in (ROOT / "extensions/local-templates").glob("*.ts"):
+                self.assertEqual((home / ".pi/agent/extensions" / source.name).read_bytes(), source.read_bytes())
+            self.assertEqual(
+                (home / ".pi/agent/models.json").read_bytes(),
+                (ROOT / "config/models.wsl.json").read_bytes(),
+            )
+
+    def test_direct_node_dependencies_and_ci_actions_are_exact(self):
+        for path in ("package.json", "meeting-recorder/package.json", "plugins/pi-swarm-voice/package.json"):
+            manifest = json.loads((ROOT / path).read_text())
+            for group in ("dependencies", "devDependencies"):
+                for name, version in manifest.get(group, {}).items():
+                    with self.subTest(path=path, name=name):
+                        self.assertRegex(version, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            for action in re.findall(r"^\s*(?:- )?uses:\s+(\S+)", workflow.read_text(), flags=re.MULTILINE):
+                if not action.startswith("./"):
+                    self.assertRegex(action, r"@[0-9a-f]{40}$")
+
+    def test_wsl_bootstrap_pins_extensions_and_does_not_enable_ssh_by_default(self):
+        setup = (ROOT / "scripts/03-wsl-pi-tmux-ssh.ps1").read_text(encoding="utf-8-sig")
+        template = setup.split("$wslSetupTemplate = @'\n")[1].split("\n'@", 1)[0]
+        pins = re.findall(r'"(@[^" ]+)"', next(line for line in setup.splitlines() if line.startswith("$extensionPins")))
+        self.assertEqual(len(pins), 2)
+        for pin in pins:
+            self.assertRegex(pin, r"^@[^@]+@[0-9]+\.[0-9]+\.[0-9]+$")
+        version = re.search(r'\$PiVersion = "([0-9.]+)"', setup)[1]
+        script = (
+            template.replace("__SSH_KEY_B64__", "")
+            .replace("__PI_VERSION__", version)
+            .replace("__SKIP_NPM_EXT__", "0")
+            .replace("__EXTENSION_PINS__", " ".join(pins))
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / ".npm-global/bin"
+            tools.mkdir(parents=True)
+            for name, command in {
+                "sudo": 'printf "%s\\n" "$*" >> "$HOME/sudo.log"',
+                "npm": "exit 0",
+                "tmux": "echo tmux fixture",
+                "pi": f'case "$1" in --version) echo {version};; list) :;; install) echo "$2" >> "$HOME/extensions";; esac',
+            }.items():
+                tool = tools / name
+                tool.write_text(f"#!/bin/sh\n{command}\n")
+                tool.chmod(0o755)
+            env = {**os.environ, "HOME": directory, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", script], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / "extensions").read_text().splitlines(), [f"npm:{pin}" for pin in pins])
+            self.assertNotIn("ssh", (home / "sudo.log").read_text())
+            self.assertFalse((home / ".ssh").exists())
+
+    def test_stock_ollama_templates_target_only_ipv4_loopback(self):
+        for platform in ("windows", "wsl"):
+            template = json.loads((ROOT / f"config/models.{platform}.json").read_text())
+            self.assertEqual(template["providers"]["ollama"]["baseUrl"], "http://127.0.0.1:11434/v1")

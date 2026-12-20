@@ -34,7 +34,7 @@ hostname; whoami
 cd ~/code/pi-legion-setup
 git log --oneline -1 && git status --porcelain
 nvidia-smi --query-gpu=name,memory.used,memory.total,temperature.gpu --format=csv
-export RUN_DIR="benchmarks/basalt/evidence/$(date +%F)"
+export RUN_DIR="${RUN_DIR:-benchmarks/basalt/evidence/$(date +%F)}"
 mkdir -p "$RUN_DIR"
 ```
 

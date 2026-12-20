@@ -12,7 +12,7 @@
    networkingMode=mirrored
    ```
    After editing `.wslconfig`, run `wsl --shutdown` in PowerShell and reopen Ubuntu.
-3. If mirrored networking cannot be used on your Windows build, set Windows User env `OLLAMA_HOST=0.0.0.0:11434`, restart Ollama, allow Private firewall TCP port `11434`, and re-run `.\scripts\03-wsl-pi-tmux-ssh.ps1` (it auto-detects the NAT gateway IP).
+3. If mirrored loopback is unavailable, stop and fix WSL networking before dispatch. Do not bind the model server to a network interface or open a firewall port.
 
 ---
 

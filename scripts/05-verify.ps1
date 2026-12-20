@@ -95,7 +95,7 @@ if ($missingWinExts.Count -eq 0) {
 
 # 4. Ollama service & models
 try {
-    $tags = Invoke-RestMethod -Uri "http://localhost:11434/api/tags" -TimeoutSec 5
+    $tags = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 5
     $names = @($tags.models | ForEach-Object { $_.name })
     $has9b  = $names -contains "qwen3.5:9b"
     $has27b = $names -contains "qwen3.8:27b"
@@ -107,7 +107,7 @@ try {
         Record-Check -Name "Windows Ollama (:11434)" -Status "WARN" -Detail ("API OK, models: " + ($names -join ", "))
     }
 } catch {
-    Record-Check -Name "Windows Ollama (:11434)" -Status "FAIL" -Detail "Cannot reach http://localhost:11434/api/tags"
+    Record-Check -Name "Windows Ollama (:11434)" -Status "FAIL" -Detail "Cannot reach http://127.0.0.1:11434/api/tags"
 }
 
 # 5. Tailscale
@@ -157,15 +157,10 @@ for ext in damage-control.ts free-mode.ts purpose-gate.ts tilldone.ts; do
 done
 echo "EXTENSIONS=$([ -z "$EXT_MISSING" ] && echo OK || echo "MISSING:${EXT_MISSING%,}")"
 echo "SSH=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED)"
-if curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-  echo "OLLAMA=OK(localhost)"
+if curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+  echo "OLLAMA=OK(127.0.0.1)"
 else
-  HOST_IP=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf 2>/dev/null)
-  if [ -n "$HOST_IP" ] && curl -fsS --max-time 3 "http://${HOST_IP}:11434/api/tags" >/dev/null 2>&1; then
-    echo "OLLAMA=OK($HOST_IP)"
-  else
-    echo "OLLAMA=UNREACHABLE"
-  fi
+  echo "OLLAMA=UNREACHABLE"
 fi
 '@
     $lines = Invoke-WslBash -Distro $distro -Script $wslCheck -LoginShell 2>&1

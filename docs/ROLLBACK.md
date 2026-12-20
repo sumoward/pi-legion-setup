@@ -1,6 +1,9 @@
 # Rollback Guide
 
-Nothing in `pi-legion-setup` deletes your repositories. Every component can be rolled back cleanly and independently.
+For an upgrade rollback, first use the [configuration restore and backend
+recovery runbook](LEGION-HARDENING-RUNBOOK.md#4-rollback-and-reboot).
+The commands below are component **removal** instructions, not an upgrade
+rollback. Do not kill the fallback tmux session on the Legion.
 
 ## 1. Roll back Windows Pi `models.json`
 `03-wsl-pi-tmux-ssh.ps1` automatically creates a timestamped backup (`models.json.bak.YYYYMMDD-HHMMSS`) before modifying an existing file.
@@ -8,8 +11,9 @@ Nothing in `pi-legion-setup` deletes your repositories. Every component can be r
 # Inspect backups
 Get-ChildItem "$env:USERPROFILE\.pi\agent\models.json*"
 
-# Restore a backup (or remove entirely)
-Remove-Item "$env:USERPROFILE\.pi\agent\models.json" -ErrorAction SilentlyContinue
+# Restore an explicitly chosen backup
+$backup = Read-Host 'Absolute path to the models.json.bak file'
+Copy-Item -LiteralPath $backup -Destination "$env:USERPROFILE\.pi\agent\models.json"
 ```
 
 ## 2. Roll back WSL2 Pi, tmux Swarm, and Supervisor Scripts

@@ -4,6 +4,8 @@ Welcome to the operational wiki for **Pi Legion Setup** — a self-owned, audit-
 
 These guides describe the repo's stock Ollama/tmux setup. The [20 Dec deployment record](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as Legion defaults, with Ollama and tmux retained for rollback. Current live state is unverified.
 
+For upgrades, see the [Legion acceptance runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/LEGION-HARDENING-RUNBOOK.md). The stock `/free` hook is not network isolation; use the [WSL Free Mode launcher](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md).
+
 ## Architecture at a Glance
 
 ```mermaid

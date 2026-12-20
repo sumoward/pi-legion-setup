@@ -702,15 +702,13 @@ export function parseSwarmClauses(spec: string): ParsedSwarmClauses {
   }
   const distinctRoles = new Set(matches.map((x) => x.role));
   const hasWorker = distinctRoles.has("worker1") || distinctRoles.has("worker2");
-  if (distinctRoles.size >= 2 && hasWorker) {
-    result.hasMultiRole = true;
-    for (let i = 0; i < matches.length; i++) {
-      const cur = matches[i];
-      const next = matches[i + 1];
-      const text = spec.slice(cur.bodyStart, next ? next.start : spec.length).trim().replace(/^[.\s;]+/, "");
-      if (text) {
-        result[cur.role] = result[cur.role] ? `${result[cur.role]} ${text}` : text;
-      }
+  result.hasMultiRole = distinctRoles.size >= 2 && hasWorker;
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const next = matches[i + 1];
+    const text = spec.slice(cur.bodyStart, next ? next.start : spec.length).trim().replace(/^[.\s;]+/, "");
+    if (text) {
+      result[cur.role] = result[cur.role] ? `${result[cur.role]} ${text}` : text;
     }
   }
   return result;

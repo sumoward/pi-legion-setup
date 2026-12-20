@@ -15,6 +15,14 @@ test("initializes only a free structured job and provides the separate lead comm
   expect(next).toBe(`~/pi-swarm.sh delegate lead 'plan' '${taskId}'`);
 });
 
+test("uses an explicit lead assignment when the spec names no worker", () => {
+  const spec = "Lead: compare rollback options without proposing an implementation";
+  expect(parseSwarmClauses(spec).hasMultiRole).toBe(false);
+  expect(structuredSwarmCommands("example", spec).next).toBe(
+    "~/pi-swarm.sh delegate lead 'compare rollback options without proposing an implementation' 'example'",
+  );
+});
+
 describe("Single-pane natural parser (preserved)", () => {
   test("routes worker one prefix", () => {
     const r = parseNaturalDispatch("worker one, run pytest", "lead");

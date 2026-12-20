@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
+import { preserveMetadataPreview } from "./metadata-preview.ts";
 import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
 
 type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
@@ -1327,18 +1328,7 @@ async function callRefreshSnapshot(silent = false, includePaneContent = !silent)
     });
     if (res.structuredContent) {
       const next = res.structuredContent as unknown as SwarmSnapshot;
-      const connectionKeys = ["mode", "wslDistro", "wslUser", "sshHost", "tmuxSession"] as const;
-      if (next.includePaneContent === false && snap &&
-          connectionKeys.every((key) => next.settings[key] === snap?.settings[key])) {
-        for (const pane of next.panes) {
-          const previous = snap.panes.find((p) => p.found && p.role === pane.role && p.paneId === pane.paneId);
-          if (pane.found && previous) {
-            pane.previewAt = panePreviewTime(previous);
-            pane.content = previous.content;
-            pane.lineCount = previous.lineCount;
-          }
-        }
-      }
+      preserveMetadataPreview(snap, next);
       snap = next;
       if (snap.connected) {
         if (consecutiveRefreshFailures > 0) {

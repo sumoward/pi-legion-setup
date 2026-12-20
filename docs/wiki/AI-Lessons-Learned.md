@@ -7,7 +7,7 @@ Key engineering and multi-agent lessons learned while building and operating **P
 1. **Prevent "Lead Solo" work hoarding** — Without an explicit `MUST-DELEGATE` contract (`job-init` / `delegate` / `job-done`) and a 5-second-glance `LEAD SOLO — NOT SPREAD` banner, the `lead` agent silently does everything while `worker1` and `worker2` sit at `0.0%` context.
 2. **Pin immutable tmux pane roles (`@pi_role`)** — Never route prompts by mutable `pane_title` (Pi rewrites OSC titles) or pane index (indices can swap). Tag panes with `@pi_role` (`lead`, `worker1`, `worker2`, `shell`, `ops`) and set `allow-rename off` in `config/tmux.conf`.
 3. **Never show `BUSY` on stale captures** — Track Snapshot Age and Last Output Change separately; flag captures older than `max(120s, 2 × refresh)` with a red `CAPTURE STALE` banner, pause polling during in-flight dispatches, and reap stuck dispatches (>5 min).
-4. **Respect 12 GB VRAM physics** — Run **one** Windows Ollama shared into WSL2 over mirrored networking (`localhost:11434`), share warm `qwen3.5:9b` (~6.1 GB) across parallel Free Mode panes, and avoid running `qwen3.8:27b` concurrently with `9b`.
+4. **Schedule VRAM before loading models** — Share one warm local engine across panes rather than loading one per worker. Basalt and Whisper were not co-resident on the Legion; use the scheduler's preflight and don't lower its floors to force a load.
 5. **Give local-only work a real boundary** — `/free` selects models and the cost cap tracks spend; neither isolates the network. Use the [WSL Free Mode launcher](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md) for fail-closed inference.
 6. **Isolate workers with real git worktrees + human merge gates** — Enforce WSL ext4 (`~/code/`), create pre-dispatch `checkpoint/<task>-<ts>` tags, assign disjoint scopes on `pi/<task>-worker1` / `worker2`, and never auto-merge or push to `main`.
 7. **Automate Windows/WSL2 encoding & syntax gates** — PowerShell 5.1 UTF-8 BOMs, CRLF endings, here-string `$` expansion, and quoting bugs silently break scripts. `Write-Utf8NoBom`, LF-only deploys (`bash -n`), and `tests/Verify-Repo.ps1` catch them before runtime.
@@ -15,9 +15,15 @@ Key engineering and multi-agent lessons learned while building and operating **P
 9. **Design for idempotent, non-admin recovery** — Keep check scripts strictly read-only, verify logon autostart (`PiLegionAutostart`) back-to-back with zero duplicates, and maintain plain-text handover and reboot checklists.
 10. **Plan OS-level voice fallbacks** — Sandboxed MCP iframes can block Web Speech API microphones; make Windows `Win+H` dictation a first-class input path.
 
+## Lessons From the Legion Rollout
+
+- **Separate test results, live observations and acceptance.** A real Basalt pane task and a passing earlier trial do not certify the formal benchmark, every scheduler mode, or rollback. Label fixture output and record the tested revision, especially when the operator's checkout differs from GitHub.
+- **Rehearse the restore before migrating.** Save configuration and artifact versions, restore into a disposable profile, then change one component and repeat the same benchmark corpus. Keep a working rollback path independent of the new default.
+- **Give trials and telemetry explicit boundaries.** Stage pinned trial artifacts, scope a trial to one pane, and mark missing throughput or tool metrics as unavailable rather than zero. Estimated API savings are not billing evidence.
+
 ## Related Pages
 
-- Treat upgrades as migrations: save config and artifact versions, prove restore before changing the live profile, and repeat the same benchmark corpus. Fixture output is not Legion evidence.
+- [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]
 - [[Swarm Operations|Swarm-Operations]]
 - [[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]
 - [[Safety & Testing|Safety-and-Testing]]

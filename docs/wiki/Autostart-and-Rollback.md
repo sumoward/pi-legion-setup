@@ -1,5 +1,7 @@
 # Autostart & Rollback
 
+The Windows Ollama/tmux autostart below is the stock path, not the Basalt/Herdr deployment. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] before working on the Legion.
+
 ## 1. Non-Admin Windows Logon Autostart
 
 Automatically brings up the entire Pi Legion stack on Windows sign-in — idempotent, logged, and requiring **no Administrator privileges**.
@@ -49,3 +51,9 @@ git -C ~/code/<repo> reset --hard checkpoint/<task-id>-<timestamp>
 ```
 
 For full component-by-component rollback instructions, see [docs/ROLLBACK.md](https://github.com/sumoward/pi-legion-setup/blob/main/docs/ROLLBACK.md).
+
+## 3. Configuration Backup & Upgrade Rollback (Prompt 12)
+
+Before an upgrade, record the expected Windows/WSL revision and installed artifact versions or hashes. Use `scripts/config_backup.py` to make separate Windows and WSL config backups on WSL ext4, outside the checkout. These are private, unencrypted config snapshots, not full machine backups. Inspect the source files for embedded secrets and do not share the backups.
+
+Follow the [Legion acceptance checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/LEGION-HARDENING-RUNBOOK.md): rehearse restore into disposable homes, check a fresh clone, change one component, re-run the same benchmark, then exercise rollback and reboot. Verify the intended backend's health before dispatching work. Restore behavior is fixture-tested; Muse's 2026-12-20 report records no live rehearsal.

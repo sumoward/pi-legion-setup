@@ -49,6 +49,8 @@ Pushes and pull requests targeting `main` run `ubuntu-latest` CI verifying:
 - Secret and Tailscale CGNAT IP (`100.x.y.z`) leak scan across all tracked files
 - Root TypeScript checks and Vitest, meeting recorder tests with stubbed Whisper, Python proxy/launcher tests, and full Bun plugin tests and bundle build
 
+The review fixes expanded coverage for the Prompt 4–6 code paths. The suites include fake engines, test credentials, and temporary homes; passing them does not verify an engine switch, device dictation or restore on the Legion. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] for the dated live evidence and run [the hardening checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/LEGION-HARDENING-RUNBOOK.md) for host acceptance.
+
 ## 4. No-Secrets Policy
 
 - Never commit API keys, tokens, passwords, private keys, or Tailscale `100.x.y.z` IPs.

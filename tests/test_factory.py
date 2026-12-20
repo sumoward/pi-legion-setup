@@ -158,6 +158,21 @@ class Factory(unittest.TestCase):
             with self.assertRaises(ValueError):
                 factory.create_worktree(feature, str(repo))
 
+    def test_group_membership_stable_across_states(self):
+        # Brian UX note: grouped threads stay in their group, working
+        # status shown in place, never moved to a Working section.
+        state = factory.empty_state()
+        factory.plan_run(state, [
+            {"title": "A one", "ownership": ["src/a"], "group": "widgets"},
+            {"title": "B two", "ownership": ["src/b"], "group": "widgets"}],
+            run_id="r-group")
+        factory.start_feature(state, "a-one")
+        summary = factory.status_summary(state)
+        by_id = {f["id"]: f for f in summary["features"]}
+        self.assertEqual(by_id["a-one"]["group"], "widgets")
+        self.assertEqual(by_id["a-one"]["state"], "running")
+        self.assertEqual(by_id["b-two"]["group"], "widgets")
+
     def test_state_roundtrip(self):
         state, _ = self.planned()
         with tempfile.TemporaryDirectory() as tmp:

@@ -202,6 +202,11 @@ def plan_run(state, features, *, run_id=None, max_parallel=SUPERVISED_MAX_PARALL
             "state": "queued", "branch": f"factory/{fid}",
             "worktree": f".worktrees/{fid}",
             "ownership": _ownership(raw.get("ownership")),
+            # Group membership is stable: a grouped thread/feature
+            # stays in its group and shows working status in place;
+            # it is never moved to a separate "Working" section
+            # (Brian UX note, T3 video, 2026-12-20).
+            "group": str(raw.get("group") or "")[:80],
             "lead": lead_lane, "worker": worker_lane,
             "costUsd": None, "costKnown": False, "eval": None,
             "prUrl": "", "createdAt": _now(), "updatedAt": _now(),
@@ -451,6 +456,7 @@ def status_summary(state):
                        sorted(state.get("dailySpend", {}).items())[-7:]},
         "features": [{
             "id": f["id"], "title": f["title"], "state": f["state"],
+            "group": f.get("group", ""),
             "branch": f["branch"], "prUrl": f.get("prUrl", ""),
             "lead": f"{f['lead']['provider']}/{f['lead']['model']}",
             "leadClass": f["lead"]["classification"],

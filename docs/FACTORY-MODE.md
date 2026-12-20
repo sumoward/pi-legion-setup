@@ -31,6 +31,14 @@ itself.
 - **Visibility:** the T3 status payload (`/api/status`) carries a
   `factory` summary — counts, merge queue, daily spend, per-feature
   lane/model/cost/eval — allowlisted like the rest of the payload.
+- **Grouped threads stay put (Brian UX note, T3 video 2026-12-20):**
+  once a thread/feature is in a group, it stays in that group and
+  shows its working status in place. It must not be moved into a
+  separate "Working" section — grouped threads disappearing and
+  reappearing as they start/stop working is annoying. Factory state
+  carries a stable `group` per feature and the status summary emits
+  it unchanged across state transitions; any T3/dashboard grouping
+  UI must render status in place, never relocate the row.
 
 ## Use
 

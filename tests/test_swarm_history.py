@@ -61,5 +61,31 @@ class T(unittest.TestCase):
         self.assertIn('curKey', server.PAGE)
         self.assertIn('keepKind', server.PAGE)
 
+    def test_long_headless_log_keeps_early_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d); (logs / 'job-build.log').write_text('\n'.join(f'line {i}' for i in range(2505)))
+            s = history.load_headless_logs(logs)[0]
+            self.assertEqual(len(s['events']), 2505)
+            self.assertEqual(s['events'][0]['summary'], 'line 0')
+
+    def test_bearer_redaction_preserves_compact_json_neighbours(self):
+        out = history.redact('{"authorization":"Bearer abc.def-123","model":"qwen4","tokens":42}')
+        self.assertNotIn('abc.def-123', out)
+        self.assertIn('"model":"qwen4"', out)
+        self.assertIn('"tokens":42', out)
+
+    def test_supervisor_completion_is_not_a_model_turn(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d)
+            rows = [
+                {'taskId': 'job1', 'role': 'worker1', 'model': 'basalt/qwen4', 'totalTokens': 10},
+                {'taskId': 'job1', 'role': 'supervisor', 'type': 'completion', 'status': 'done'},
+            ]
+            (logs / 'cost-ledger.jsonl').write_text('\n'.join(json.dumps(r) for r in rows))
+            events = [e for s in history.load_headless_logs(logs) for e in s['events']]
+            self.assertEqual([e['kind'] for e in events], ['turn', 'supervisor'])
+            self.assertNotIn('turn', events[1]['summary'].lower())
+
+
 if __name__ == '__main__':
     unittest.main()

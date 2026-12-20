@@ -6,7 +6,7 @@ from pathlib import Path
 
 SECRET = re.compile(
     r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|client[_-]?secret|authorization)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}\]]+)''')
-BEARER = re.compile(r'(?i)\bBearer\s+\S+')
+BEARER = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+')
 SENSITIVE = re.compile(r'(?i)api[_-]?key|access[_-]?token|refresh[_-]?token|^token$|password|passwd|secret|authorization')
 
 def redact(s):
@@ -127,7 +127,7 @@ def load_headless_logs(root):
         ts = _mtime_iso(p)
         events = [{'ts': ts, 'kind': 'log', 'role': agent_of(p.name),
                    'summary': trunc(line), 'detail': redact(line)[:4000]}
-                  for line in lines if line.strip()][-2000:]
+                  for line in lines if line.strip()]
         if events:
             out.append(finish({'id': f'log:{p.name}', 'file': str(p), 'cwd': str(p),
                                'agent': agent_of(p.name), 'model': 'headless log',
@@ -155,8 +155,11 @@ def load_headless_logs(root):
                                            'source': 'cost-ledger'})
             sess['started'] = sess['started'] or ts
             sess['ended'] = ts or sess['ended']
-            sess['events'].append({'ts': ts, 'kind': 'turn', 'role': role,
-                                   'summary': trunc(f"{role} turn {o.get('model','')} tokens={o.get('totalTokens') or o.get('tokens') or ''} cost={o.get('cost','')}"),
+            is_supervisor = role.lower() == 'supervisor' or str(o.get('type') or '').lower() in ('supervisor', 'completion', 'complete', 'completed')
+            kind = 'supervisor' if is_supervisor else 'turn'
+            label = f"{role} completion {o.get('status') or o.get('result') or ''}" if is_supervisor else f"{role} turn {o.get('model','')} tokens={o.get('totalTokens') or o.get('tokens') or ''} cost={o.get('cost','')}"
+            sess['events'].append({'ts': ts, 'kind': kind, 'role': role,
+                                   'summary': trunc(label),
                                    'detail': dumps(o)[:2000]})
     out.extend(finish(s) for s in groups.values())
     return out

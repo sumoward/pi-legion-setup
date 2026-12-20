@@ -374,3 +374,5 @@ tail -n $Lines ~/pi-logs/supervisor.log 2>/dev/null || echo "(no supervisor log 
         Invoke-WslBash -Distro $Distro -LoginShell -Script '~/pi-swarm.sh kill-all'
     }
 }
+$rc = $LASTEXITCODE
+exit $rc

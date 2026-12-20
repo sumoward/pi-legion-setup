@@ -3,12 +3,13 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
+import { preserveMetadataPreview } from "./metadata-preview.ts";
 import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
 
 type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
 type ConnectionMode = "local-wsl" | "ssh-tailscale";
 type DispatchStatus = "queued" | "sent" | "confirmed" | "sent_unconfirmed" | "failed";
-type PaneActivityStatus = "busy" | "idle" | "error" | "offline";
+type PaneActivityStatus = "busy" | "idle" | "error" | "offline" | "unknown";
 type TabId = "wall" | "live" | "log" | "mic" | "settings";
 type ConsoleMode = "single" | "swarm";
 
@@ -39,6 +40,7 @@ interface PaneSnapshot {
   active: boolean;
   content: string;
   capturedAt: string;
+  previewAt?: string;
   lineCount: number;
   busyStatus: PaneActivityStatus;
   contextPct: number | null;
@@ -138,6 +140,7 @@ interface ModelOption {
 interface SwarmSnapshot {
   capturedAt: string;
   snapshotNote: string;
+  includePaneContent?: boolean;
   settings: ConnectionSettings;
   connected: boolean;
   sessionRunning: boolean;
@@ -680,7 +683,7 @@ function renderWallCards(): void {
               ? `<span class="badge badge-err">ERROR</span>`
               : effectiveStatus === "idle"
                 ? `<span class="badge badge-idle">IDLE</span>`
-                : `<span class="badge badge-neutral">OFFLINE</span>`;
+                : `<span class="badge badge-neutral">${effectiveStatus === "unknown" ? "NOT CAPTURED" : "OFFLINE"}</span>`;
 
       const ctxBadge = p.contextLabel
         ? `<span class="badge badge-ctx" title="Context window usage">${escapeHtml(p.contextLabel)}</span>`
@@ -706,8 +709,9 @@ function renderWallCards(): void {
           : "";
 
       const isDispatchable = p.role !== "ops";
+      const previewAt = panePreviewTime(p);
       const previewText = p.found
-        ? p.content || "(pane is empty)"
+        ? previewAt ? p.content || "(pane is empty)" : "Pane output not captured. Use Refresh Wall or Live."
         : `tmux session '${snap!.settings.tmuxSession}' is stopped. Click "Start Swarm" above or use Windows Terminal.`;
 
       const changeLabel = p.lastChangeAt ? `Changed ${formatAge(p.lastChangeAt)}` : "No change recorded";
@@ -739,8 +743,8 @@ function renderWallCards(): void {
           ${errHtml}
           <pre class="pane-term" data-term-role="${p.role}">${escapeHtml(previewText)}</pre>
           <div class="pane-foot">
-            <span>Snapshot ${escapeHtml(ageTxt)} · ${escapeHtml(changeLabel)}</span>
-            <span>${p.found ? `${p.lineCount} lines · ${p.windowName}` : "offline"}</span>
+            <span>${previewAt ? `Pane preview ${escapeHtml(formatAge(previewAt))} · ${escapeHtml(changeLabel)}` : "Metadata only"}</span>
+            <span>${p.found ? `${previewAt ? `${p.lineCount} lines · ` : ""}${p.windowName}` : "offline"}</span>
           </div>
         </article>
       `;
@@ -1055,13 +1059,21 @@ function renderAll(): void {
   updateParserPreview();
 }
 
+function panePreviewTime(pane: PaneSnapshot): string | undefined {
+  if (!pane.found) return undefined;
+  return snap?.includePaneContent === false ? pane.previewAt : pane.capturedAt;
+}
+
 function renderExpandedModal(role: TargetRole): void {
   const pane = snap?.panes.find((p) => p.role === role);
   if (!pane) return;
   $("expandTitle").textContent = `Pane: ${pane.label} (${pane.paneId || "offline"})`;
-  $("expandMeta").textContent = `${pane.roleHint} · ${pane.currentCommand || "idle"} · Snapshot ${formatAge(pane.capturedAt)} (not live stream)`;
+  const previewAt = panePreviewTime(pane);
+  $("expandMeta").textContent = `${pane.roleHint} · ${pane.currentCommand || "idle"} · ${previewAt ? `Pane preview ${formatAge(previewAt)} (not live)` : "Metadata only"}`;
   const term = $("expandTerm");
-  term.textContent = pane.found ? pane.content || "(empty pane)" : "Pane not currently running.";
+  term.textContent = pane.found
+    ? previewAt ? pane.content || "(empty pane)" : "Pane output not captured. Use Refresh Wall or Live."
+    : "Pane not currently running.";
   term.scrollTop = term.scrollHeight;
   $("expandModal").classList.add("open");
 }
@@ -1307,15 +1319,17 @@ function setBusy(busy: boolean, label = ""): void {
   updateLiveControlsUI();
 }
 
-async function callRefreshSnapshot(silent = false): Promise<void> {
+async function callRefreshSnapshot(silent = false, includePaneContent = !silent): Promise<void> {
   setBusy(true, "refresh");
   try {
     const res = await app.callServerTool({
       name: "get_swarm_snapshot",
-      arguments: {},
+      arguments: { includePaneContent },
     });
     if (res.structuredContent) {
-      snap = res.structuredContent as unknown as SwarmSnapshot;
+      const next = res.structuredContent as unknown as SwarmSnapshot;
+      preserveMetadataPreview(snap, next);
+      snap = next;
       if (snap.connected) {
         if (consecutiveRefreshFailures > 0) {
           consecutiveRefreshFailures = 0;
@@ -1927,7 +1941,7 @@ async function init(): Promise<void> {
 
   // If opened directly without initial structuredContent, fetch snapshot immediately
   if (!snap) {
-    void callRefreshSnapshot(true);
+    void callRefreshSnapshot(true, true);
   }
 }
 

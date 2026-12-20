@@ -178,6 +178,8 @@ function Invoke-WslBash {
     $bashCmd = if ($LoginShell) { 'bash -l' } else { 'bash' }
     $runner = "tmp=`$(mktemp) && trap 'rm -f `$tmp' EXIT && printf '%s' '$b64' | base64 -d > `$tmp && $bashCmd `$tmp"
     & wsl -d $Distro -e bash -c $runner
+    $rc = $LASTEXITCODE
+    $global:LASTEXITCODE = $rc
 }
 
 function Backup-FileIfDifferent {

@@ -10,6 +10,7 @@ import { BatchProcessor, isAudioFile } from "../src/batch-processor.js";
 import { ActionItemExtractor } from "../src/action-item-extractor.js";
 import { HashDedupeQueue } from "../src/hash-dedupe-queue.js";
 import { MeetingRecorderSystem } from "../src/index.js";
+import { testDedupeBeforeWhisper } from "./dedupe-before-whisper.test.js";
 
 let passed = 0, failed = 0;
 async function test(name: string, fn: () => Promise<void> | void) {
@@ -109,7 +110,7 @@ await test("recorder batch handles empty folders and filters non-audio before tr
     });
     await recorder.init();
     const result = await recorder.processWatchDirectories();
-    assert.deepEqual(uploads, ["first.wav", "second.wav"]);
+    assert.deepEqual(uploads, ["first.wav"]);
     assert.equal(result.processedFiles, 1);
     assert.equal(result.skippedDuplicates, 1);
   } finally {
@@ -153,6 +154,8 @@ await test("hash dedupe queue", async () => {
   assert.equal((await q.addAndCheck("a", "h1")).isDuplicate, undefined);
   assert.equal((await q.addAndCheck("a", "h1")).isDuplicate, true);
 });
+
+await testDedupeBeforeWhisper(test);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

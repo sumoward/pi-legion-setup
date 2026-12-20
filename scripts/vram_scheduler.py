@@ -106,6 +106,9 @@ class SchedulerIO:
         """Map running engines to their ready model, or None if not ready."""
         raise NotImplementedError
 
+    def retain(self, engine, model):
+        pass
+
     def load(self, engine, model, check_resources):
         raise NotImplementedError
 
@@ -164,6 +167,15 @@ class WindowsIO(SchedulerIO):
                            lambda: self.host.http(engine, "/api/ps")["models"] == [])
         backend.stop(self.host, engine, lambda: None)
 
+    def pin_ollama(self, model):
+        self.host.http("ollama", "/api/generate",
+                       {"model": model, "keep_alive": -1, "stream": False}, timeout=90)
+
+    def retain(self, engine, model):
+        if engine == "ollama":
+            backend.require(self.ready(engine) == model, "Ollama model no longer resident")
+            self.pin_ollama(model)
+
     def load(self, engine, model, check_resources):
         if engine == "strata":
             admit(self, "D", 10240, 42 * 1024, engine)
@@ -178,8 +190,7 @@ class WindowsIO(SchedulerIO):
             backend.require(any(item.get("name") == model for item in models),
                             f"{model} must already be installed")
             check_resources()
-            self.host.http(engine, "/api/generate",
-                           {"model": model, "keep_alive": -1, "stream": False}, timeout=90)
+            self.pin_ollama(model)
         elif engine == "whisper" and not backend.whisper_ready(self.host):
             check_resources()
             self.host.http(engine, "/admin/load", {}, timeout=90)
@@ -207,17 +218,15 @@ def switch_mode(io, code, *, allow_strata=False):
     target = dict(mode.engines)
     state = io.inventory()
     io.record("before", mode=code, engines=state, **io.resources())
-    if state == target:
-        io.record("active", mode=code, engines=state)
-        return
-    io.prepare(mode)
-    for engine, model in state.items():
-        if engine not in target or target[engine] != model:
-            io.unload(engine)
-            io.record("unload", mode=code, engine=engine, model=model)
-    state = io.inventory()
-    backend.require(all(engine in target and model == target[engine] for engine, model in state.items()),
-                    "conflicting engine still running after unload")
+    if state != target:
+        io.prepare(mode)
+        for engine, model in state.items():
+            if engine not in target or target[engine] != model:
+                io.unload(engine)
+                io.record("unload", mode=code, engine=engine, model=model)
+        state = io.inventory()
+        backend.require(all(engine in target and model == target[engine] for engine, model in state.items()),
+                        "conflicting engine still running after unload")
     pending = [(engine, model) for engine, model in mode.engines if engine not in state]
     reserved_vram = mode.min_free_vram_mib
     if code == "A":
@@ -225,6 +234,8 @@ def switch_mode(io, code, *, allow_strata=False):
         reserved_vram = sum(floors[engine] for engine, _ in pending)
     attempted = []
     try:
+        for engine, model in state.items():
+            io.retain(engine, model)
         for engine, model in pending:
             def check_resources():
                 others = {name: value for name, value in io.inventory().items() if name != engine}

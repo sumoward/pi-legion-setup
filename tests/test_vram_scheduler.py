@@ -189,6 +189,44 @@ class SchedulerTests(unittest.TestCase):
             io.load("ollama", "qwen3.8:27b", check_resources)
         host.http.assert_called_once_with("ollama", "/api/tags")
 
+    def test_switch_pins_resident_ollama_before_loading_a_missing_engine(self):
+        args = argparse.Namespace(log=self.log, trial_dir=None)
+        for mode, model, missing in (("A", "qwen3.5:9b", True), ("C", "qwen3.8:27b", False)):
+            with self.subTest(mode=mode), patch.object(vram.backend, "Windows") as windows:
+                io = vram.WindowsIO(args)
+                host = windows.return_value
+                host.http.return_value = {"models": [{"name": model, "size_vram": 4096}]}
+                resident = {"ollama": model}
+                io.inventory = Mock(side_effect=resident.copy)
+                io.resources = Mock(return_value={"gpu": {"free_mib": 4000}, "ram_free_mib": 32768})
+                io.prepare = Mock()
+                io.unload = Mock()
+
+                def load(engine, loaded_model, _check_resources):
+                    host.http.assert_called_with("ollama", "/api/generate",
+                                                 {"model": model, "keep_alive": -1, "stream": False},
+                                                 timeout=90)
+                    resident[engine] = loaded_model
+
+                io.load = Mock(side_effect=load)
+                vram.switch_mode(io, mode)
+                io.unload.assert_not_called()
+                self.assertEqual(io.load.call_count, int(missing))
+                self.assertEqual(host.http.call_count, 2)
+                host.http.assert_called_with("ollama", "/api/generate",
+                                             {"model": model, "keep_alive": -1, "stream": False},
+                                             timeout=90)
+
+    def test_retention_does_not_reload_an_evicted_model(self):
+        args = argparse.Namespace(log=self.log, trial_dir=None)
+        with patch.object(vram.backend, "Windows") as windows:
+            io = vram.WindowsIO(args)
+        host = windows.return_value
+        host.http.return_value = {"models": []}
+        with self.assertRaisesRegex(vram.backend.SwitchError, "no longer resident"):
+            io.retain("ollama", "qwen3.8:27b")
+        host.http.assert_called_once_with("ollama", "/api/ps")
+
     def test_parse_gpu_and_linux_available_ram(self):
         gpu = vram.parse_gpu("9216, 12288, 3072, 82, 20, 0x20\n")
         self.assertEqual((gpu["utilization_pct"], gpu["gpu_utilization_pct"]), (75.0, 20))

@@ -149,14 +149,19 @@ emit("end")
             (queued / f"{key}.json").write_text(json.dumps(
                 dict(id=key, repo=str(self.repo), localProfile="basalt") | metadata))
         (queued / "b-result-copy.json").write_text(json.dumps(
-            dict(id="b-result", repo=str(self.repo), localProfile="basalt", prompt="conflicting copy")))
+            dict(id="b-result", repo=str(self.repo), localProfile="basalt")))
         self.command("once")
-        self.assertEqual(self.event_list(), [["z-valid", "start", "basalt"], ["z-valid", "end", "basalt"]])
-        failed = [json.loads(path.read_text()) for path in (self.queue / "failed").glob("invalid-*.json")]
-        self.assertEqual({item["id"]: item.get("attempts", item.get("result")) for item in failed},
+        self.assertCountEqual(self.event_list(), [
+            [key, event, "basalt"] for key in ("b-result", "z-valid") for event in ("start", "end")
+        ])
+        rejected = [json.loads(path.read_text()) for path in (self.queue / "rejected").glob("invalid-*.json")]
+        self.assertEqual({item["id"]: item.get("attempts", item.get("result")) for item in rejected},
                          {"a-attempts": None, "b-result": None})
         report = next((self.root / "reports").glob("*.md")).read_text()
         self.assertEqual(report.count("invalid_payload: malformed pending entry"), 2)
+        self.assertIn("Queued: a-attempts", self.submit("a-attempts").stdout)
+        self.command("once")
+        self.assertEqual(self.receipt("done", "a-attempts")["id"], "a-attempts")
 
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):

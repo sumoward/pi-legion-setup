@@ -46,6 +46,7 @@
 - `~/pi-queue/queued/` — Incoming task JSONs (see `supervisor/task-example.json`).
 - `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. The worker and its immediate child hold the lease; a vanished lease is recorded as an ambiguous failure, not replayed.
 - `~/pi-queue/done/`, `failed/`, `cancelled/` — Receipts retain the reason, attempts, worktree and logs. Duplicate task IDs do not dispatch again; duplicate drop files are retained in `duplicates/`.
+- `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
 - `~/pi-reports/YYYY-MM-DD.md` — Morning summary table viewable with `~/pi-supervisor.sh report`.
 
 Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Only a trusted pre-delivery transport failure can retry, only with `"idempotent": true`, and only twice (2s, then 4s). An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.

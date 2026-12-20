@@ -22,7 +22,7 @@ PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
 HELD, VERIFY_FAILED, TRANSIENT = 69, 65, 75
 MAX_ATTEMPTS = 3
-STATES = ("queued", "claimed", "done", "failed", "cancelled", "duplicates")
+STATES = ("queued", "claimed", "done", "failed", "cancelled", "duplicates", "rejected")
 
 
 def now():
@@ -247,9 +247,9 @@ class Queue:
                     raise ValueError("missing task ID")
                 validate_pending_metadata(task)
             except (OSError, ValueError) as error:
-                rejected = self.path("failed", f"invalid-{uuid.uuid4().hex}")
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
                 path.rename(rejected)
-                self.report(path.stem, "failed",
+                self.report(path.stem, "rejected",
                             f"invalid_payload: malformed pending entry preserved as {rejected.name} ({type(error).__name__})")
                 continue
             pending.setdefault(key, []).append((path, task))

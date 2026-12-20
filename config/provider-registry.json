@@ -1,0 +1,262 @@
+{
+  "costGuard": {
+    "allowPaidByDefault": false,
+    "note": "Included-account agents are not treated as free API capacity; they require explicit selection or a policy that names them.",
+    "paidRequires": "--allow-paid"
+  },
+  "defaultPolicy": "free",
+  "policies": {
+    "all": {
+      "description": "Every registered option in free-first order. Paid/included entries remain guarded.",
+      "providers": [
+        "basalt",
+        "ollama",
+        "opencode-free",
+        "copilot-free",
+        "antigravity",
+        "devin",
+        "muse",
+        "kimi",
+        "mistral-planned"
+      ]
+    },
+    "builder": {
+      "description": "Free options first; Kimi is appended only with --allow-paid.",
+      "providers": [
+        "basalt",
+        "opencode-free",
+        "copilot-free",
+        "antigravity",
+        "ollama",
+        "kimi"
+      ]
+    },
+    "free": {
+      "description": "Free first: local Pi models, then free external agents. Never paid.",
+      "providers": [
+        "basalt",
+        "ollama",
+        "opencode-free",
+        "copilot-free",
+        "antigravity"
+      ]
+    },
+    "local-only": {
+      "description": "Private/offline Pi execution only.",
+      "providers": [
+        "basalt",
+        "ollama"
+      ]
+    },
+    "review": {
+      "description": "Cross-lab review options, free first; included agents only when explicitly selected.",
+      "providers": [
+        "opencode-free",
+        "copilot-free",
+        "antigravity",
+        "basalt",
+        "ollama",
+        "devin",
+        "muse",
+        "kimi"
+      ]
+    }
+  },
+  "providers": [
+    {
+      "auth": {
+        "label": "local loopback service",
+        "type": "none"
+      },
+      "command": "pi",
+      "costClass": "free",
+      "id": "basalt",
+      "kind": "pi-model",
+      "model": "basalt/qwen4",
+      "name": "Basalt Qwen4 (local)",
+      "notes": "Swarm default. Whisper is off while Basalt serves.",
+      "priority": 10,
+      "privacy": "local-only",
+      "probe": {
+        "type": "http",
+        "url": "http://127.0.0.1:8080/health"
+      }
+    },
+    {
+      "alternatives": [
+        "ollama/qwen3.8:27b"
+      ],
+      "auth": {
+        "label": "local Ollama service",
+        "type": "none"
+      },
+      "command": "pi",
+      "costClass": "free",
+      "id": "ollama",
+      "kind": "pi-model",
+      "model": "ollama/qwen3.5:9b",
+      "name": "Ollama Qwen (local rollback)",
+      "notes": "Rollback profile; do not run heavy Ollama and Basalt concurrently on 12 GB VRAM.",
+      "priority": 20,
+      "privacy": "local-only",
+      "probe": {
+        "type": "http",
+        "url": "http://127.0.0.1:11434/api/tags"
+      },
+      "windowsPaths": [
+        "/mnt/c/Users/sumow/AppData/Local/Programs/Ollama/ollama.exe"
+      ]
+    },
+    {
+      "alternatives": [
+        "opencode/hy4-flash-free",
+        "opencode/big-pickle"
+      ],
+      "auth": {
+        "configPaths": [
+          "~/.config/opencode/opencode.json"
+        ],
+        "label": "free models need no account; Console account optional",
+        "type": "optional-account"
+      },
+      "command": "opencode",
+      "costClass": "free",
+      "id": "opencode-free",
+      "kind": "external-agent",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "name": "OpenCode Free",
+      "notes": "External agent, not a Pi provider. Select explicitly for dispatch; do not silently send private code.",
+      "priority": 30,
+      "privacy": "DeepSeek/Hy4 free: zero-retention per provider notes; Big Pickle may train, avoid private code",
+      "windowsCommands": [
+        "opencode-cli.exe",
+        "opencode-desktop.exe"
+      ],
+      "windowsPaths": [
+        "/mnt/c/Users/sumow/AppData/Local/Programs/ai.opencode.desktop/opencode-cli.exe",
+        "/mnt/c/Users/sumow/.config/opencode/opencode.json"
+      ]
+    },
+    {
+      "auth": {
+        "configPaths": [
+          "~/.config/github-copilot"
+        ],
+        "label": "GitHub Copilot Free account; CLI login may still be required",
+        "type": "account-login"
+      },
+      "command": "copilot",
+      "costClass": "free",
+      "id": "copilot-free",
+      "kind": "external-agent",
+      "model": "copilot-free/auto",
+      "name": "GitHub Copilot Free",
+      "notes": "Free plan active; paid sandbox usage must remain disabled.",
+      "priority": 40,
+      "privacy": "cloud",
+      "windowsCommands": [
+        "github.exe"
+      ],
+      "windowsPaths": [
+        "/mnt/c/Users/sumow/AppData/Local/Programs/GitHub Copilot/github.exe"
+      ]
+    },
+    {
+      "auth": {
+        "configPaths": [
+          "~/.config/antigravity"
+        ],
+        "label": "Google/Antigravity login; Dell default agent",
+        "type": "account-login"
+      },
+      "command": "agy",
+      "costClass": "free",
+      "id": "antigravity",
+      "kind": "external-agent",
+      "model": "antigravity/default",
+      "name": "Antigravity (agy)",
+      "notes": "Free quota is opaque; check /usage in Antigravity. Best Dell system-work lane.",
+      "priority": 50,
+      "privacy": "cloud",
+      "windowsCommands": [
+        "Antigravity.exe"
+      ],
+      "windowsPaths": [
+        "/mnt/c/Users/sumow/AppData/Local/Programs/antigravity/Antigravity.exe"
+      ]
+    },
+    {
+      "auth": {
+        "configPaths": [
+          "~/.config/devin"
+        ],
+        "label": "Devin account / GitHub app",
+        "type": "account-login"
+      },
+      "command": "devin",
+      "costClass": "included",
+      "id": "devin",
+      "kind": "external-agent",
+      "model": "devin/default",
+      "name": "Devin / Paul",
+      "notes": "Included account capacity, not free API. Explicit selection; PR-based handoff.",
+      "priority": 60,
+      "privacy": "cloud",
+      "windowsCommands": [
+        "Devin.exe"
+      ],
+      "windowsPaths": [
+        "/mnt/c/Users/sumow/AppData/Local/Programs/Devin/Devin.exe"
+      ]
+    },
+    {
+      "auth": {
+        "label": "Muse account/chat; no local CLI dispatch assumed",
+        "type": "manual-account"
+      },
+      "command": null,
+      "costClass": "included",
+      "id": "muse",
+      "kind": "external-agent",
+      "model": "muse/default",
+      "name": "Muse",
+      "notes": "Orchestrator/reviewer via chat and shared Drive handoffs, not a Pi model provider.",
+      "priority": 70,
+      "privacy": "cloud"
+    },
+    {
+      "auth": {
+        "env": "MOONSHOT_API_KEY",
+        "label": "MOONSHOT_API_KEY presence only",
+        "type": "env"
+      },
+      "command": "pi",
+      "costClass": "paid",
+      "id": "kimi",
+      "kind": "pi-model",
+      "model": "moonshot/kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro (Moonshot)",
+      "notes": "Builder/architect. Blocked unless --allow-paid is explicit.",
+      "priority": 80,
+      "privacy": "cloud"
+    },
+    {
+      "auth": {
+        "env": "MISTRAL_API_KEY",
+        "label": "MISTRAL_API_KEY presence only; no account/key approved",
+        "type": "env"
+      },
+      "command": "pi",
+      "costClass": "paid",
+      "enabled": false,
+      "id": "mistral-planned",
+      "kind": "pi-model",
+      "model": "mistral/mistral-5-nano-2612",
+      "name": "Mistral API tier (planned)",
+      "notes": "Plan-only Prompt 13 tier. Disabled until Brian approves signup/key/spend.",
+      "priority": 90,
+      "privacy": "cloud"
+    }
+  ],
+  "version": 1
+}

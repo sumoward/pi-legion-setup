@@ -25,6 +25,7 @@ BACKEND = "scripts/backend_profile.py"
 SCHEDULER = "scripts/vram_scheduler.py"
 HERDR = "bin/herdr-launch.sh"
 DOCTOR = "scripts/swarm_doctor.py"
+PROVIDERS = "scripts/provider_registry.py"
 HOTKEYS = Command("Show the Pi Swarm and Herdr key reference", "docs/HOTKEY-CHEAT-SHEET.md", "text")
 GROUPS = {
     "wall": {
@@ -76,6 +77,11 @@ GROUPS = {
                                  "scripts/vram_observability.py", "observability"),
     },
     "doctor": {"run": Command("Write a redacted local diagnostic log", DOCTOR, "python")},
+    "providers": {
+        "list": Command("List free-first AI provider options", PROVIDERS, "python", ("list",)),
+        "check": Command("Check provider availability without secrets", PROVIDERS, "python", ("check",)),
+        "route": Command("Show free-first provider routing chain", PROVIDERS, "python", ("route",)),
+    },
     "hotkeys": {"show": HOTKEYS},
 }
 

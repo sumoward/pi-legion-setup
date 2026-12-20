@@ -13,7 +13,9 @@ optional and never the default.
     python3 swarm-history/hardware.py --json
 """
 import argparse
+import ctypes
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -71,26 +73,83 @@ def recommend(vram_gb=0, ram_gb=0):
     raise AssertionError("unreachable: cpu-only tier matches everything")
 
 
+def _windows_ram_gb():
+    """Total physical RAM via GlobalMemoryStatusEx (no os.sysconf there)."""
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_uint32),
+                    ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64),
+                    ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+    status = MemoryStatus()
+    status.dwLength = ctypes.sizeof(status)
+    query = ctypes.windll.kernel32.GlobalMemoryStatusEx
+    query.argtypes = [ctypes.POINTER(MemoryStatus)]
+    query.restype = ctypes.c_int
+    if not query(ctypes.byref(status)):
+        return 0.0
+    return status.ullTotalPhys / 1e9
+
+
+def _detect_ram_gb():
+    try:
+        if sys.platform == "win32":
+            ram_gb = _windows_ram_gb()
+        else:
+            ram_gb = (os.sysconf("SC_PHYS_PAGES")
+                      * os.sysconf("SC_PAGE_SIZE") / 1e9)
+    except Exception:
+        return 0.0
+    return ram_gb if math.isfinite(ram_gb) and ram_gb > 0 else 0.0
+
+
+def _parse_gpu_inventory(stdout):
+    """Largest usable card in nvidia-smi CSV output; skip unusable rows."""
+    gpu, vram_gb = "", 0.0
+    for line in (stdout or "").splitlines():
+        if "," not in line:
+            continue
+        name, mib = line.rsplit(",", 1)
+        name = name.strip()
+        if not name:
+            continue
+        try:
+            mib = float(mib.strip())
+        except ValueError:
+            continue
+        if not math.isfinite(mib) or mib <= 0:
+            continue
+        card_vram_gb = mib * 1024 * 1024 / 1e9
+        if card_vram_gb > vram_gb:
+            gpu, vram_gb = name, card_vram_gb
+    return gpu, vram_gb
+
+
+def _detect_gpu():
+    try:
+        # WSL exposes nvidia-smi under /usr/lib/wsl/lib, often off PATH.
+        smi = (shutil.which("nvidia-smi")
+               or shutil.which("nvidia-smi", path="/usr/lib/wsl/lib"))
+        if not smi:
+            return "", 0.0
+        out = subprocess.run(
+            [smi, "--query-gpu=name,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=False)
+    except Exception:
+        return "", 0.0
+    return _parse_gpu_inventory(out.stdout)
+
+
 def detect():
     """Best-effort local detection; never raises, unknowns are 0."""
-    ram_gb = 0.0
-    try:
-        ram_gb = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
-    except (ValueError, OSError, AttributeError):
-        pass
-    vram_gb, gpu = 0.0, ""
-    smi = shutil.which("nvidia-smi")
-    if smi:
-        try:
-            out = subprocess.run(
-                [smi, "--query-gpu=name,memory.total",
-                 "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=10, check=False)
-            first = out.stdout.strip().splitlines()[0]
-            gpu, mib = first.rsplit(",", 1)
-            gpu, vram_gb = gpu.strip(), float(mib) * 1024 * 1024 / 1e9
-        except Exception:
-            pass
+    ram_gb = _detect_ram_gb()
+    gpu, vram_gb = _detect_gpu()
     return {"ramGb": round(ram_gb, 1), "vramGb": round(vram_gb, 1), "gpu": gpu}
 
 

@@ -40,6 +40,32 @@
         }
       ]
     },
+    "mistral": {
+      "baseUrl": "https://api.mistral.ai/v1",
+      "api": "openai-completions",
+      "apiKey": "$MISTRAL_API_KEY",
+      "authHeader": true,
+      "models": [
+        {
+          "id": "mistral-5-nano-2612",
+          "name": "Mistral 5 Nano",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "cost": { "input": 0.105, "output": 0.3, "cacheRead": 0.0105, "cacheWrite": 0.105 }
+        },
+        {
+          "id": "mistral-5-flash-2612",
+          "name": "Mistral 5 Flash",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 1048576,
+          "maxTokens": 32768,
+          "cost": { "input": 0.21, "output": 0.6, "cacheRead": 0.021, "cacheWrite": 0.21 }
+        }
+      ]
+    },
     "moonshot": {
       "name": "Moonshot AI (Kimi)",
       "baseUrl": "https://api.moonshot.ai/v1",

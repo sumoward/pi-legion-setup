@@ -1,0 +1,185 @@
+import json
+import os
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from scripts import mistral_tier as tier
+from scripts.vram_observability import metrics
+from wsl import pi_local
+
+
+class MistralTierTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name)
+        self.cost = self.out / "cost-ledger.jsonl"
+        self.requests = []
+        self.usage = {"prompt_tokens": 1000, "completion_tokens": 100,
+                      "prompt_tokens_details": {"cached_tokens": 500}}
+        self.corpus = {"runs_per_prompt": 1, "prompts": [
+            {"id": "smoke", "system": "Reply with OK.", "prompt": "A mocked eval task."}
+        ]}
+        env = patch.dict(os.environ, {"MISTRAL_API_KEY": "dummy-in-memory", "PI_FREE_MODE": "",
+                                    "PI_BUDGET_CAP_USD": "0.50", "PI_DAILY_BUDGET_CAP_USD": "1.00"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def serve(self):
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                test.requests.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                body = json.dumps({"choices": [{"message": {"content": "OK"}}], "usage": test.usage}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/v1"
+
+    def test_provider_config_and_routing_defaults(self):
+        for name in ("basalt.example", "windows", "wsl"):
+            config = json.loads((tier.ROOT / f"config/models.{name}.json").read_text())
+            provider = config["providers"]["mistral"]
+            self.assertEqual(provider["apiKey"], "$MISTRAL_API_KEY")
+            self.assertEqual(provider["api"], "openai-completions")
+            self.assertTrue(provider["authHeader"])
+            self.assertEqual(provider["baseUrl"], "https://api.mistral.ai/v1")
+            self.assertEqual([m["id"] for m in provider["models"]], list(tier.MODELS[1:3]))
+            self.assertEqual(list(config["providers"])[0], "ollama")
+        routing = (tier.ROOT / "config/model-routing.yaml").read_text()
+        self.assertIn("\ntier_policy:\n  default: tier0\n", routing)
+        self.assertIn('model: "mistral/mistral-5-nano-2612"', routing)
+        self.assertIn('model: "mistral/mistral-5-flash-2612"', routing)
+
+    def test_cheapest_explicit_tier_and_escalation_evidence(self):
+        path = self.out / "escalations.jsonl"
+        job = dict(task_id="job", role="worker1", reason="local inadequate", log_path=path)
+        self.assertEqual(tier.route_tier(**job), "tier0")
+        self.assertEqual(tier.route_tier(("tier1",), **job), "tier0")
+        self.assertIsNone(tier.route_tier(("tier1",), on_block="stop", **job))
+        self.assertFalse(path.exists())
+        self.assertEqual(tier.route_tier(("tier2", "tier1"), max_tier="tier2", **job), "tier1")
+        row = json.loads(path.read_text())
+        self.assertEqual({k: row[k] for k in ("from_tier", "to_tier", "role", "task_id", "reason", "cost_usd")},
+                         {"from_tier": "tier0", "to_tier": "tier1", "role": "worker1",
+                          "task_id": "job", "reason": "local inadequate", "cost_usd": 0})
+        self.assertTrue(row["timestamp"])
+
+    def test_mock_api_usage_cost_and_completed_task(self):
+        endpoint = self.serve()
+        with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}), patch.object(tier, "load_corpus", return_value=self.corpus):
+            tracker = tier.SpendTracker("smoke", self.cost, self.out)
+            with self.assertRaisesRegex(ValueError, "requires --live"):
+                tier.run_eval("tier1", "tier1", self.out, tracker, local_url=endpoint)
+            self.assertEqual(self.requests, [])
+            result = tier.run_eval("tier1", "tier1", self.out, tracker, local_url=endpoint, live=True)
+        self.assertEqual(self.requests[0][0], "/v1/chat/completions")
+        self.assertEqual(self.requests[0][1]["model"], "mistral-5-nano-2612")
+        self.assertEqual(tier.compute_turn_cost("tier1", self.usage), Decimal("0.00008775"))
+        self.assertEqual(result["cost_per_completed_task_usd"], 0.00008775)
+        self.assertEqual(result["completed"], 1)
+        row = json.loads(self.cost.read_text())
+        self.assertEqual(row["cached_input_tokens"], 500)
+        self.assertEqual(tier.SpendTracker.spend(tracker.daily_path(row["ts"])), Decimal("0.00008775"))
+        report = metrics([row], {})
+        self.assertEqual(report["cached_input_tokens"], 500)
+        self.assertEqual(report["paid_cost_usd"], result["cost_per_completed_task_usd"])
+        self.assertEqual(report["cost_per_completed_task_usd"], report["paid_cost_usd"])
+        self.assertAlmostEqual(report["cost_saved_vs_kimi_usd"], 0.003 - 0.00008775)
+        self.assertIsNone(tier.cost_per_completed_task([]))
+        with self.assertRaisesRegex(ValueError, "invalid token usage"):
+            tier.compute_turn_cost("tier1", {**self.usage, "cached_input_tokens": 1001})
+
+    def test_cap_blocks_before_http_and_router_can_fall_back(self):
+        endpoint = self.serve()
+        now = tier.timestamp()
+        for which, spent in (("job", Decimal("0.50")), ("daily", Decimal("1.00"))):
+            with self.subTest(which=which):
+                base = self.out / which
+                tracker = tier.SpendTracker("current", base / "cost.jsonl", base)
+                previous_task = "current" if which == "job" else "another-task"
+                tier.SpendTracker(previous_task, tracker.cost_path, base).record(now, "tier1", {}, spent, False)
+                with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}), patch.object(tier, "load_corpus", return_value=self.corpus):
+                    report = tier.run_eval("tier1", "tier1", base, tracker, local_url=endpoint, live=True)
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["completed"], 0)
+                selected = tier.route_tier(("tier1",), max_tier="tier1", task_id="current", role="worker",
+                                           reason="cap", log_path=base / "route.jsonl",
+                                           budget_ok=lambda _: tracker.permits(now, 0))
+                self.assertEqual(selected, "tier0")
+                self.assertEqual(tracker.spend(tracker.daily_path(now)), spent)
+        self.assertEqual(self.requests, [])
+
+    def test_paid_reply_without_usage_charges_bound_and_stops(self):
+        endpoint = self.serve()
+        self.usage = {}
+        tracker = tier.SpendTracker("bad-usage", self.cost, self.out)
+        with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}), patch.object(tier, "load_corpus", return_value=self.corpus):
+            result = tier.run_eval("tier2", "tier2", self.out, tracker, local_url=endpoint, live=True)
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["cost_per_completed_task_usd"])
+        self.assertTrue(json.loads(self.cost.read_text())["estimated"])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_evaluation_gates_and_table(self):
+        kimi = {"tool_total": 100, "tool_valid": 100, "silent_corruptions": 0, "patches": {"patch": True},
+                "complete": True, "cost_per_completed_task_usd": 0.5,
+                "ttft_ms": 10, "total_ms": 20, "completed": 100, "trials": 100}
+        nano = {**kimi, "cost_per_completed_task_usd": 0.1, "tool_valid": 95}
+        flash = {**nano, "cost_per_completed_task_usd": 0.2, "patches": {"patch": False}}
+        self.assertTrue(tier.evaluate_mistral_gate(nano, kimi)["passed"])
+        self.assertEqual(tier.evaluate_mistral_gate(flash, kimi)["patch_regressions"], 1)
+        for change in ({"tool_valid": 94}, {"silent_corruptions": 1}, {"cost_per_completed_task_usd": 0.5},
+                       {"complete": False}, {"tool_total": 0}, {"cost_per_completed_task_usd": None}):
+            self.assertFalse(tier.evaluate_mistral_gate({**nano, **change}, kimi)["passed"])
+        report = tier.render_comparison(dict(zip(tier.TIERS, [kimi, nano, flash, kimi])),
+                                        {"tier1": "tier3", "tier2": "tier3"})
+        self.assertIn("PASS vs tier3", report)
+        self.assertIn("REJECT vs tier3: patch regression", report)
+
+    def test_local_launcher_rejects_mistral_and_clears_inherited_env(self):
+        run = subprocess.run([sys.executable, tier.ROOT / "wsl/pi_local.py", "mistral", "--smoke"],
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("invalid choice", run.stderr)
+        args = pi_local.sandbox("bwrap", "/package", "/node", "/worktree", "/bridge", "/models", "basalt", False)
+        self.assertIn("--clearenv", args)
+        exported = {args[i + 1] for i, arg in enumerate(args) if arg == "--setenv"}
+        self.assertFalse({"MISTRAL_API_KEY", "MOONSHOT_API_KEY"} & exported)
+        self.assertEqual(set(pi_local.select_model("basalt")["providers"]), {"basalt"})
+
+    def test_shell_launchers_unset_inherited_keys(self):
+        for name, stop_at in (("pi-swarm.sh", "# Discover active WSL interop"),
+                              ("pi-github-dispatch.sh", 'if [[ -z "$TARGET_REPO"')):
+            source = (tier.ROOT / "wsl" / name).read_text().split(stop_at, 1)[0]
+            for free, budget in (("1", "0.5"), ("0", "0"), ("0", "0.00")):
+                with self.subTest(name=name, free=free, budget=budget):
+                    env = dict(os.environ, HOME=str(self.out), PI_FREE_MODE=free, PI_BUDGET_CAP_USD=budget,
+                               MISTRAL_API_KEY="dummy-in-memory", MOONSHOT_API_KEY="dummy-in-memory")
+                    run = subprocess.run(["bash", "-c", source +
+                                          '\ntest -z "${MISTRAL_API_KEY+x}${MOONSHOT_API_KEY+x}"'],
+                                         env=env, text=True, capture_output=True)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

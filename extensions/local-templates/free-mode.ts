@@ -43,7 +43,7 @@ export const FREE_STATUS_KEY = "free-mode";
 
 /**
  * Strict allowlist for Free Mode:
- *   - `ollama/*` (local Windows/WSL Ollama only — $0.00)
+ *   - `ollama/*` and `basalt/*` (local — $0.00)
  *   - `fallback/free` (local-only chain: ollama/qwen3.8:27b -> ollama/qwen3.5:9b)
  * Everything else (moonshot, moonshotai, fallback/builder, openai, anthropic,
  * google, antigravity-acp*, openrouter, etc.) is blocked.
@@ -54,7 +54,7 @@ export function isAllowedInFreeMode(model: ModelRef | null | undefined): boolean
   }
   const provider = model.provider.trim().toLowerCase();
   const id = model.id.trim().toLowerCase();
-  if (provider === "ollama") {
+  if (provider === "ollama" || provider === "basalt") {
     return true;
   }
   if (provider === "fallback" && id === "free") {
@@ -183,8 +183,10 @@ function findPreferredFreeModel(ctx: any): any | undefined {
 }
 
 export default function registerFreeMode(pi: any): void {
+  const envFreeMode = ["1", "true"].includes(process.env.PI_FREE_MODE ?? "") ||
+    (Boolean(process.env.PI_BUDGET_CAP_USD?.trim()) && Number(process.env.PI_BUDGET_CAP_USD) === 0);
   const state: FreeModeState = {
-    enabled: process.env.PI_FREE_MODE === "1" || process.env.PI_FREE_MODE === "true",
+    enabled: envFreeMode,
     previousModel: null,
     blockedAttempts: 0,
     freeTurns: 0,
@@ -252,6 +254,10 @@ export default function registerFreeMode(pi: any): void {
   };
 
   const disableFreeMode = async (ctx: any, persist = true): Promise<void> => {
+    if (envFreeMode) {
+      ctx?.ui?.notify?.("[FREE MODE] The environment requires local-only operation.", "warning");
+      return;
+    }
     state.enabled = false;
     if (persist) {
       persistState(ctx);
@@ -317,10 +323,8 @@ export default function registerFreeMode(pi: any): void {
       const entries = ctx?.sessionManager?.getEntries?.() ?? [];
       const restored = restoreStateFromEntries(entries) ?? loadSessionFileState(getSessionKeys(ctx));
       if (restored) {
-        state.enabled = Boolean(restored.enabled);
+        state.enabled = envFreeMode || Boolean(restored.enabled);
         state.previousModel = restored.previousModel ?? null;
-      } else if (process.env.PI_FREE_MODE === "1" || process.env.PI_FREE_MODE === "true") {
-        state.enabled = true;
       }
       updateBadge(ctx);
       if (state.enabled && !isAllowedInFreeMode(ctx?.model)) {
@@ -380,15 +384,12 @@ export default function registerFreeMode(pi: any): void {
       };
     });
 
-    // Layer 3 hard firewall: Block any outbound provider request if not local Ollama
+    // Request hook guard for the local provider allowlist.
     pi.on("before_provider_request", (event: any, ctx: any) => {
       if (!state.enabled) {
         return;
       }
       const resolvedModel: ModelRef | undefined = event?.model ?? ctx?.model;
-      const provider = String(resolvedModel?.provider || "").toLowerCase();
-      // At provider-request time, virtual models have resolved to physical providers (`ollama`).
-      // Allow only `ollama` (or `fallback/free` if unexpanded). Block moonshot & all cloud providers.
       if (!isAllowedInFreeMode(resolvedModel)) {
         state.blockedAttempts += 1;
         const blockedName = resolvedModel ? `${resolvedModel.provider}/${resolvedModel.id}` : "unknown-provider";
@@ -402,11 +403,8 @@ export default function registerFreeMode(pi: any): void {
           // Non-fatal
         }
         throw new Error(
-          `[FREE MODE] Blocked outbound cloud request to ${blockedName}. Only local Ollama (ollama/qwen3.8:27b -> ollama/qwen3.5:9b) is allowed while /free is ON.`
+          `[FREE MODE] Blocked outbound cloud request to ${blockedName}. Only local models are allowed while /free is ON.`
         );
-      }
-      if (provider !== "ollama" && !(provider === "fallback" && String(resolvedModel?.id || "").toLowerCase() === "free")) {
-        throw new Error(`[FREE MODE] Blocked non-local provider: ${provider}`);
       }
     });
 

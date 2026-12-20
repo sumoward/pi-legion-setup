@@ -88,6 +88,9 @@ export interface SwarmWorkerState {
   assignment: string;
   commit: string;
   cost: number;
+  tokensIn?: number;
+  cachedTokensIn?: number;
+  tokensOut?: number;
   testsPassed: boolean | null;
   updatedAt: string;
 }
@@ -1055,6 +1058,9 @@ echo "$DELIM:WORKTREES_END"
             assignment: String(w.assignment || w.last_cmd || ""),
             commit: String(w.commit || ""),
             cost: Number(w.cost || 0),
+            tokensIn: Number.isSafeInteger(w.tokensIn) ? w.tokensIn : undefined,
+            cachedTokensIn: Number.isSafeInteger(w.cachedTokensIn) ? w.cachedTokensIn : undefined,
+            tokensOut: Number.isSafeInteger(w.tokensOut) ? w.tokensOut : undefined,
             testsPassed: typeof w.tests_passed === "boolean" ? w.tests_passed : null,
             updatedAt: String(w.updated_at || parsed.updated_at || ""),
           };

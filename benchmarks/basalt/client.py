@@ -45,6 +45,7 @@ class CompletionMetrics:
     effective_tok_s: float | None = None
     usage_estimated: bool = False
     error: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 def _estimate_tokens(text: str) -> int:
@@ -117,8 +118,16 @@ def stream_chat_completion(
     extra_body: dict[str, Any] | None = None,
 ) -> CompletionMetrics:
     """Send a streaming OpenAI chat/completions request to a loopback endpoint."""
-    parsed = validate_loopback_url(base_url)
-    endpoint = base_url.rstrip("/") + "/chat/completions"
+    validate_loopback_url(base_url)
+    return _stream_chat_completion(base_url, model, messages, temperature=temperature,
+                                   max_tokens=max_tokens, tools=tools, api_key=api_key,
+                                   timeout_sec=timeout_sec, extra_body=extra_body)
+
+
+def _stream_chat_completion(base_url, model, messages, *, temperature=0.0, max_tokens=256,
+                            tools=None, api_key="local", timeout_sec=180.0, extra_body=None):
+    parsed = urllib.parse.urlparse(base_url)
+    endpoint = parsed.path.rstrip("/") + "/chat/completions"
 
     payload: dict[str, Any] = {
         "model": model,
@@ -144,7 +153,6 @@ def stream_chat_completion(
 
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    path = urllib.parse.urlparse(endpoint).path
 
     conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     conn = conn_cls(host, port, timeout=timeout_sec)
@@ -157,7 +165,7 @@ def stream_chat_completion(
     timings: dict[str, Any] = {}
 
     try:
-        conn.request("POST", path, body=body, headers=headers)
+        conn.request("POST", endpoint, body=body, headers=headers)
         resp = conn.getresponse()
         status = resp.status
         content_type = (resp.getheader("Content-Type") or "").lower()
@@ -268,6 +276,7 @@ def stream_chat_completion(
             decode_tok_s=round(decode_tok_s, 3) if decode_tok_s is not None else None,
             effective_tok_s=round(effective_tok_s, 3) if effective_tok_s is not None else None,
             usage_estimated=usage_estimated,
+            usage=usage,
         )
     except Exception as exc:
         total_ms = (time.perf_counter() - t0) * 1000.0

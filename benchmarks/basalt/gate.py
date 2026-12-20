@@ -306,7 +306,8 @@ def render_markdown_report(
     """Render the Prompt 8 benchmark results table and gate verdict in Markdown."""
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     lines: list[str] = [
-        "# Prompt 8 — Basalt Benchmark Gate Report",
+        ("# Prompt 10 — Pinned Strata Trial Report" if gate_result.get("trial") == "strata"
+         else "# Prompt 8 — Basalt Benchmark Gate Report"),
         "",
         f"- **Generated (UTC):** {now_str}",
         f"- **Machine:** {machine_label}",
@@ -419,6 +420,9 @@ def render_markdown_report(
         lines.append(
             f"| `{chk['criterion']}` | {chk['threshold']} | `{chk['measured']}` | **{chk['status']}** |"
         )
+
+    if gate_result.get("trial") == "strata":
+        lines.extend(["", "ELIGIBLE is not adoption: review RAM, disk, thermals and single-pane cost before deciding."])
 
     if gate_result.get("unverified"):
         lines.extend(["", "## 5. Unverified / Incomplete Items", ""])

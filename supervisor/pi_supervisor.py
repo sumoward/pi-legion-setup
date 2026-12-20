@@ -105,18 +105,19 @@ class Queue:
             self.report("-", mode, reason)
 
     def matching_paths(self, state, key):
-        canonical = self.path(state, key)
-        if canonical.exists():
-            yield canonical
-        for path in sorted(canonical.parent.glob("*.json")):
-            if path == canonical:
-                continue
+        for path in sorted((self.root / state).glob("*.json")):
             try:
                 task = read(path)
             except (OSError, ValueError):
                 continue
             if isinstance(task, dict) and task_id(task.get("id")) == key:
                 yield path
+
+    def unused_path(self, state, key):
+        path = self.path(state, key)
+        while path.exists() or path.is_symlink():
+            path = self.path(state, f"{key}-{uuid.uuid4().hex}")
+        return path
 
     def submit(self, task):
         key = task_id(task.get("id")) if isinstance(task, dict) else ""
@@ -127,7 +128,7 @@ class Queue:
             if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
                 print(f"Duplicate submission ignored: {key}")
                 return
-            write(self.path("queued", key), task)
+            write(self.unused_path("queued", key), task)
         print(f"Queued: {key}")
 
     def cancel(self, key, reason):
@@ -152,14 +153,11 @@ class Queue:
                     continue
                 task = read(path)
                 task["cancel"] = {"reason": reason, "at": now(), "operatorUid": os.getuid()}
-                canonical = self.path("queued", key)
-                if path != canonical:
-                    path.rename(canonical)
-                self.finish(canonical, task, "cancelled", "cancelled", reason)
-                cancelled = canonical
+                self.finish(path, task, "cancelled", "cancelled", reason)
+                cancelled = True
 
     def finish(self, path, task, state, reason, detail, exit_code=None, **evidence):
-        key = path.stem
+        key = task_id(task.get("id")) or path.stem
         result = dict(status=state, reason=reason, detail=detail, exitCode=exit_code,
                       completedAt=now(), **evidence)
         task["result"] = result
@@ -175,13 +173,16 @@ class Queue:
         state = task["_destination"]
         if state not in STATES:
             raise ValueError("invalid completion state")
-        target = self.path(state, path.stem)
-        if target != path:
-            if target.exists():
-                self.archive_duplicate(target if task["_destination"] == "queued" else path)
-                if task["_destination"] != "queued":
-                    return
-            path.replace(target)
+        if (self.root / state) == path.parent:
+            return
+        key = task_id(task.get("id")) or path.stem
+        duplicates = list(self.matching_paths(state, key))
+        if duplicates and state != "queued":
+            self.archive_duplicate(path)
+            return
+        for duplicate in duplicates:
+            self.archive_duplicate(duplicate)
+        path.replace(self.unused_path(state, key))
 
     def archive_duplicate(self, path):
         path.rename(self.path("duplicates", f"{path.stem}-{uuid.uuid4().hex}"))
@@ -226,14 +227,11 @@ class Queue:
                 path.rename(self.path("failed", f"invalid-{uuid.uuid4().hex}"))
                 self.report(path.stem, "failed", "invalid_payload: original submission preserved")
                 continue
-            canonical = self.path("queued", key)
-            if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]) or (
-                    path != canonical and canonical.exists()):
+            if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]):
                 self.archive_duplicate(path)
                 continue
-            if path != canonical:
-                path.rename(canonical)
-            if key in seen or task.get("cancel"):
+            claim_path = self.path("claimed", key)
+            if key in seen or task.get("cancel") or claim_path.exists() or claim_path.is_symlink():
                 continue
             due = task.get("_notBefore", 0)
             if due > time.time():
@@ -245,8 +243,8 @@ class Queue:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 task.pop("_destination", None)
                 task["_claim"] = {"lease": token, "at": now()}
-                write(canonical, task)
-                canonical.replace(self.path("claimed", key))
+                write(path, task)
+                path.replace(claim_path)
                 child = subprocess.Popen(
                     [sys.executable, __file__, "_worker", key, token, str(lock.fileno())],
                     pass_fds=(lock.fileno(),), start_new_session=True,

@@ -110,6 +110,17 @@ emit("end")
         self.assertEqual(self.receipt("cancelled", "cancel-me")["cancel"]["reason"], "operator cancelled")
         self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
 
+    def test_filename_collision_does_not_cancel_or_overwrite_another_task(self):
+        self.submit("b-other")
+        queued = self.queue / "queued"
+        (queued / "b-other.json").rename(queued / "a-target.json")
+        self.assertIn("Queued: a-target", self.submit("a-target").stdout)
+        self.command("cancel", "a-target", "operator cancelled")
+        self.assertEqual(json.loads((queued / "a-target.json").read_text())["id"], "b-other")
+        self.command("once")
+        self.assertEqual(self.receipt("cancelled", "a-target")["id"], "a-target")
+        self.assertEqual(self.event_list(), [["b-other", "start", "basalt"], ["b-other", "end", "basalt"]])
+
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):
             self.submit(key)

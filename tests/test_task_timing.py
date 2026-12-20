@@ -76,6 +76,24 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(events[1]["cache_read_tokens"], 75)
         self.assertEqual(events[1]["cache_write_tokens"], 20)
 
+    def test_partial_preferred_usage_does_not_erase_known_counts(self):
+        estimated = timing.build_attempt_event("task", 1, usage_source="estimated",
+                                               input_tokens=40, output_tokens=10, cache_read_tokens=5)
+        for update, source, outgoing in (
+            ({"usage_source": "measured"}, "estimated", 10),
+            ({"usage_source": "measured", "output_tokens": 0}, "measured", 0),
+        ):
+            preferred = timing.build_attempt_event("task", 1, **update)
+            for events in ([estimated, preferred], [preferred, estimated]):
+                with self.subTest(update=update, events=events):
+                    (row,), dropped = timing.deduplicate_events(events)
+                    self.assertEqual(dropped, 1)
+                    self.assertEqual(row["input_tokens"], 40)
+                    self.assertEqual(row["output_tokens"], outgoing)
+                    self.assertEqual(row["cache_read_tokens"], 5)
+                    self.assertIsNone(row["cache_write_tokens"])
+                    self.assertEqual(row["usage_source"], source)
+
     def test_uncached_kimi_includes_cache_reads_and_writes(self):
         row = timing.build_attempt_event("cached", 1, input_tokens=10, output_tokens=3,
                                          cache_read_tokens=90, cache_write_tokens=15)

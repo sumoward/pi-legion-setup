@@ -107,9 +107,10 @@ def deduplicate_events(events):
             if "retries" not in raw:
                 row["retries"] = old["retries"]
             if old["usage_source"] != usage["usage_source"]:
-                best = old if SOURCES.index(old["usage_source"]) < SOURCES.index(usage["usage_source"]) else usage
-                for field in (*TOKEN_FIELDS, "usage_source"):
-                    row[field] = best[field]
+                best, other = sorted((old, usage), key=lambda item: SOURCES.index(item["usage_source"]))
+                best_tokens = {field: best[field] for field in TOKEN_FIELDS if best[field] is not None}
+                row.update(best_tokens)
+                row["usage_source"] = best["usage_source"] if best_tokens else other["usage_source"]
             if "basalt_metrics" in old and "basalt_metrics" in row:
                 row["basalt_metrics"] = {
                     **old["basalt_metrics"],

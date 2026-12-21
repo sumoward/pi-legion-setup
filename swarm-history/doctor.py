@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""One-command onboarding doctor: is this machine ready for Pi Swarm?
+
+Roadmap step 16. A fresh machine should get from clone to first $0
+local build with one read-only command that says what is present,
+what is missing, and the exact next step for each gap:
+
+    python3 swarm-history/doctor.py           # human report
+    python3 swarm-history/doctor.py --json    # machine report
+    python3 swarm-history/doctor.py --strict  # warnings also fail
+
+The doctor never installs, downloads, writes, or phones home. It
+checks the toolchain (Python, git, Ollama, Pi), free disk, the
+hardware tier from ``hardware.py``, whether the tier's model is
+already pulled, and that the repo layout it expects is present.
+Missing optional pieces warn with a fix pointer instead of failing,
+so a CPU-only control-plane machine (Dell class) still gets a
+useful report and a remote-worker next step.
+
+This complements ``scripts/swarm_doctor.py`` (live Legion/WSL service
+health: bindings, VRAM, timers). This one is onboarding: fresh
+machine, any tier, no services assumed running.
+"""
+import argparse
+import json
+import pathlib
+import shutil
+import sys
+
+MIN_PYTHON = (3, 10)
+MIN_DISK_GB = 10.0
+EXPECTED_PATHS = (
+    "swarm-history/hardware.py",
+    "swarm-history/hardware_install.py",
+    "docs/HARDWARE-MODEL-TIERS.md",
+    "docs/HARDWARE-INSTALL.md",
+    "docs/ONBOARDING.md",
+)
+
+
+def _check(name, status, detail, fix=""):
+    return {"name": name, "status": status, "detail": detail, "fix": fix}
+
+
+def run_checks(*, python_version=None, which=None, disk_free_gb=None,
+               detected=None, recommendation=None, installed_models=(),
+               repo_root=None, path_exists=None):
+    """Build the onboarding report from injected probes (pure, testable).
+
+    ``which`` maps a tool name to a path or None; ``path_exists`` maps
+    a repo-relative path to bool. Live probing lives in ``main``.
+    """
+    which = which or (lambda name: None)
+    version = tuple(python_version or sys.version_info[:3])
+    checks = []
+
+    if version[:2] >= MIN_PYTHON:
+        checks.append(_check("python", "pass",
+                             f"Python {'.'.join(map(str, version))}"))
+    else:
+        checks.append(_check(
+            "python", "fail",
+            f"Python {'.'.join(map(str, version))} is too old",
+            f"Install Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+; the swarm "
+            "tooling is stdlib-only and needs nothing else from pip."))
+
+    if which("git"):
+        checks.append(_check("git", "pass", "git on PATH"))
+    else:
+        checks.append(_check(
+            "git", "fail", "git not found on PATH",
+            "Install git; branches, PRs and the merge queue all need it."))
+
+    tier = (recommendation or {}).get("tier")
+    cpu_only = tier == "cpu-only"
+    if which("ollama"):
+        checks.append(_check("ollama", "pass", "Ollama on PATH"))
+    elif cpu_only:
+        checks.append(_check(
+            "ollama", "warn",
+            "Ollama not found; fine for a CPU-only control plane",
+            "Either install Ollama from https://ollama.com/download for "
+            "the tiny local model, or dispatch to a remote worker on "
+            "your tailnet (docs/HARDWARE-INSTALL.md)."))
+    else:
+        checks.append(_check(
+            "ollama", "warn", "Ollama not found on PATH",
+            "Install it manually from https://ollama.com/download -- "
+            "Pi Swarm never installs software for you -- then re-run "
+            "this doctor."))
+
+    if which("pi"):
+        checks.append(_check("pi", "pass", "Pi on PATH"))
+    else:
+        checks.append(_check(
+            "pi", "warn", "Pi not found on PATH",
+            "Install Pi (the coding agent the swarm drives) and sign in "
+            "with a free/local provider first; see docs/ONBOARDING.md."))
+
+    if disk_free_gb is None:
+        checks.append(_check("disk", "warn", "free disk unknown",
+                             "Check you have room for the model pull "
+                             "before applying the install plan."))
+    elif disk_free_gb >= MIN_DISK_GB:
+        checks.append(_check("disk", "pass",
+                             f"{disk_free_gb}GB free"))
+    else:
+        checks.append(_check(
+            "disk", "fail", f"only {disk_free_gb}GB free",
+            f"Free up space: model pulls need ~{MIN_DISK_GB:.0f}GB+ "
+            "including headroom (see the install plan for your tier)."))
+
+    if tier:
+        gpu = (detected or {}).get("gpu") or "no NVIDIA GPU"
+        detail = (f"tier {tier} ({gpu}, VRAM "
+                  f"{(detected or {}).get('vramGb', '?')}GB, RAM "
+                  f"{(detected or {}).get('ramGb', '?')}GB); model "
+                  f"{recommendation.get('model')}, context "
+                  f"{recommendation.get('contextTokens')}, workers "
+                  f"{recommendation.get('parallelWorkers')} -- estimate "
+                  "until the eval gate runs here")
+        if cpu_only:
+            checks.append(_check(
+                "hardware", "warn", detail,
+                "CPU-only is a control plane, not a coder: use the tiny "
+                "model for small edits or dispatch to a gaming-laptop "
+                "worker over Tailscale at $0."))
+        else:
+            checks.append(_check("hardware", "pass", detail))
+    else:
+        checks.append(_check(
+            "hardware", "warn", "hardware tier unknown",
+            "Run python3 swarm-history/hardware.py to detect this "
+            "machine's tier."))
+
+    # Model presence only makes sense when a pull target is known.
+    try:
+        from hardware_install import TIER_PULLS
+        target = TIER_PULLS.get(tier or "", {}).get("model")
+    except Exception:
+        target = None
+    if target:
+        installed = {str(m).strip() for m in installed_models or ()}
+        if target in installed or f"{target}:latest" in installed:
+            checks.append(_check("model", "pass",
+                                 f"{target} already pulled"))
+        else:
+            checks.append(_check(
+                "model", "warn", f"{target} not pulled yet",
+                "Dry-run the plan first: python3 "
+                "swarm-history/hardware_install.py -- then apply with "
+                "--apply --yes when you are ready for the download."))
+
+    if path_exists is not None:
+        missing = [p for p in EXPECTED_PATHS if not path_exists(p)]
+        if missing:
+            checks.append(_check(
+                "repo", "warn",
+                "missing expected files: " + ", ".join(missing),
+                "Run the doctor from a full pi-legion-setup checkout; "
+                "a partial copy cannot onboard itself."))
+        else:
+            checks.append(_check("repo", "pass",
+                                 "repo layout complete"))
+    elif repo_root is not None:
+        root = pathlib.Path(repo_root)
+        missing = [p for p in EXPECTED_PATHS if not (root / p).exists()]
+        checks.append(_check(
+            "repo", "warn" if missing else "pass",
+            ("missing expected files: " + ", ".join(missing)) if missing
+            else "repo layout complete",
+            "Run the doctor from a full pi-legion-setup checkout."
+            if missing else ""))
+
+    failures = [c for c in checks if c["status"] == "fail"]
+    warnings = [c for c in checks if c["status"] == "warn"]
+    next_steps = [c["fix"] for c in failures + warnings if c["fix"]]
+    if not next_steps:
+        next_steps = ["All checks pass. Dry-run the install plan "
+                      "(python3 swarm-history/hardware_install.py), "
+                      "apply it, run the eval gate, and record the "
+                      "proven tier in the build ledger."]
+    return {
+        "ok": not failures,
+        "tier": tier,
+        "classification": "local", "costClass": "$0",
+        "estimate": True, "proven": False,
+        "checks": checks,
+        "failures": len(failures), "warnings": len(warnings),
+        "nextSteps": next_steps,
+        "note": "Read-only: nothing was installed, downloaded, or "
+                "written. The tier is an estimate until the eval "
+                "gate proves it on this machine.",
+    }
+
+
+def _live_probes(no_probe):
+    detected = recommendation = None
+    try:
+        import hardware
+        detected = hardware.detect()
+        recommendation = hardware.recommend(detected["vramGb"],
+                                            detected["ramGb"])
+    except Exception:
+        pass
+    installed = ()
+    ollama = shutil.which("ollama")
+    if ollama and not no_probe:
+        try:
+            from hardware_install import _probe_installed_models
+            installed = _probe_installed_models(ollama)
+        except Exception:
+            installed = ()
+    try:
+        disk_free_gb = round(shutil.disk_usage(
+            pathlib.Path.home()).free / 1e9, 1)
+    except Exception:
+        disk_free_gb = None
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    return {
+        "which": shutil.which, "disk_free_gb": disk_free_gb,
+        "detected": detected, "recommendation": recommendation,
+        "installed_models": installed, "repo_root": repo_root,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit non-zero on warnings too")
+    parser.add_argument("--no-probe", action="store_true",
+                        help="do not query Ollama for installed models")
+    args = parser.parse_args(argv)
+    report = run_checks(**_live_probes(args.no_probe))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        marks = {"pass": "ok", "warn": "??", "fail": "XX"}
+        print(f"Pi Swarm onboarding doctor -- tier "
+              f"{report['tier'] or 'unknown'} (local $0, estimate)")
+        for check in report["checks"]:
+            print(f"[{marks.get(check['status'], check['status'])}] "
+                  f"{check['name']}: {check['detail']}")
+            if check["fix"]:
+                print(f"     fix: {check['fix']}")
+        print("Next steps:")
+        for i, step in enumerate(report["nextSteps"], 1):
+            print(f"  {i}. {step}")
+        print(report["note"])
+    if not report["ok"] or (args.strict and report["warnings"]):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

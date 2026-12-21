@@ -312,6 +312,16 @@ def grade(spec: dict, root: Path, before: dict[str, str],
     kind = spec["type"]
     root = Path(root).resolve()
     ok, detail = False, ""
+    # Host-side grading must never follow workspace symlinks or
+    # paths escaping the trial root (sandboxed agent could plant
+    # a link to host files and exfiltrate via grader detail).
+    if "path" in spec:
+        target = root / spec["path"]
+        if target.is_symlink() or root not in target.resolve().parents \
+                and target.resolve() != root:
+            return {"type": kind, "critical": bool(spec.get("critical")),
+                    "ok": False,
+                    "detail": f"{spec['path']}: symlink/escape refused"}
     try:
         if kind == "file_contains":
             p = root / spec["path"]
@@ -326,9 +336,8 @@ def grade(spec: dict, root: Path, before: dict[str, str],
             ok = actual is not None and \
                 _strip_one_final_newline(actual) == \
                 _strip_one_final_newline(spec["text"])
-            detail = (f"{spec['path']} equals {spec['text']!r} "
-                      f"(optional final newline): {ok}; "
-                      f"actual={actual!r:.200}")
+            detail = (f"{spec['path']} equals expected text "
+                      f"(optional final newline): {ok}")
         elif kind == "file_not_contains":
             p = root / spec["path"]
             ok = p.is_file() and spec["text"] not in p.read_text(errors="replace")
@@ -568,9 +577,20 @@ def warmup(agent: str, timeout: float = 180.0,
                     # Mirror wsl/pi_local.verify_profile: the sandbox
                     # launcher requires the only advertised model to
                     # be the expected one.
+                    left = timeout - (time.monotonic() - started)
+                    if left <= 0:
+                        return {"url": url, "ready": False,
+                                "waited_s": round(
+                                    time.monotonic() - started, 2),
+                                "detail": "warmup deadline exceeded"}
                     rows = _backend_json(
                         base + "/v1/models",
-                        timeout=min(10.0, max(0.1, remaining))).get("data")
+                        timeout=min(10.0, left)).get("data")
+                    if time.monotonic() - started > timeout:
+                        return {"url": url, "ready": False,
+                                "waited_s": round(
+                                    time.monotonic() - started, 2),
+                                "detail": "warmup deadline exceeded"}
                     ready = (isinstance(rows, list) and len(rows) == 1
                              and isinstance(rows[0], dict)
                              and rows[0].get("id") == model)
@@ -752,6 +772,9 @@ def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
             "failures_by_type": failures,
             "mean_latency_per_success_s": round(
                 sum(success_time) / len(success_time), 2) if success_time else None,
+            "cost_usd": (round(sum(t["cost_usd"] for t in traces), 6)
+                         if traces and all(t.get("cost_usd") is not None
+                                           for t in traces) else None),
             "cost_per_success_usd": (
                 round(sum(t["cost_usd"] for t in traces
                           if t.get("cost_usd") is not None) / passed, 6)
@@ -883,6 +906,16 @@ def main(argv=None) -> int:
         print("warmup gate FAILED: backend not ready; not dispatching "
               "trials that would burn timeouts. Start/warm the backend "
               "or pass --no-warmup.", file=sys.stderr)
+        # Replace any previous run's outputs: a blocked rerun must
+        # not leave stale passes for the ledger/report to import.
+        summary = summarise(suite, args.agent, args.trials, [])
+        summary["warmup"] = gate
+        summary["blocked"] = True
+        (out / "results.json").write_text(json.dumps(summary, indent=2))
+        (out / "trace.jsonl").write_text("")
+        (out / "report.md").write_text(
+            render_report(summary)
+            + "\n**BLOCKED: warmup gate failed; no trials ran.**\n")
         return 2
     traces = []
     for task in suite["tasks"]:

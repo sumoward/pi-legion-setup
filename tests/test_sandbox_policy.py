@@ -93,9 +93,14 @@ class EgressTests(unittest.TestCase):
         self.assertFalse(sp.check_egress("https://user:pass@example.com/", allow).allowed)
         self.assertFalse(sp.check_egress("ftp://example.com/", allow).allowed)
         self.assertFalse(sp.check_egress("example.com", allow).allowed)
+        # Explicit port 0 is not the default port.
+        self.assertFalse(sp.check_egress("https://example.com:0/", allow).allowed)
 
     def test_invalid_rules_rejected(self):
-        for raw in ("*example.com", "exam ple.com/x", "", {"host": "a.com", "ports": [0]}):
+        for raw in ("*example.com", "exam ple.com/x", "", {"host": "a.com", "ports": [0]},
+                    {"host": "a.com", "ports": "8443"},
+                    {"host": "a.com", "schemes": "https"},
+                    {"host": "a.com", "ports": [True]}):
             with self.assertRaises(ValueError, msg=repr(raw)):
                 sp.EgressRule.parse(raw)
 

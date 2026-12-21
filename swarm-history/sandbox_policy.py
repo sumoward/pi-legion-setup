@@ -249,10 +249,16 @@ class EgressRule:
                 raise ValueError(f"invalid wildcard egress host: {host!r}")
         elif "*" in host:
             raise ValueError(f"wildcard only as '*.' prefix: {host!r}")
-        schemes = tuple(str(s).lower() for s in raw.get("schemes", ("https",)))
+        raw_schemes = raw.get("schemes", ("https",))
+        raw_ports = raw.get("ports", ())
+        if isinstance(raw_schemes, str) or isinstance(raw_ports, str):
+            raise ValueError("egress schemes/ports must be lists, not strings")
+        schemes = tuple(str(s).lower() for s in raw_schemes)
         if not schemes or any(s not in ("http", "https") for s in schemes):
             raise ValueError(f"egress schemes must be http/https: {schemes!r}")
-        ports = tuple(int(p) for p in raw.get("ports", ()))
+        if any(isinstance(p, bool) for p in raw_ports):
+            raise ValueError(f"invalid egress ports: {raw_ports!r}")
+        ports = tuple(int(p) for p in raw_ports)
         if any(not 1 <= p <= 65535 for p in ports):
             raise ValueError(f"invalid egress ports: {ports!r}")
         return cls(host=host, schemes=schemes, ports=ports)
@@ -285,7 +291,9 @@ def check_egress(url, allowlist=()):
         except ValueError:
             return Decision(False, False, "invalid IPv6 host in egress URL")
     try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        # Explicit :0 is a real (invalid) port, not the scheme default.
+        port = parsed.port if parsed.port is not None else (
+            443 if parsed.scheme == "https" else 80)
     except ValueError:
         return Decision(False, False, "invalid port in egress URL")
     for raw in allowlist:

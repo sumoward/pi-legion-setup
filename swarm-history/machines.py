@@ -333,17 +333,19 @@ def main(argv=None):
     revoke.add_argument("machine")
     args = parser.parse_args(argv)
     read_only = args.command in ("status", "route")
+    pairing_code = None
+    if args.command == "register":
+        pairing_code = os.environ.get(args.pairing_code_env) or \
+            getpass.getpass("Pairing code: ")
     lock = registry_lock(args.registry)
     if not read_only:
         lock.__enter__()
     try:
         registry = load_registry(args.registry)
         if args.command == "register":
-            code = os.environ.get(args.pairing_code_env) or \
-                getpass.getpass("Pairing code: ")
             machine = register_machine(
                 registry, machine_id=args.id, name=args.name,
-                pairing_code=code,
+                pairing_code=pairing_code,
                 capabilities=json.loads(args.capabilities_json))
             result = {"machine": {k: v for k, v in machine.items()
                                   if k != "pairingHash"}}

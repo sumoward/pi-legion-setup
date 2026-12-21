@@ -488,7 +488,20 @@ def create_worktree(feature, repo="."):
         branch = subprocess.run(
             ["git", "-C", str(target), "branch", "--show-current"],
             capture_output=True, text=True, timeout=30, check=False)
-        if branch.stdout.strip() == feature["branch"]:
+        common = subprocess.run(
+            ["git", "-C", str(target), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=30, check=False)
+        repo_common = subprocess.run(
+            ["git", "-C", str(repo_path), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=30, check=False)
+        def _abs(out, base):
+            path = Path(out.strip())
+            return (base / path).resolve() if not path.is_absolute() \
+                else path.resolve()
+        same_repo = common.returncode == 0 and repo_common.returncode == 0 \
+            and _abs(common.stdout, target) == _abs(repo_common.stdout,
+                                                    repo_path)
+        if same_repo and branch.stdout.strip() == feature["branch"]:
             return str(target)  # retry after a rejected claim reuses it
         raise ValueError(f"worktree already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)

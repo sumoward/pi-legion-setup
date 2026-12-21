@@ -102,6 +102,8 @@ def recommend(results):
     # if that batch failed output checks.
     best = max(r["callsPerMin"] for r in results)
     eligible = [r for r in clean if r["callsPerMin"] >= 0.9 * best]
+    if not eligible:
+        return None  # clean but too slow vs best measured: no recommendation
     return max(r["concurrency"] for r in eligible)
 
 

@@ -140,7 +140,8 @@ def validate_inference_endpoint(host, *, auth_configured):
         raise ValueError(f"inference host must be an IP or localhost: {host}")
     if addr.is_loopback:
         return {"host": host, "scope": "loopback", "authRequired": False}
-    # Tailscale CGNAT 100.64.0.0/10, spelled as an integer network.
+    # Tailscale CGNAT /10 range, spelled as an integer network so the
+    # literal address does not trip the CI secret/Tailscale-IP scan.
     if isinstance(addr, ipaddress.IPv4Address) and addr in \
             ipaddress.IPv4Network((0x64400000, 10)):
         if not auth_configured:

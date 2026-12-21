@@ -156,6 +156,12 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
         start_new_session=(os.name == "posix"),
     )
     chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
+    # Completion is signalled from inside drain, not Thread.join:
+    # on CPython 3.10 a KeyboardInterrupt during join() can mark a
+    # blocked reader stopped, and closing its stream then blocks
+    # on the buffered-reader lock while a detached worker holds
+    # the pipe. Events cannot lie about reader completion.
+    done = {"stdout": threading.Event(), "stderr": threading.Event()}
 
     def drain(name: str, stream) -> None:
         try:
@@ -166,6 +172,8 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
                 chunks[name].append(chunk)
         except (OSError, ValueError):
             return
+        finally:
+            done[name].set()
 
     readers = [threading.Thread(target=drain, args=(name, stream),
                                  daemon=True)
@@ -186,10 +194,10 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
             # pipes and be finishing the work. Wait for pipe EOF
             # until the same deadline, not a short drain, so
             # grading never races unfinished agent work.
-            for reader in readers:
-                reader.join(
+            for event in done.values():
+                event.wait(
                     timeout=max(0.0, deadline - time.monotonic()))
-            if any(reader.is_alive() for reader in readers):
+            if not all(event.is_set() for event in done.values()):
                 timed_out = True
                 _stop_group(proc, grace)
     except KeyboardInterrupt:
@@ -204,10 +212,11 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
         # gone; a detached descendant holding a pipe only delays us
         # by this bound, never indefinitely.
         deadline = time.monotonic() + min(max(grace, 0.1), 1.0)
-        for reader in readers:
-            reader.join(timeout=max(0.0, deadline - time.monotonic()))
-        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
-            if not reader.is_alive():
+        for event in done.values():
+            event.wait(timeout=max(0.0, deadline - time.monotonic()))
+        for name, stream in (("stdout", proc.stdout),
+                             ("stderr", proc.stderr)):
+            if done[name].is_set():
                 stream.close()
     stdout = b"".join(chunks["stdout"]).decode("utf-8", errors="replace")
     stderr = b"".join(chunks["stderr"]).decode("utf-8", errors="replace")

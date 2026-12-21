@@ -382,7 +382,7 @@ def _job_item(path, job):
 
 
 def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
-                 ledger_kwargs=None):
+                 ledger_kwargs=None, factory_state="~/pi-factory/state.json"):
     """Build the versioned, read-only status payload. Pure file reads."""
     queue_root = Path(os.path.expanduser(str(queue_root)))
     swarm_dir = Path(os.path.expanduser(str(swarm_dir)))
@@ -607,7 +607,19 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
     except Exception:
         build_ledger = None
 
+    # Factory mode summary (queue item 5): supervised multi-feature
+    # runs, merge queue, cost caps/kill switch. Optional like the
+    # ledger so status stays usable without factory state.
+    factory = None
+    try:
+        import factory as _factory
+        factory = _factory.status_summary(
+            _factory.load_state(factory_state))
+    except Exception:
+        factory = None
+
     return {
+        "factory": factory,
         "buildLedger": build_ledger,
         "schemaVersion": SCHEMA_VERSION,
         "generatedAt": (now or datetime.now(timezone.utc)).isoformat(),

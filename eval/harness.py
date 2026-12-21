@@ -79,30 +79,58 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
-def _stop_group(proc: subprocess.Popen, grace: float) -> None:
-    """SIGTERM the group, SIGKILL after `grace`; always bounded.
-
-    A second KeyboardInterrupt during the grace wait escalates to
-    SIGKILL immediately instead of abandoning the group.
-    """
-    _terminate_group(proc)
+def _group_alive(proc: subprocess.Popen) -> bool:
+    """True while any member of proc's process group exists (POSIX)."""
+    if os.name != "posix":
+        return proc.poll() is None
     try:
-        proc.wait(timeout=grace)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    except KeyboardInterrupt:
-        _kill_group(proc)
+        os.killpg(proc.pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _wait_group_dead(proc: subprocess.Popen, deadline: float) -> bool:
+    while _group_alive(proc):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.02, remaining))
+    return True
+
+
+def _stop_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGTERM the group, SIGKILL remaining members after `grace`.
+
+    Tracks the whole POSIX group, not just the launcher: a worker
+    that ignores SIGTERM is SIGKILLed even when the launcher exits
+    promptly. Every wait is bounded. A KeyboardInterrupt during
+    cleanup escalates to SIGKILL immediately instead of abandoning
+    the group, then re-raises.
+    """
+    try:
+        _terminate_group(proc)
+        deadline = time.monotonic() + grace
         try:
             proc.wait(timeout=grace)
         except subprocess.TimeoutExpired:
             pass
+        if proc.poll() is None or not _wait_group_dead(proc, deadline):
+            _kill_group(proc)
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+            _wait_group_dead(proc, time.monotonic() + grace)
+    except KeyboardInterrupt:
+        _kill_group(proc)
+        try:
+            proc.wait(timeout=grace)
+        except Exception:
+            pass
         raise
-    _kill_group(proc)
-    try:
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        pass  # uninterruptible/detached: caller still returns (bounded)
 
 
 def run_process(argv: list[str], cwd: Path, timeout: float,
@@ -118,7 +146,11 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
     up the workspace. Output is drained by reader threads and the
     final drain is bounded too, so a descendant that escaped into
     its own session while holding the capture pipes cannot hang the
-    suite past the deadline; whatever output arrived is preserved
+    suite past the deadline; whatever output arrived is preserved.
+    The deadline covers capture completion too: if the launcher
+    exits while a worker still holds the pipes, we wait for the
+    worker until the deadline before grading, and only then run
+    bounded group cleanup and report a timeout.
     and decoded with errors="replace" (a timeout may cut a
     multibyte character in half).
     """
@@ -156,18 +188,30 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
 
     threading.Thread(target=feed_stdin, daemon=True).start()
     timed_out = False
+    deadline = time.monotonic() + timeout
     try:
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             _stop_group(proc, grace)
+        else:
+            # Launcher exited; a worker may still hold the capture
+            # pipes and be finishing the work. Wait for pipe EOF
+            # until the same deadline, not a short drain, so
+            # grading never races unfinished agent work.
+            for reader in readers:
+                reader.join(
+                    timeout=max(0.0, deadline - time.monotonic()))
+            if any(reader.is_alive() for reader in readers):
+                timed_out = True
+                _stop_group(proc, grace)
     except KeyboardInterrupt:
         # Terminal Ctrl-C reaches the harness, not the child's
-        # separate session: stop the group (bounded), then re-raise
-        # so the caller still sees the interrupt.
-        if proc.poll() is None:
-            _stop_group(proc, grace)
+        # separate session: stop the group (bounded, even if only
+        # workers remain), then re-raise so the caller still sees
+        # the interrupt.
+        _stop_group(proc, grace)
         raise
     finally:
         # Bounded drain: EOF is immediate once every pipe holder is

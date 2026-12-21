@@ -59,9 +59,22 @@ def _probe(provider, opener=urllib.request.urlopen, timeout=1.5):
         return None
     try:
         with opener(probe["url"], timeout=timeout) as response:
-            return 200 <= response.status < 300
+            if not 200 <= response.status < 300:
+                return False
+            try:
+                payload = json.loads(response.read().decode("utf-8"))
+            except (ValueError, UnicodeDecodeError, AttributeError):
+                return True
     except (OSError, urllib.error.URLError):
         return False
+    if isinstance(payload, dict) and "loaded" in payload:
+        return bool(payload["loaded"])
+    if isinstance(payload, dict) and isinstance(payload.get("models"), list):
+        model = (provider.get("model") or "").split("/", 1)[-1]
+        names = {m.get("name") or m.get("model") for m in payload["models"]
+                 if isinstance(m, dict)}
+        return model in names
+    return True
 
 
 def provider_status(provider, *, environ=None, which=shutil.which, home=None,
@@ -80,8 +93,8 @@ def provider_status(provider, *, environ=None, which=shutil.which, home=None,
     elif auth.get("type") == "manual-account":
         state, reason = "manual", "account/chat handoff; no local CLI dispatch assumed"
     elif auth.get("type") == "optional-account":
-        state = "ready" if command or config else "not-installed"
-        reason = "free models need no account" if state == "ready" else "command/config not found"
+        state = "ready" if command else "not-installed"
+        reason = "free models need no account" if state == "ready" else "command not found (config alone cannot run it)"
     elif auth.get("type") == "env":
         state = "ready" if env_present else "auth-missing"
         reason = f"{auth['env']} present (value not read)" if env_present else f"{auth['env']} not present"
@@ -99,9 +112,11 @@ def provider_status(provider, *, environ=None, which=shutil.which, home=None,
     }
 
 
-def route(registry, policy="free", *, allow_paid=False, allow_included=False,
+def route(registry, policy=None, *, allow_paid=False, allow_included=False,
           exclude=(), statuses=None):
     policies = registry.get("policies", {})
+    if policy is None:
+        policy = registry.get("defaultPolicy") or "free"
     if policy not in policies:
         raise ValueError(f"unknown policy {policy}; choose {sorted(policies)}")
     by_id = {p["id"]: p for p in registry["providers"]}
@@ -115,7 +130,7 @@ def route(registry, policy="free", *, allow_paid=False, allow_included=False,
             blocked.append({"id": pid, "reason": "disabled/planned"})
         elif provider["costClass"] == "paid" and not allow_paid:
             blocked.append({"id": pid, "reason": "paid blocked; pass --allow-paid"})
-        elif provider["costClass"] == "included" and not (allow_included or allow_paid):
+        elif provider["costClass"] == "included" and not allow_included:
             blocked.append({"id": pid, "reason": "included-account blocked; pass --allow-included"})
         else:
             entry = {"id": pid, "name": provider["name"], "kind": provider["kind"],
@@ -136,7 +151,7 @@ def main(argv=None):
     check = sub.add_parser("check")
     check.add_argument("--probe", action="store_true", help="probe loopback local services")
     route_cmd = sub.add_parser("route")
-    route_cmd.add_argument("--policy", default="free")
+    route_cmd.add_argument("--policy", default=None)
     route_cmd.add_argument("--allow-paid", action="store_true")
     route_cmd.add_argument("--allow-included", action="store_true")
     route_cmd.add_argument("--exclude", action="append", default=[])

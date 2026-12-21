@@ -46,6 +46,44 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertEqual(kinds["opencode-free"], "external-agent")
         self.assertEqual(kinds["basalt"], "pi-model")
 
+    def test_allow_paid_does_not_admit_included(self):
+        result = pr.route(self.registry, "all", allow_paid=True)
+        ids = [e["id"] for e in result["chain"]]
+        self.assertIn("kimi", ids)
+        self.assertNotIn("devin", ids)
+        self.assertNotIn("muse", ids)
+
+    def test_route_uses_configured_default_policy(self):
+        registry = dict(self.registry, defaultPolicy="local-only")
+        result = pr.route(registry)
+        self.assertEqual(result["policy"], "local-only")
+        self.assertEqual([e["id"] for e in result["chain"]], ["basalt", "ollama"])
+
+    def test_probe_requires_loaded_model(self):
+        class Response:
+            status = 200
+            def __init__(self, payload): self.payload = payload
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(self.payload).encode()
+        basalt = next(p for p in self.registry["providers"] if p["id"] == "basalt")
+        ollama = next(p for p in self.registry["providers"] if p["id"] == "ollama")
+        self.assertFalse(pr._probe(basalt, opener=lambda *a, **k: Response({"loaded": False})))
+        self.assertTrue(pr._probe(basalt, opener=lambda *a, **k: Response({"loaded": True})))
+        self.assertFalse(pr._probe(ollama, opener=lambda *a, **k: Response({"models": []})))
+        self.assertTrue(pr._probe(ollama, opener=lambda *a, **k: Response(
+            {"models": [{"name": "qwen3.5:9b"}]})))
+
+    def test_config_alone_does_not_make_opencode_ready(self):
+        provider = next(p for p in self.registry["providers"] if p["id"] == "opencode-free")
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / ".config" / "opencode" / "opencode.json"
+            config.parent.mkdir(parents=True)
+            config.write_text("{}", encoding="utf-8")
+            status = pr.provider_status(provider, which=lambda name: None, home=tmp)
+        self.assertEqual(status["state"], "not-installed")
+        self.assertTrue(status["configFound"])
+
     def test_cli_route_json(self):
         with tempfile.TemporaryDirectory():
             pass

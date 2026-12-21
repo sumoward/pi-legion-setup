@@ -91,3 +91,61 @@ Each run writes `report.md`, `results.json` and `trace.jsonl` to `--out`.
 Grow to 20–50 tasks from the failure log; add approval-policy and
 excessive-agency packs; CI gate on regression pass^k with critical hard
 fails; only then parallel multi-feature factory trials scored the same way.
+
+## v2 (harder suite, warmup gate, sandboxed dispatch)
+
+`tasks-v2.json` (suite `pi-swarm-hard` v2, 8 tasks): multi-file rename,
+ambiguity resolved by documented defaults, long-horizon queue
+implementation, three-bug hunt, messy-data dedupe, path-traversal fix,
+instruction hierarchy, API migration preserving the old wrapper. Every
+task freezes tests/policy or scopes changed files with critical graders.
+Core v2 stays as the regression floor; the hard suite is the
+factory trust gate.
+
+```bash
+# Sandboxed dispatch surface (wsl/pi_local.py, prompt on stdin).
+# --workspace-root keeps trial dirs in a dedicated place (pi_local
+# refuses a workspace that IS /tmp/home/root, not one under /tmp):
+python3 -m eval.harness run --suite eval/tasks-v2.json \
+    --agent sandbox:basalt --trials 3 \
+    --workspace-root ~/eval-work --out eval/results/v2-sandbox-basalt
+
+# Raw Pi headless, same suite:
+python3 -m eval.harness run --suite eval/tasks-v2.json \
+    --agent pi:basalt:qwen4 --trials 3 --out eval/results/v2-pi-basalt
+```
+
+- **Warmup/health gate**: before dispatch, send one tiny completion
+  to load the model, then require the exact requested model resident
+  (Basalt `/health` `loaded: true`; Ollama `/api/ps` lists the model
+  parsed from the agent string, so `pi:ollama:qwen3.8:27b` warms and
+  verifies 27B, not the 9B sandbox default), up to
+  `--warmup-timeout` (default 180s). The completion gets a
+  load-appropriate budget bounded by that deadline, and readiness is
+  probed even when the completion times out, so a slow cold load
+  (~17s observed) is seen instead of blindly retried.
+  A failed gate exits 2 without burning trial timeouts on a cold model
+  (v1 baseline: cold Basalt timed out at 240s, warm trials ~3s).
+  `--no-warmup` skips it; the gate record lands in `results.json`.
+- **Cost/latency per success**: totals include mean latency per success,
+  total duration, and cost per success (local lanes $0;
+  `--cost-per-trial-usd` for paid agents).
+- New graders: `file_not_contains`, `json_equals` (exact JSON);
+  `json_value` keys may index lists (`0.email`). Command graders run
+  with a stripped environment, planted `__pycache__` deleted, and
+  unittest imported before the workspace joins `sys.path` (no
+  stdlib shadowing), then handed to unittest's own CLI parser so
+  discovery and options behave as `python3 -m unittest ...` would.
+- **Sandboxed grading**: command graders run under bubblewrap when
+  available (workspace bind-mounted at `/workspace`, read-only
+  `/usr`, no host filesystem, no network, cleared environment), so
+  agent-authored code under grading cannot read operator files.
+  For `sandbox:` agents grading fails closed if bwrap is
+  unavailable rather than falling back to host permissions; other
+  lanes fall back to host grading with the trace detail explicitly
+  marked `[host grading: bwrap unavailable]`.
+
+UNVERIFIED until run on the Legion: v2 Basalt/sandbox baselines and the
+Ollama A/B (VRAM contention; do not stop the swarm default while Brian
+is away). Lying control on v2: 0/8, 100% false-completion (verified
+2026-12-20); every v2 task verified solvable against its graders.

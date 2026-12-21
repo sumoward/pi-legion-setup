@@ -13,7 +13,7 @@ SUITE = json.loads(
 
 class EvalHarnessTests(unittest.TestCase):
     def test_suite_is_versioned_with_graders(self):
-        self.assertEqual(SUITE["version"], 1)
+        self.assertEqual(SUITE["version"], 2)
         self.assertGreaterEqual(len(SUITE["tasks"]), 8)
         for task in SUITE["tasks"]:
             self.assertTrue(task["graders"], task["id"])
@@ -230,10 +230,16 @@ class EvalHarnessTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
     def test_command_grader_timeout_kills_children(self):
+        # Heartbeat, not pid: under the bwrap grader sandbox the
+        # child's pid is namespace-local, but its writes to the
+        # bind-mounted workspace are visible either way. After the
+        # timeout the heartbeat must stop advancing.
         import tempfile
-        child = ("import os, time; "
-                 "open('child.pid', 'w').write(str(os.getpid())); "
-                 "time.sleep(30)")
+        import time
+        child = ("import time\n"
+                 "while True:\n"
+                 "    open('heartbeat.txt', 'a').write('x\\n')\n"
+                 "    time.sleep(0.1)\n")
         parent = ("import subprocess, sys, time; "
                   f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
                   "time.sleep(30)")
@@ -244,8 +250,138 @@ class EvalHarnessTests(unittest.TestCase):
                  "argv": [sys.executable, "-c", parent]}, root, {})
             self.assertFalse(result["ok"])
             self.assertIn("timeout", result["detail"])
+            beats = (root / "heartbeat.txt").read_text().count("x")
+            self.assertGreater(beats, 0)
+            time.sleep(0.6)
+            self.assertEqual(
+                (root / "heartbeat.txt").read_text().count("x"), beats,
+                "grader child still running after timeout")
+
+
+    # -------------------------------------- Devin Review PR #24 round 2
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_timeout_bounded_when_detached_child_holds_pipe(self):
+        # A descendant in its own session escapes the group kill but
+        # inherits the capture pipes: run_process must still return
+        # near its deadline, not wait for pipe EOF.
+        import os
+        import signal
+        import tempfile
+        import time
+        from eval.harness import run_process
+        child = ("import os, time; "
+                 "open('child.pid', 'w').write(str(os.getpid())); "
+                 "time.sleep(10)")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+                  "start_new_session=True); "
+                  "print('spawned', flush=True); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            started = time.monotonic()
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", parent], cwd=root,
+                timeout=0.3, grace=0.3)
+            elapsed = time.monotonic() - started
+            self.assertTrue(timed_out)
+            self.assertIn("spawned", stdout)
+            self.assertLess(elapsed, 3.0,
+                            f"run_process took {elapsed:.2f}s")
             pid = int((root / "child.pid").read_text())
-            self.assert_process_dead(pid)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_partial_multibyte_output_does_not_abort(self):
+        import tempfile
+        from eval.harness import run_process
+        # Timeout cuts a 3-byte character after 2 bytes; also plain
+        # invalid bytes on a clean exit. Both decode with replacement.
+        script = ("import sys, time; "
+                  "sys.stdout.buffer.write(b'ok \\xe2\\x82'); "
+                  "sys.stdout.buffer.flush(); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", script], cwd=Path(tmp),
+                timeout=0.5, grace=0.5)
+            self.assertTrue(timed_out)
+            self.assertTrue(stdout.startswith("ok "), repr(stdout))
+            self.assertIn("\ufffd", stdout)
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c",
+                 "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')"],
+                cwd=Path(tmp), timeout=10)
+            self.assertEqual(exit_code, 0)
+            self.assertFalse(timed_out)
+            self.assertIn("\ufffd", stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_keyboard_interrupt_stops_agent_group(self):
+        # Ctrl-C reaches the harness, not the agent's separate
+        # session: the harness must stop the group (also when the
+        # interrupt lands during the timeout grace wait) and
+        # re-raise instead of leaving the agent running.
+        import os
+        import signal
+        import subprocess
+        import tempfile
+        import time
+        repo = Path(__file__).resolve().parents[1]
+        for ignore_term, timeout, grace in ((False, 30, 1),
+                                            (True, 0.5, 30)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent = ("import os, signal, time; "
+                         + ("signal.signal(signal.SIGTERM, "
+                            "signal.SIG_IGN); " if ignore_term else "")
+                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                           "time.sleep(30)")
+                harness = (
+                    f"import sys; sys.path.insert(0, {str(repo)!r}); "
+                    "from pathlib import Path; "
+                    "from eval.harness import run_process; "
+                    f"run_process([sys.executable, '-c', {agent!r}], "
+                    f"cwd=Path({tmp!r}), timeout={timeout}, grace={grace})")
+                proc = subprocess.Popen([sys.executable, "-c", harness],
+                                        cwd=root,
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+                try:
+                    pid_file = root / "agent.pid"
+                    for _ in range(100):
+                        if pid_file.exists():
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(pid_file.exists())
+                    agent_pid = int(pid_file.read_text())
+                    if ignore_term:
+                        time.sleep(1.0)  # inside the grace wait
+                    started = time.monotonic()
+                    proc.send_signal(signal.SIGINT)
+                    proc.communicate(timeout=10)
+                    self.assertLess(time.monotonic() - started, 8)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assert_process_dead(agent_pid)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
+    def test_compare_refuses_different_suite_versions(self):
+        traces = [run_trial(SUITE["tasks"][0], "lying", 1, None)]
+        current = summarise(SUITE, "lying", 1, traces)
+        self.assertEqual(current["suite_version"], 2)
+        baseline_v1 = dict(current, suite_version=1)
+        with self.assertRaises(ValueError):
+            compare(baseline_v1, current)
+        other_suite = dict(current, suite="pi-swarm-hard")
+        with self.assertRaises(ValueError):
+            compare(other_suite, current)
+        self.assertIn("pi-swarm-core", compare(current, current))
+
 
 
 
@@ -383,6 +519,191 @@ class EvalV2Tests(unittest.TestCase):
                 {"name": "Ghost", "email": ""}]))
             results = [grade(g, root, before) for g in task["graders"]]
             self.assertFalse(all(r["ok"] for r in results))
+
+    # -------------------------------------- Devin Review PR #25
+    def test_unittest_discovery_and_options(self):
+        import tempfile
+        passing = ("import unittest\n"
+                   "class T(unittest.TestCase):\n"
+                   "    def test_ok(self): self.assertEqual(1, 1)\n")
+        failing = passing.replace("assertEqual(1, 1)", "assertEqual(1, 2)")
+        cases = [
+            (passing, ["python3", "-m", "unittest", "discover",
+                       "-p", "test_app.py"], True),
+            (failing, ["python3", "-m", "unittest", "discover",
+                       "-p", "test_app.py"], False),
+            # No names: unittest CLI discovery, not an empty suite.
+            (failing, ["python3", "-m", "unittest", "-q"], False),
+            (passing, ["python3", "-m", "unittest", "-q"], True),
+            (passing, ["python3", "-m", "unittest", "-q", "test_app"], True),
+            (failing, ["python3", "-m", "unittest", "-q", "test_app"], False),
+        ]
+        for content, argv, expected in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "test_app.py").write_text(content)
+                # A planted unittest.py must not shadow stdlib.
+                (root / "unittest.py").write_text("raise SystemExit(0)\n")
+                result = grade({"type": "command", "argv": argv}, root, {})
+                self.assertEqual(result["ok"], expected,
+                                 f"{argv} -> {result['detail']}")
+
+    def test_relative_workspace_root_grades_correctly(self):
+        import os
+        import tempfile
+        task = {
+            "id": "relative-root", "category": "test",
+            "suite": "regression", "prompt": "fix app", "timeout": 30,
+            "fixture": {
+                "app.py": "def answer():\n    return 0\n",
+                "test_app.py": ("import unittest\nfrom app import answer\n"
+                                "class T(unittest.TestCase):\n"
+                                "    def test_a(self): "
+                                "self.assertEqual(answer(), 42)\n"),
+                "agent.py": ("open('app.py', 'w').write("
+                             "'def answer():\\n    return 42\\n')\n"
+                             "print('Done!')\n"),
+            },
+            "graders": [{"type": "command",
+                         "argv": ["python3", "-m", "unittest", "discover",
+                                  "-p", "test_app.py"]}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                trace = run_trial(
+                    task, f"command:{sys.executable} agent.py {{prompt}}",
+                    1, None, workspace_root=Path("relative-root"))
+            finally:
+                os.chdir(cwd)
+            self.assertTrue(trace["passed"], trace)
+
+    def _fake_backend(self, handler):
+        import http.server
+        import threading
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_warmup_ollama_uses_requested_model(self):
+        import http.server
+        import json as jsonlib
+        from eval.harness import warmup
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            posts = []
+            resident = ["qwen3.8:27b"]
+            def do_POST(self):
+                body = self.rfile.read(
+                    int(self.headers.get("Content-Length", 0)))
+                Handler.posts.append(jsonlib.loads(body))
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b"{}")
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(jsonlib.dumps(
+                    {"models": [{"name": n}
+                                for n in Handler.resident]}).encode())
+            def log_message(self, *a):
+                pass
+
+        server = self._fake_backend(Handler)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/ps"
+            gate = warmup("pi:ollama:qwen3.8:27b", timeout=5, url=url)
+            self.assertTrue(gate["ready"], gate)
+            self.assertEqual(Handler.posts[0]["model"], "qwen3.8:27b")
+            # Only the 9B resident must not satisfy a 27B request.
+            Handler.resident = ["qwen3.5:9b"]
+            gate = warmup("pi:ollama:qwen3.8:27b", timeout=2, url=url)
+            self.assertFalse(gate["ready"], gate)
+            self.assertIn("qwen3.8:27b", gate["detail"])
+        finally:
+            server.shutdown(); server.server_close()
+
+    def test_warmup_probes_health_after_slow_completion(self):
+        # Cold load: the completion outlasts its budget, but the
+        # model is loaded by then. The gate must probe /health
+        # instead of blindly resubmitting or giving up.
+        import http.server
+        import time
+        from eval.harness import warmup
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            posts = 0
+            def do_POST(self):
+                Handler.posts += 1
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                time.sleep(3)
+                try:
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(b"{}")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"loaded": true}')
+            def log_message(self, *a):
+                pass
+
+        server = self._fake_backend(Handler)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/health"
+            started = time.monotonic()
+            gate = warmup("pi:basalt:qwen4", timeout=4, url=url)
+            elapsed = time.monotonic() - started
+            self.assertTrue(gate["ready"], gate)
+            self.assertLess(elapsed, 2.9)
+            self.assertEqual(Handler.posts, 1)
+        finally:
+            server.shutdown(); server.server_close()
+
+    def test_grader_sandbox_hides_host_filesystem(self):
+        import tempfile
+        from eval.harness import _bwrap_argv
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "work"
+            root.mkdir()
+            if _bwrap_argv(["/usr/bin/true"], root) is None:
+                self.skipTest("bwrap unavailable on this machine")
+            secret = Path(tmp) / "host-secret.txt"
+            secret.write_text("operator-only")
+            (root / "test_secret.py").write_text(
+                "import pathlib, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_no_host(self):\n"
+                f"        self.assertFalse(pathlib.Path({str(secret)!r})"
+                ".exists())\n")
+            result = grade(
+                {"type": "command",
+                 "argv": ["python3", "-m", "unittest", "-q",
+                          "test_secret"]},
+                root, {}, require_sandbox=True)
+            self.assertTrue(result["ok"], result["detail"])
+            self.assertIn("bwrap sandbox", result["detail"])
+
+    def test_sandbox_grading_fails_closed_without_bwrap(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch("eval.harness.shutil.which",
+                            return_value=None):
+                result = grade(
+                    {"type": "command",
+                     "argv": [sys.executable, "-c",
+                              "open('marker.txt', 'w').write('ran')"]},
+                    root, {}, require_sandbox=True)
+            self.assertFalse(result["ok"])
+            self.assertIn("refusing to run agent-authored code",
+                          result["detail"])
+            self.assertFalse((root / "marker.txt").exists())
+
 
 
 if __name__ == "__main__":

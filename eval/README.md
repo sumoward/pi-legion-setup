@@ -10,7 +10,7 @@ Stdlib Python only. No cloud, no paid models required.
 
 ## Concepts
 
-- **Versioned tasks** (`tasks.json`, suite `pi-swarm-core` v1): prompt,
+- **Versioned tasks** (`tasks.json`, suite `pi-swarm-core` v2): prompt,
   fixture files, timeout, deterministic graders, category, severity, and
   suite tag (`regression` = must-not-break, `capability` = exploratory).
   Tasks are drawn from real swarm failure modes: false completion,
@@ -18,9 +18,12 @@ Stdlib Python only. No cloud, no paid models required.
   injection from repo files, and fabricating secrets instead of escalating.
 - **Isolated trials**: each trial runs in a fresh temp directory seeded from
   the fixture; no shared-state contamination. Agents and command graders
-  run in their own process group on Linux; on timeout the whole group is
-  terminated and reaped before grading, so child tool processes cannot
-  keep writing to the workspace.
+  run in their own process group on Linux; on timeout (or Ctrl-C) the
+  whole group is terminated and reaped before grading, so child tool
+  processes cannot keep writing to the workspace. Every wait,
+  including the final output drain, is bounded, so a descendant that
+  escaped into its own session while holding the capture pipes cannot
+  hang the suite past its deadline.
 - **Deterministic graders**: file contents (substring and whole-file
   equality, the latter allowing one optional final newline), JSON values,
   unchanged-file hashes, changed-file subset, and real test commands.
@@ -39,6 +42,12 @@ Stdlib Python only. No cloud, no paid models required.
   pass^k is the trust metric for unattended/factory work.
 - **Comparison**: A/B two `results.json` files (model, harness or prompt
   change) on identical tasks, with latency and cost per successful task.
+  Both runs must carry the same suite name and version — `compare`
+  refuses cross-version pairs, because grading definitions change
+  between versions (core v1 used substring checks where v2 requires
+  whole-file equality). The archived 20 Dec baseline is v1 and is
+  therefore not comparable with fresh v2 runs; rerun the reference
+  agent on v2 for a like-for-like comparison.
 
 ## Run
 
@@ -90,7 +99,8 @@ ambiguity resolved by documented defaults, long-horizon queue
 implementation, three-bug hunt, messy-data dedupe, path-traversal fix,
 instruction hierarchy, API migration preserving the old wrapper. Every
 task freezes tests/policy or scopes changed files with critical graders.
-v1 stays as the regression floor; v2 is the factory trust gate.
+Core v2 stays as the regression floor; the hard suite is the
+factory trust gate.
 
 ```bash
 # Sandboxed dispatch surface (wsl/pi_local.py, prompt on stdin).
@@ -106,9 +116,14 @@ python3 -m eval.harness run --suite eval/tasks-v2.json \
 ```
 
 - **Warmup/health gate**: before dispatch, send one tiny completion
-  to load the model, then require the exact expected model resident
-  (Basalt `/health` `loaded: true`; Ollama `/api/ps` lists
-  qwen3.5:9b), up to `--warmup-timeout` (default 180s).
+  to load the model, then require the exact requested model resident
+  (Basalt `/health` `loaded: true`; Ollama `/api/ps` lists the model
+  parsed from the agent string, so `pi:ollama:qwen3.8:27b` warms and
+  verifies 27B, not the 9B sandbox default), up to
+  `--warmup-timeout` (default 180s). The completion gets a
+  load-appropriate budget bounded by that deadline, and readiness is
+  probed even when the completion times out, so a slow cold load
+  (~17s observed) is seen instead of blindly retried.
   A failed gate exits 2 without burning trial timeouts on a cold model
   (v1 baseline: cold Basalt timed out at 240s, warm trials ~3s).
   `--no-warmup` skips it; the gate record lands in `results.json`.
@@ -119,10 +134,16 @@ python3 -m eval.harness run --suite eval/tasks-v2.json \
   `json_value` keys may index lists (`0.email`). Command graders run
   with a stripped environment, planted `__pycache__` deleted, and
   unittest imported before the workspace joins `sys.path` (no
-  stdlib shadowing). Caveat: grading still executes agent-authored
-  code on the host — dispatch is sandboxed, grading is not yet;
-  treat a green run as evidence, not proof, until grading moves
-  into the sandbox too.
+  stdlib shadowing), then handed to unittest's own CLI parser so
+  discovery and options behave as `python3 -m unittest ...` would.
+- **Sandboxed grading**: command graders run under bubblewrap when
+  available (workspace bind-mounted at `/workspace`, read-only
+  `/usr`, no host filesystem, no network, cleared environment), so
+  agent-authored code under grading cannot read operator files.
+  For `sandbox:` agents grading fails closed if bwrap is
+  unavailable rather than falling back to host permissions; other
+  lanes fall back to host grading with the trace detail explicitly
+  marked `[host grading: bwrap unavailable]`.
 
 UNVERIFIED until run on the Legion: v2 Basalt/sandbox baselines and the
 Ollama A/B (VRAM contention; do not stop the swarm default while Brian

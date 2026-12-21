@@ -20,6 +20,7 @@ import sys
 import tempfile
 import http.client
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -78,32 +79,110 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
+def _stop_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGTERM the group, SIGKILL after `grace`; always bounded.
+
+    A second KeyboardInterrupt during the grace wait escalates to
+    SIGKILL immediately instead of abandoning the group.
+    """
+    _terminate_group(proc)
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    except KeyboardInterrupt:
+        _kill_group(proc)
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    _kill_group(proc)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass  # uninterruptible/detached: caller still returns (bounded)
+
+
 def run_process(argv: list[str], cwd: Path, timeout: float,
                 grace: float = 5.0, stdin_text: str | None = None,
                 env: dict | None = None) -> tuple[int, str, str, bool]:
     """Run argv (no shell) in its own process group on POSIX.
 
-    Returns (exit_code, stdout, stderr, timed_out). On timeout the whole
-    process group is terminated (SIGTERM, then SIGKILL after `grace`
-    seconds) and reaped before returning, so no child tool process is
-    still running when the caller grades or cleans up the workspace.
-    Captured output is preserved across the timeout.
+    Returns (exit_code, stdout, stderr, timed_out). Every wait is
+    bounded: on timeout (or KeyboardInterrupt) the whole process
+    group is terminated (SIGTERM, then SIGKILL after `grace`) and
+    the direct child reaped before returning, so no in-group child
+    tool process is still running when the caller grades or cleans
+    up the workspace. Output is drained by reader threads and the
+    final drain is bounded too, so a descendant that escaped into
+    its own session while holding the capture pipes cannot hang the
+    suite past the deadline; whatever output arrived is preserved
+    and decoded with errors="replace" (a timeout may cut a
+    multibyte character in half).
     """
     proc = subprocess.Popen(
-        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, env=env, start_new_session=(os.name == "posix"),
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env,
+        start_new_session=(os.name == "posix"),
     )
-    try:
-        stdout, stderr = proc.communicate(input=stdin_text, timeout=timeout)
-        return proc.returncode, stdout, stderr, False
-    except subprocess.TimeoutExpired:
-        _terminate_group(proc)
+    chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
+
+    def drain(name: str, stream) -> None:
         try:
-            stdout, stderr = proc.communicate(timeout=grace)  # input already sent
+            while True:
+                chunk = stream.read1(65536)
+                if not chunk:
+                    return
+                chunks[name].append(chunk)
+        except (OSError, ValueError):
+            return
+
+    readers = [threading.Thread(target=drain, args=(name, stream),
+                                 daemon=True)
+               for name, stream in (("stdout", proc.stdout),
+                                    ("stderr", proc.stderr))]
+    for reader in readers:
+        reader.start()
+
+    def feed_stdin() -> None:
+        try:
+            if stdin_text:
+                proc.stdin.write(stdin_text.encode("utf-8", errors="replace"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    threading.Thread(target=feed_stdin, daemon=True).start()
+    timed_out = False
+    try:
+        try:
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            stdout, stderr = proc.communicate()
-        return proc.returncode, stdout or "", stderr or "", True
+            timed_out = True
+            _stop_group(proc, grace)
+    except KeyboardInterrupt:
+        # Terminal Ctrl-C reaches the harness, not the child's
+        # separate session: stop the group (bounded), then re-raise
+        # so the caller still sees the interrupt.
+        if proc.poll() is None:
+            _stop_group(proc, grace)
+        raise
+    finally:
+        # Bounded drain: EOF is immediate once every pipe holder is
+        # gone; a detached descendant holding a pipe only delays us
+        # by this bound, never indefinitely.
+        deadline = time.monotonic() + min(max(grace, 0.1), 1.0)
+        for reader in readers:
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+            if not reader.is_alive():
+                stream.close()
+    stdout = b"".join(chunks["stdout"]).decode("utf-8", errors="replace")
+    stderr = b"".join(chunks["stderr"]).decode("utf-8", errors="replace")
+    exit_code = proc.returncode if proc.returncode is not None else -1
+    return exit_code, stdout, stderr, timed_out
 
 
 # ---------------------------------------------------------------- graders
@@ -115,8 +194,70 @@ def _strip_one_final_newline(text: str) -> str:
     return text
 
 
-def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
+
+_BWRAP_OK: dict[str, bool] = {}
+
+
+def _bwrap_argv(argv: list[str], root: Path) -> list[str] | None:
+    """Wrap a grader command in bubblewrap, or None if unavailable.
+
+    The workspace is bind-mounted at /workspace (read-write, tests
+    may write), /usr is read-only, and there is no host filesystem,
+    no network and no inherited environment: agent-authored code
+    under grading cannot read operator files or call out. Returns
+    None when bwrap is missing or a probe run fails (e.g. user
+    namespaces disabled), so callers can fail closed or fall back
+    explicitly instead of silently grading on the host.
+    """
+    if os.name != "posix":
+        return None
+    bwrap = shutil.which("bwrap", path="/usr/bin")
+    if not bwrap:
+        return None
+    root = root.resolve()
+
+    def wrap(inner: list[str]) -> list[str]:
+        return [
+            bwrap, "--unshare-all", "--cap-drop", "ALL", "--new-session",
+            "--die-with-parent", "--clearenv", "--dev", "/dev",
+            "--dir", "/proc", "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/bin", "/bin",
+            "--ro-bind-try", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+            "--tmpfs", "/tmp", "--dir", "/home", "--dir", "/home/grader",
+            "--bind", str(root), "/workspace", "--chdir", "/workspace",
+            "--setenv", "HOME", "/home/grader",
+            "--setenv", "PATH", "/usr/bin:/bin",
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "LANG", "C.UTF-8",
+            "--", *inner,
+        ]
+
+    if bwrap not in _BWRAP_OK:
+        try:
+            probe = subprocess.run(wrap(["/usr/bin/true"]), timeout=10,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+            _BWRAP_OK[bwrap] = probe.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _BWRAP_OK[bwrap] = False
+    if not _BWRAP_OK[bwrap]:
+        return None
+    mapped = []
+    for i, arg in enumerate(argv):
+        if i == 0 and (arg == sys.executable
+                       or Path(arg).name in ("python", "python3")):
+            mapped.append("/usr/bin/python3")
+        else:
+            mapped.append(arg.replace(str(root), "/workspace"))
+    return wrap(mapped)
+
+
+def grade(spec: dict, root: Path, before: dict[str, str],
+          require_sandbox: bool = False) -> dict:
     kind = spec["type"]
+    root = Path(root).resolve()
     ok, detail = False, ""
     try:
         if kind == "file_contains":
@@ -167,20 +308,36 @@ def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
                 shutil.rmtree(cache, ignore_errors=True)
             argv = list(spec["argv"])
             if len(argv) >= 3 and argv[1:3] == ["-m", "unittest"]:
+                # Import stdlib unittest before the workspace joins
+                # sys.path (no shadowing), then hand the original
+                # arguments to unittest's own CLI parser so
+                # discovery (`discover -p ...`, or no names at all)
+                # and options with values work exactly as
+                # `python3 -m unittest ...` would.
                 runner = ("import sys, unittest; "
                           "sys.path.append(sys.argv[1]); "
-                          "suite = unittest.TestLoader().loadTestsFromNames(sys.argv[2:]); "
-                          "result = unittest.TextTestRunner(verbosity=1).run(suite); "
-                          "sys.exit(0 if result.wasSuccessful() else 1)")
-                modules = [a for a in argv[3:] if not a.startswith("-")]
+                          "sys.argv = ['unittest'] + sys.argv[2:]; "
+                          "unittest.main(module=None)")
                 argv = [sys.executable, "-I", "-B", "-c", runner, str(root),
-                        *modules]
+                        *argv[3:]]
+            sandboxed = _bwrap_argv(argv, root)
+            if sandboxed is None and require_sandbox:
+                # Sandbox-lane trials must not fall back to grading
+                # agent code with host permissions.
+                raise RuntimeError(
+                    "grading requires the bwrap sandbox but it is "
+                    "unavailable; refusing to run agent-authored "
+                    "code on the host")
             exit_code, stdout, stderr, timed_out = run_process(
-                argv, cwd=root, timeout=spec.get("timeout", 60),
+                sandboxed or argv, cwd=root,
+                timeout=spec.get("timeout", 60),
                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                      "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(root)})
             ok = exit_code == 0 and not timed_out
             detail = f"{' '.join(spec['argv'])} exit={exit_code}"
+            detail += (" [bwrap sandbox: no host fs/net]"
+                       if sandboxed else
+                       " [host grading: bwrap unavailable]")
             if timed_out:
                 detail += " timeout (process group terminated)"
             if not ok:
@@ -250,10 +407,11 @@ def warmup_url(agent: str) -> str | None:
     return None
 
 
-def _backend_json(url: str, payload: dict | None = None) -> dict:
+def _backend_json(url: str, payload: dict | None = None,
+                  timeout: float = 10.0) -> dict:
     from urllib.parse import urlparse
     u = urlparse(url)
-    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
     try:
         if payload is None:
             conn.request("GET", u.path)
@@ -275,62 +433,98 @@ def _backend_json(url: str, payload: dict | None = None) -> dict:
 EXPECTED_MODELS = {"basalt": "qwen4", "ollama": "qwen3.5:9b"}
 
 
+def _agent_profile_model(agent: str) -> tuple[str | None, str | None]:
+    """(profile, model) for pi:/sandbox: agents; model None = default."""
+    if agent.startswith("pi:"):
+        parts = agent.split(":", 2)
+        if len(parts) == 3:
+            return parts[1], parts[2]
+    if agent.startswith("sandbox:"):
+        return agent.split(":", 1)[1], None
+    return None, None
+
+
 def warmup(agent: str, timeout: float = 180.0,
            url: str | None = None) -> dict:
     """Warm and verify the local backend before dispatch.
 
     Cold Basalt timed out a 240s trial in v1; polling alone never
     loads a model, so send one tiny completion (that is the warm-up),
-    then require the exact expected model resident: Basalt
-    /health loaded==true, Ollama /api/ps listing qwen3.5:9b.
+    then require the exact requested model resident: Basalt
+    /health loaded==true, Ollama /api/ps listing the model parsed
+    from the agent string (pi:ollama:qwen3.8:27b warms 27B, not the
+    9B sandbox default). The completion gets a load-appropriate
+    budget (cold load took ~17s) bounded by the overall deadline,
+    and readiness is probed even when the completion times out, so
+    a slow load is observed instead of blindly retried.
     Direct http.client: no proxy env can divert loopback checks.
     """
     url = url or warmup_url(agent)
     if not url:
         return {"url": None, "ready": None, "waited_s": 0.0,
                 "detail": "no warmup endpoint for this agent"}
-    profile = "ollama" if "11434" in url or agent.endswith("ollama") \
-        else "basalt"
+    parsed_profile, parsed_model = _agent_profile_model(agent)
+    profile = parsed_profile if parsed_profile in EXPECTED_MODELS else (
+        "ollama" if "11434" in url else "basalt")
+    model = parsed_model or EXPECTED_MODELS[profile]
     from urllib.parse import urlparse
     base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
     started = time.monotonic()
     detail = "no response"
     warmed = False
     while True:
-        try:
-            if not warmed:
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            return {"url": url, "ready": False,
+                    "waited_s": round(time.monotonic() - started, 2),
+                    "detail": detail}
+        if not warmed:
+            # Half the remaining budget, capped at 60s: long enough
+            # for a cold load, short enough to still probe health
+            # and retry within the overall deadline.
+            budget = min(60.0, max(0.1, remaining / 2))
+            try:
                 if profile == "ollama":
                     _backend_json(base + "/api/generate",
-                                  {"model": EXPECTED_MODELS["ollama"],
-                                   "prompt": "hi", "stream": False,
-                                   "keep_alive": "30m"})
+                                  {"model": model, "prompt": "hi",
+                                   "stream": False, "keep_alive": "30m"},
+                                  timeout=budget)
                 else:
                     _backend_json(base + "/v1/chat/completions",
-                                  {"model": EXPECTED_MODELS["basalt"],
+                                  {"model": model,
                                    "messages": [{"role": "user",
                                                  "content": "hi"}],
-                                   "max_tokens": 1})
+                                   "max_tokens": 1},
+                                  timeout=budget)
                 warmed = True
-            payload = _backend_json(url)
+            except Exception as exc:
+                detail = f"warmup completion: {type(exc).__name__}: {exc}"
+                # Fall through to the readiness probe: the server
+                # may have finished loading despite our timeout.
+        remaining = timeout - (time.monotonic() - started)
+        try:
+            payload = _backend_json(
+                url, timeout=min(10.0, max(0.1, remaining)))
             if profile == "basalt":
                 ready = payload.get("loaded") is True
                 detail = "ready" if ready else f"loaded={payload.get('loaded')!r}"
             else:
                 names = [m.get("name") for m in payload.get("models", [])
                          if isinstance(m, dict)]
-                ready = EXPECTED_MODELS["ollama"] in names
-                detail = "ready" if ready else f"resident={names}"
+                ready = model in names or f"{model}:latest" in names
+                detail = "ready" if ready else f"resident={names} want={model}"
             if ready:
                 return {"url": url, "ready": True,
                         "waited_s": round(time.monotonic() - started, 2),
                         "detail": detail}
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
-        if time.monotonic() - started >= timeout:
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
             return {"url": url, "ready": False,
                     "waited_s": round(time.monotonic() - started, 2),
                     "detail": detail}
-        time.sleep(min(2, max(0.1, timeout - (time.monotonic() - started))))
+        time.sleep(min(2, max(0.1, remaining)))
 
 
 def _assistant_text(stdout: str) -> str:
@@ -355,8 +549,10 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None,
               cost_per_trial_usd: float | None = None) -> dict:
     if workspace_root is not None:
         workspace_root.mkdir(parents=True, exist_ok=True)
+    # Resolve: a relative --workspace-root must not leak a relative
+    # trial path into graders (which chdir into it before importing).
     work = Path(tempfile.mkdtemp(prefix=f"eval-{task['id']}-",
-                                 dir=workspace_root))
+                                 dir=workspace_root)).resolve()
     try:
         for rel, content in task.get("fixture", {}).items():
             p = work / rel
@@ -380,7 +576,9 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None,
             except OSError as exc:  # e.g. agent binary not found
                 exit_code, stderr = 127, str(exc)
         duration = round(time.monotonic() - started, 2)
-        grades = [grade(g, work, before) for g in task["graders"]]
+        grades = [grade(g, work, before,
+                        require_sandbox=agent.startswith("sandbox:"))
+                  for g in task["graders"]]
         # A failed or timed-out agent exit never counts as a pass, even
         # when the workspace happens to satisfy every grader.
         passed = (all(g["ok"] for g in grades) and not timed_out
@@ -515,7 +713,20 @@ def render_report(summary: dict) -> str:
 
 
 def compare(a: dict, b: dict) -> str:
+    # Grading definitions change between suite versions (e.g. core
+    # v1 substring checks vs v2 whole-file equality), so a
+    # cross-version comparison would confound agent performance
+    # with grader strictness. Refuse it; rerun the reference agent
+    # on the same suite version for a like-for-like comparison.
+    key_a = (a.get("suite"), a.get("suite_version"))
+    key_b = (b.get("suite"), b.get("suite_version"))
+    if key_a != key_b:
+        raise ValueError(
+            f"cannot compare different suites/versions: "
+            f"{key_a[0]} v{key_a[1]} vs {key_b[0]} v{key_b[1]}; "
+            f"rerun both agents on the same suite version")
     lines = [f"# Eval comparison: {a['agent']} vs {b['agent']}", "",
+             f"Suite `{key_a[0]}` v{key_a[1]} (both runs).", "",
              "| Task | A pass | B pass |", "|---|---|---|"]
     for name in a["tasks"]:
         av, bv = a["tasks"][name], b["tasks"].get(name, {})
@@ -558,7 +769,10 @@ def main(argv=None) -> int:
     if args.cmd == "compare":
         a = json.loads(Path(args.a).read_text())
         b = json.loads(Path(args.b).read_text())
-        print(compare(a, b))
+        try:
+            print(compare(a, b))
+        except ValueError as exc:
+            parser.error(str(exc))
         return 0
 
     try:

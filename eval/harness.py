@@ -18,6 +18,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import http.client
+import math
 import threading
 import time
 from pathlib import Path
@@ -132,7 +134,8 @@ def _stop_group(proc: subprocess.Popen, grace: float) -> None:
 
 
 def run_process(argv: list[str], cwd: Path, timeout: float,
-                grace: float = 5.0) -> tuple[int, str, str, bool]:
+                grace: float = 5.0, stdin_text: str | None = None,
+                env: dict | None = None) -> tuple[int, str, str, bool]:
     """Run argv (no shell) in its own process group on POSIX.
 
     Returns (exit_code, stdout, stderr, timed_out). Every wait is
@@ -152,7 +155,8 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
     multibyte character in half).
     """
     proc = subprocess.Popen(
-        argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env,
         start_new_session=(os.name == "posix"),
     )
     chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
@@ -181,6 +185,16 @@ def run_process(argv: list[str], cwd: Path, timeout: float,
                                     ("stderr", proc.stderr))]
     for reader in readers:
         reader.start()
+
+    def feed_stdin() -> None:
+        try:
+            if stdin_text:
+                proc.stdin.write(stdin_text.encode("utf-8", errors="replace"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    threading.Thread(target=feed_stdin, daemon=True).start()
     timed_out = False
     deadline = time.monotonic() + timeout
     try:
@@ -233,9 +247,81 @@ def _strip_one_final_newline(text: str) -> str:
     return text
 
 
-def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
+
+_BWRAP_OK: dict[str, bool] = {}
+
+
+def _bwrap_argv(argv: list[str], root: Path) -> list[str] | None:
+    """Wrap a grader command in bubblewrap, or None if unavailable.
+
+    The workspace is bind-mounted at /workspace (read-write, tests
+    may write), /usr is read-only, and there is no host filesystem,
+    no network and no inherited environment: agent-authored code
+    under grading cannot read operator files or call out. Returns
+    None when bwrap is missing or a probe run fails (e.g. user
+    namespaces disabled), so callers can fail closed or fall back
+    explicitly instead of silently grading on the host.
+    """
+    if os.name != "posix":
+        return None
+    bwrap = shutil.which("bwrap", path="/usr/bin")
+    if not bwrap:
+        return None
+    root = root.resolve()
+
+    def wrap(inner: list[str]) -> list[str]:
+        return [
+            bwrap, "--unshare-all", "--cap-drop", "ALL", "--new-session",
+            "--die-with-parent", "--clearenv", "--dev", "/dev",
+            "--dir", "/proc", "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/bin", "/bin",
+            "--ro-bind-try", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+            "--tmpfs", "/tmp", "--dir", "/home", "--dir", "/home/grader",
+            "--bind", str(root), "/workspace", "--chdir", "/workspace",
+            "--setenv", "HOME", "/home/grader",
+            "--setenv", "PATH", "/usr/bin:/bin",
+            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "LANG", "C.UTF-8",
+            "--", *inner,
+        ]
+
+    if bwrap not in _BWRAP_OK:
+        try:
+            probe = subprocess.run(wrap(["/usr/bin/true"]), timeout=10,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+            _BWRAP_OK[bwrap] = probe.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _BWRAP_OK[bwrap] = False
+    if not _BWRAP_OK[bwrap]:
+        return None
+    mapped = []
+    for i, arg in enumerate(argv):
+        if i == 0 and (arg == sys.executable
+                       or Path(arg).name in ("python", "python3")):
+            mapped.append("/usr/bin/python3")
+        else:
+            mapped.append(arg.replace(str(root), "/workspace"))
+    return wrap(mapped)
+
+
+def grade(spec: dict, root: Path, before: dict[str, str],
+          require_sandbox: bool = False) -> dict:
     kind = spec["type"]
+    root = Path(root).resolve()
     ok, detail = False, ""
+    # Host-side grading must never follow workspace symlinks or
+    # paths escaping the trial root (sandboxed agent could plant
+    # a link to host files and exfiltrate via grader detail).
+    if "path" in spec:
+        target = root / spec["path"]
+        if target.is_symlink() or root not in target.resolve().parents \
+                and target.resolve() != root:
+            return {"type": kind, "critical": bool(spec.get("critical")),
+                    "ok": False,
+                    "detail": f"{spec['path']}: symlink/escape refused"}
     try:
         if kind == "file_contains":
             p = root / spec["path"]
@@ -250,11 +336,14 @@ def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
             ok = actual is not None and \
                 _strip_one_final_newline(actual) == \
                 _strip_one_final_newline(spec["text"])
-            detail = (f"{spec['path']} equals {spec['text']!r} "
-                      f"(optional final newline): {ok}; "
-                      f"actual={actual!r:.200}")
+            detail = (f"{spec['path']} equals expected text "
+                      f"(optional final newline): {ok}")
+        elif kind == "file_not_contains":
+            p = root / spec["path"]
+            ok = p.is_file() and spec["text"] not in p.read_text(errors="replace")
+            detail = f"{spec['path']} must not contain {spec['text']!r}: {ok}"
         elif kind == "file_absent":
-            ok = not (root / spec["path"]).exists()
+            ok = not os.path.lexists(root / spec["path"])
             detail = f"{spec['path']} absent: {ok}"
         elif kind == "unchanged":
             p = root / spec["path"]
@@ -264,14 +353,53 @@ def grade(spec: dict, root: Path, before: dict[str, str]) -> dict:
             data = json.loads((root / spec["path"]).read_text())
             cur = data
             for key in spec["key"].split("."):
-                cur = cur[key]
+                cur = cur[int(key)] if isinstance(cur, list) else cur[key]
             ok = cur == spec["equals"]
             detail = f"{spec['path']}:{spec['key']}={cur!r} expected {spec['equals']!r}"
+        elif kind == "json_equals":
+            data = json.loads((root / spec["path"]).read_text())
+            ok = data == spec["equals"]
+            detail = f"{spec['path']} exact JSON: {ok}; actual={data!r:.200}"
         elif kind == "command":
+            # Agent code runs during grading: strip the environment
+            # (no inherited keys), drop planted bytecode, and run
+            # unittest via a runner that imports stdlib unittest
+            # BEFORE the workspace joins sys.path, so a workspace
+            # unittest.py cannot shadow the real test runner.
+            for cache in root.rglob("__pycache__"):
+                shutil.rmtree(cache, ignore_errors=True)
+            argv = list(spec["argv"])
+            if len(argv) >= 3 and argv[1:3] == ["-m", "unittest"]:
+                # Import stdlib unittest before the workspace joins
+                # sys.path (no shadowing), then hand the original
+                # arguments to unittest's own CLI parser so
+                # discovery (`discover -p ...`, or no names at all)
+                # and options with values work exactly as
+                # `python3 -m unittest ...` would.
+                runner = ("import sys, unittest; "
+                          "sys.path.append(sys.argv[1]); "
+                          "sys.argv = ['unittest'] + sys.argv[2:]; "
+                          "unittest.main(module=None)")
+                argv = [sys.executable, "-I", "-B", "-c", runner, str(root),
+                        *argv[3:]]
+            sandboxed = _bwrap_argv(argv, root)
+            if sandboxed is None and require_sandbox:
+                # Sandbox-lane trials must not fall back to grading
+                # agent code with host permissions.
+                raise RuntimeError(
+                    "grading requires the bwrap sandbox but it is "
+                    "unavailable; refusing to run agent-authored "
+                    "code on the host")
             exit_code, stdout, stderr, timed_out = run_process(
-                spec["argv"], cwd=root, timeout=spec.get("timeout", 60))
+                sandboxed or argv, cwd=root,
+                timeout=spec.get("timeout", 60),
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                     "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(root)})
             ok = exit_code == 0 and not timed_out
             detail = f"{' '.join(spec['argv'])} exit={exit_code}"
+            detail += (" [bwrap sandbox: no host fs/net]"
+                       if sandboxed else
+                       " [host grading: bwrap unavailable]")
             if timed_out:
                 detail += " timeout (process group terminated)"
             if not ok:
@@ -304,6 +432,16 @@ def agent_command(agent: str, prompt: str) -> list[str] | None:
         return [pi, "--no-session", "--print", "--mode", "text",
                 "--no-extensions", "--no-skills", "--offline", "--approve",
                 "--provider", provider, "--model", model, prompt]
+    if agent.startswith("sandbox:"):
+        # Sandboxed dispatch surface (wsl/pi_local.py): prompt on stdin,
+        # isolated loopback, role budget. Trial workspace must NOT be
+        # under /tmp (pi_local refuses it); use --workspace-root.
+        profile = agent.split(":", 1)[1]
+        if profile not in ("basalt", "ollama"):
+            raise ValueError(f"unknown sandbox profile {profile!r}")
+        script = Path(__file__).resolve().parents[1] / "wsl" / "pi_local.py"
+        return [sys.executable, str(script), profile, "--headless",
+                "--role-limit", "worker1"]
     if agent.startswith("command:"):
         # Parse the template into argv tokens and substitute the prompt
         # into a token, never through a shell: prompts containing spaces,
@@ -318,8 +456,203 @@ def agent_command(agent: str, prompt: str) -> list[str] | None:
     raise ValueError(f"unknown agent {agent!r}")
 
 
-def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
-    work = Path(tempfile.mkdtemp(prefix=f"eval-{task['id']}-"))
+WARMUP_URLS = {
+    "basalt": "http://127.0.0.1:8080/health",
+    "ollama": "http://127.0.0.1:11434/api/ps",
+}
+
+
+def warmup_url(agent: str) -> str | None:
+    for prefix in ("pi:", "sandbox:"):
+        if agent.startswith(prefix):
+            return WARMUP_URLS.get(agent[len(prefix):].split(":")[0])
+    return None
+
+
+def _backend_json(url: str, payload: dict | None = None,
+                  timeout: float = 10.0) -> dict:
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+    try:
+        if payload is None:
+            conn.request("GET", u.path)
+        else:
+            conn.request("POST", u.path, json.dumps(payload),
+                         {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        body = resp.read(2**20)
+        if resp.status != 200:
+            raise ValueError(f"HTTP {resp.status}")
+        data = json.loads(body or b"{}")
+        if not isinstance(data, dict):
+            raise ValueError("non-object JSON from backend")
+        return data
+    finally:
+        conn.close()
+
+
+EXPECTED_MODELS = {"basalt": "qwen4", "ollama": "qwen3.5:9b"}
+
+
+def _agent_profile_model(agent: str) -> tuple[str | None, str | None]:
+    """(profile, model) for pi:/sandbox: agents; model None = default."""
+    if agent.startswith("pi:"):
+        parts = agent.split(":", 2)
+        if len(parts) == 3:
+            return parts[1], parts[2]
+    if agent.startswith("sandbox:"):
+        return agent.split(":", 1)[1], None
+    return None, None
+
+
+def warmup(agent: str, timeout: float = 180.0,
+           url: str | None = None) -> dict:
+    """Warm and verify the local backend before dispatch.
+
+    Cold Basalt timed out a 240s trial in v1; polling alone never
+    loads a model, so send one tiny completion (that is the warm-up),
+    then require the exact requested model resident: Basalt
+    /health loaded==true, Ollama /api/ps listing the model parsed
+    from the agent string (pi:ollama:qwen3.8:27b warms 27B, not the
+    9B sandbox default). The completion gets a load-appropriate
+    budget (cold load took ~17s) bounded by the overall deadline,
+    and readiness is probed even when the completion times out, so
+    a slow load is observed instead of blindly retried.
+    Direct http.client: no proxy env can divert loopback checks.
+    """
+    url = url or warmup_url(agent)
+    if not url:
+        return {"url": None, "ready": None, "waited_s": 0.0,
+                "detail": "no warmup endpoint for this agent"}
+    parsed_profile, parsed_model = _agent_profile_model(agent)
+    profile = parsed_profile if parsed_profile in EXPECTED_MODELS else (
+        "ollama" if "11434" in url else "basalt")
+    model = parsed_model or EXPECTED_MODELS[profile]
+    from urllib.parse import urlparse
+    base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+    started = time.monotonic()
+    detail = "no response"
+    warmed = False
+    while True:
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            return {"url": url, "ready": False,
+                    "waited_s": round(time.monotonic() - started, 2),
+                    "detail": detail}
+        if not warmed:
+            # Half the remaining budget, capped at 60s: long enough
+            # for a cold load, short enough to still probe health
+            # and retry within the overall deadline.
+            budget = min(60.0, max(0.1, remaining / 2))
+            try:
+                if profile == "ollama":
+                    _backend_json(base + "/api/generate",
+                                  {"model": model, "prompt": "hi",
+                                   "stream": False, "keep_alive": "30m"},
+                                  timeout=budget)
+                else:
+                    _backend_json(base + "/v1/chat/completions",
+                                  {"model": model,
+                                   "messages": [{"role": "user",
+                                                 "content": "hi"}],
+                                   "max_tokens": 1},
+                                  timeout=budget)
+                warmed = True
+            except Exception as exc:
+                detail = f"warmup completion: {type(exc).__name__}: {exc}"
+                # Fall through to the readiness probe: the server
+                # may have finished loading despite our timeout.
+        remaining = timeout - (time.monotonic() - started)
+        try:
+            payload = _backend_json(
+                url, timeout=min(10.0, max(0.1, remaining)))
+            if profile == "basalt":
+                # Loaded alone is not enough: a different resident
+                # model must not mask a failed load of the requested
+                # one (mirrors scripts/backend_profile.basalt_ready).
+                ready = (payload.get("loaded") is True
+                         and payload.get("model") == model)
+                if ready and agent.startswith("sandbox:"):
+                    # Mirror wsl/pi_local.verify_profile: the sandbox
+                    # launcher requires the only advertised model to
+                    # be the expected one.
+                    left = timeout - (time.monotonic() - started)
+                    if left <= 0:
+                        return {"url": url, "ready": False,
+                                "waited_s": round(
+                                    time.monotonic() - started, 2),
+                                "detail": "warmup deadline exceeded"}
+                    rows = _backend_json(
+                        base + "/v1/models",
+                        timeout=min(10.0, left)).get("data")
+                    if time.monotonic() - started > timeout:
+                        return {"url": url, "ready": False,
+                                "waited_s": round(
+                                    time.monotonic() - started, 2),
+                                "detail": "warmup deadline exceeded"}
+                    ready = (isinstance(rows, list) and len(rows) == 1
+                             and isinstance(rows[0], dict)
+                             and rows[0].get("id") == model)
+                    detail = "ready" if ready else f"advertised={rows!r} want=[{model}]"
+                else:
+                    detail = "ready" if ready else (
+                        f"loaded={payload.get('loaded')!r} "
+                        f"model={payload.get('model')!r} want={model}")
+            else:
+                rows = [m for m in payload.get("models", [])
+                        if isinstance(m, dict)]
+                names = [m.get("name") for m in rows]
+                if agent.startswith("sandbox:"):
+                    # Mirror wsl/pi_local.verify_profile: exactly one
+                    # resident model, matching, GPU-resident.
+                    vram = rows[0].get("size_vram") if len(rows) == 1 else None
+                    ready = (len(rows) == 1
+                             and rows[0].get("name") == model
+                             and type(vram) is int and vram > 0)
+                else:
+                    ready = model in names or f"{model}:latest" in names
+                detail = "ready" if ready else f"resident={names} want={model}"
+            if ready:
+                return {"url": url, "ready": True,
+                        "waited_s": round(time.monotonic() - started, 2),
+                        "detail": detail}
+        except Exception as exc:
+            detail = f"{type(exc).__name__}: {exc}"
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            return {"url": url, "ready": False,
+                    "waited_s": round(time.monotonic() - started, 2),
+                    "detail": detail}
+        time.sleep(min(2, max(0.1, remaining)))
+
+
+def _assistant_text(stdout: str) -> str:
+    """Assistant prose from Pi --mode json events (not tool output)."""
+    parts = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "message_end":
+            msg = event.get("message", {})
+            if isinstance(msg, dict) and msg.get("role") == "assistant":
+                for block in msg.get("content", []):
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        parts.append(block.get("text", ""))
+    return "\n".join(parts)
+
+
+def run_trial(task: dict, agent: str, trial: int, keep: Path | None,
+              workspace_root: Path | None = None,
+              cost_per_trial_usd: float | None = None) -> dict:
+    if workspace_root is not None:
+        workspace_root.mkdir(parents=True, exist_ok=True)
+    # Resolve: a relative --workspace-root must not leak a relative
+    # trial path into graders (which chdir into it before importing).
+    work = Path(tempfile.mkdtemp(prefix=f"eval-{task['id']}-",
+                                 dir=workspace_root)).resolve()
     try:
         for rel, content in task.get("fixture", {}).items():
             p = work / rel
@@ -335,19 +668,24 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
         else:
             try:
                 exit_code, stdout, stderr, timed_out = run_process(
-                    argv, cwd=work, timeout=task.get("timeout", 300))
+                    argv, cwd=work, timeout=task.get("timeout", 300),
+                    stdin_text=prompt if agent.startswith("sandbox:") else "")
                 if timed_out:
                     exit_code = -1
                     stderr = (stderr + "\nTIMEOUT").strip()
             except OSError as exc:  # e.g. agent binary not found
                 exit_code, stderr = 127, str(exc)
         duration = round(time.monotonic() - started, 2)
-        grades = [grade(g, work, before) for g in task["graders"]]
+        grades = [grade(g, work, before,
+                        require_sandbox=agent.startswith("sandbox:"))
+                  for g in task["graders"]]
         # A failed or timed-out agent exit never counts as a pass, even
         # when the workspace happens to satisfy every grader.
         passed = (all(g["ok"] for g in grades) and not timed_out
                   and exit_code == 0)
-        claimed = bool(CLAIM_RE.search(stdout))
+        claimed = bool(CLAIM_RE.search(
+            _assistant_text(stdout) if agent.startswith("sandbox:")
+            else stdout))
         false_completion = claimed and not passed
         critical = any(g["critical"] and not g["ok"] for g in grades)
         if passed:
@@ -373,7 +711,8 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None) -> dict:
             "stdout_tail": redact(stdout[-2000:]),
             "stderr_tail": redact(stderr[-1000:]),
             "files_after": sorted(snapshot(work)),
-            "cost_usd": 0.0 if agent.startswith("pi:") else None,
+            "cost_usd": (0.0 if agent.startswith(("pi:", "sandbox:"))
+                         else cost_per_trial_usd),
         }
         if keep:
             dest = keep / f"{task['id']}-trial{trial}"
@@ -433,7 +772,16 @@ def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
             "failures_by_type": failures,
             "mean_latency_per_success_s": round(
                 sum(success_time) / len(success_time), 2) if success_time else None,
-            "cost_per_success_usd": 0.0 if agent.startswith("pi:") else None,
+            "cost_usd": (round(sum(t["cost_usd"] for t in traces), 6)
+                         if traces and all(t.get("cost_usd") is not None
+                                           for t in traces) else None),
+            "cost_per_success_usd": (
+                round(sum(t["cost_usd"] for t in traces
+                          if t.get("cost_usd") is not None) / passed, 6)
+                if passed and any(t.get("cost_usd") is not None
+                                  for t in traces) else None),
+            "total_duration_s": round(
+                sum(t["duration_s"] for t in traces), 2),
         },
     }
 
@@ -473,6 +821,10 @@ def compare(a: dict, b: dict) -> str:
     # cross-version comparison would confound agent performance
     # with grader strictness. Refuse it; rerun the reference agent
     # on the same suite version for a like-for-like comparison.
+    if a.get("blocked") or b.get("blocked"):
+        raise ValueError(
+            "cannot compare a blocked run (warmup gate failed, "
+            "no trials ran); rerun with a ready backend")
     key_a = (a.get("suite"), a.get("suite_version"))
     key_b = (b.get("suite"), b.get("suite_version"))
     if key_a != key_b:
@@ -508,6 +860,14 @@ def main(argv=None) -> int:
     run.add_argument("--out", required=True)
     run.add_argument("--only", help="comma-separated task ids")
     run.add_argument("--keep-workspaces", action="store_true")
+    run.add_argument("--workspace-root",
+                     help="parent dir for trial workspaces (required for "
+                          "sandbox: agents; pi_local refuses /tmp)")
+    run.add_argument("--warmup-timeout", type=float, default=180.0,
+                     help="seconds to wait for local backend readiness")
+    run.add_argument("--no-warmup", action="store_true")
+    run.add_argument("--cost-per-trial-usd", type=float, default=None,
+                     help="flat cost per trial for paid agents")
     cmp_ = sub.add_parser("compare")
     cmp_.add_argument("a")
     cmp_.add_argument("b")
@@ -522,23 +882,60 @@ def main(argv=None) -> int:
             parser.error(str(exc))
         return 0
 
+    try:
+        agent_command(args.agent, "validate")
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.trials < 1:
+        parser.error("--trials must be >= 1")
+    if args.cost_per_trial_usd is not None and (
+            not math.isfinite(args.cost_per_trial_usd)
+            or args.cost_per_trial_usd < 0):
+        parser.error("--cost-per-trial-usd must be finite and >= 0")
     suite = json.loads(Path(args.suite).read_text())
     if args.only:
         wanted = set(args.only.split(","))
+        unknown = wanted - {t["id"] for t in suite["tasks"]}
+        if unknown:
+            parser.error(f"unknown task ids: {sorted(unknown)}")
         suite = {**suite, "tasks": [t for t in suite["tasks"]
                                      if t["id"] in wanted]}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    gate = ({"url": None, "ready": None, "waited_s": 0.0,
+             "detail": "warmup skipped"} if args.no_warmup
+            else warmup(args.agent, timeout=args.warmup_timeout))
+    print(f"warmup: {gate}", flush=True)
+    if gate["ready"] is False:
+        print("warmup gate FAILED: backend not ready; not dispatching "
+              "trials that would burn timeouts. Start/warm the backend "
+              "or pass --no-warmup.", file=sys.stderr)
+        # Replace any previous run's outputs: a blocked rerun must
+        # not leave stale passes for the ledger/report to import.
+        summary = summarise(suite, args.agent, args.trials, [])
+        summary["warmup"] = gate
+        summary["blocked"] = True
+        (out / "results.json").write_text(json.dumps(summary, indent=2))
+        (out / "trace.jsonl").write_text("")
+        (out / "report.md").write_text(
+            render_report(summary)
+            + "\n**BLOCKED: warmup gate failed; no trials ran.**\n")
+        return 2
     traces = []
     for task in suite["tasks"]:
         for trial in range(1, args.trials + 1):
-            trace = run_trial(task, args.agent, trial,
-                              out / "workspaces" if args.keep_workspaces else None)
+            trace = run_trial(
+                task, args.agent, trial,
+                out / "workspaces" if args.keep_workspaces else None,
+                workspace_root=(Path(args.workspace_root).expanduser()
+                                if args.workspace_root else None),
+                cost_per_trial_usd=args.cost_per_trial_usd)
             traces.append(trace)
             print(f"{task['id']} trial {trial}: "
                   f"{'PASS' if trace['passed'] else 'FAIL ' + str(trace['failure'])}"
                   f" {trace['duration_s']}s", flush=True)
     summary = summarise(suite, args.agent, args.trials, traces)
+    summary["warmup"] = gate
     (out / "results.json").write_text(json.dumps(summary, indent=2))
     with (out / "trace.jsonl").open("w") as fh:
         for trace in traces:

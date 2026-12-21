@@ -24,6 +24,7 @@ Transport (SSH/Tailscale/LAN dispatch) stays with existing lanes;
 this decides *where* work should go and proves why.
 """
 import argparse
+import getpass
 import hashlib
 import hmac
 import ipaddress
@@ -95,6 +96,28 @@ def save_registry(registry, path=DEFAULT_REGISTRY):
             pass
         raise
     return registry
+
+
+class registry_lock:
+    """Serialize CLI read-transition-save transactions."""
+
+    def __init__(self, path=DEFAULT_REGISTRY):
+        self.path = Path(os.path.expanduser(str(path)))
+        self.handle = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.path.with_suffix(".lock"), "a+")
+        try:
+            import fcntl
+            fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+        return False
 
 
 def _pairing_hash(code):
@@ -296,7 +319,9 @@ def main(argv=None):
     reg = sub.add_parser("register")
     reg.add_argument("--id", required=True)
     reg.add_argument("--name", required=True)
-    reg.add_argument("--pairing-code", required=True)
+    reg.add_argument("--pairing-code-env", default="PI_PAIRING_CODE",
+                     help="env var holding the pairing code "
+                          "(never pass codes in argv)")
     reg.add_argument("--capabilities-json", default="{}")
     beat = sub.add_parser("heartbeat")
     beat.add_argument("machine")
@@ -307,12 +332,18 @@ def main(argv=None):
     revoke = sub.add_parser("revoke")
     revoke.add_argument("machine")
     args = parser.parse_args(argv)
-    registry = load_registry(args.registry)
+    read_only = args.command in ("status", "route")
+    lock = registry_lock(args.registry)
+    if not read_only:
+        lock.__enter__()
     try:
+        registry = load_registry(args.registry)
         if args.command == "register":
+            code = os.environ.get(args.pairing_code_env) or \
+                getpass.getpass("Pairing code: ")
             machine = register_machine(
                 registry, machine_id=args.id, name=args.name,
-                pairing_code=args.pairing_code,
+                pairing_code=code,
                 capabilities=json.loads(args.capabilities_json))
             result = {"machine": {k: v for k, v in machine.items()
                                   if k != "pairingHash"}}
@@ -325,11 +356,14 @@ def main(argv=None):
             result = {"machine": revoke_machine(registry, args.machine)}
         else:
             result = status_summary(registry)
+        if not read_only:
+            save_registry(registry, args.registry)
     except (ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 2
-    if args.command not in ("status", "route"):
-        save_registry(registry, args.registry)
+    finally:
+        if not read_only:
+            lock.__exit__()
     print(json.dumps({"ok": True, **result}, indent=2, default=str))
     return 0
 

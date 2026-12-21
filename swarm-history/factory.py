@@ -220,6 +220,9 @@ def plan_run(state, features, *, run_id=None, worker_count=DEFAULT_WORKER_COUNT,
             f"max_parallel={max_parallel} plus lead exceeds it")
     if max_parallel < 1:
         raise ValueError("max_parallel must be at least 1")
+    if max_parallel > worker_count:
+        raise ValueError("max_parallel cannot exceed worker_count: "
+                         "each running feature needs a worker")
     lead_lane = _lane(lead, "basalt", "qwen4", "local")
     worker_lane = _lane(worker, "basalt", "qwen4", "local")
     run_cap, daily_cap = _num(run_cost_cap_usd), _num(daily_cost_cap_usd)
@@ -299,8 +302,15 @@ def _transition(feature, new_state, event):
     feature["history"].append({"at": _now(), "event": event})
 
 
-def start_feature(state, feature_id):
-    """Claim a queued feature if parallelism/caps/kill switch allow."""
+def check_startable(state, feature_id):
+    """Validate a claim without mutating state (worktree precheck)."""
+    feature = _feature(state, feature_id)
+    _start_checks(state, feature)
+    return feature
+
+
+def _start_checks(state, feature):
+    feature_id = feature["id"]
     if state.get("killSwitch"):
         raise ValueError("kill switch is on")
     feature = _feature(state, feature_id)
@@ -325,6 +335,12 @@ def start_feature(state, feature_id):
         if run["dailyCostCapUsd"] is not None \
                 and daily_spent + estimate > run["dailyCostCapUsd"]:
             raise ValueError("feature estimate breaches remaining daily cap")
+    return feature
+
+
+def start_feature(state, feature_id):
+    """Claim a queued feature if parallelism/caps/kill switch allow."""
+    feature = check_startable(state, feature_id)
     _transition(feature, "running", "started")
     return feature
 
@@ -469,6 +485,11 @@ def create_worktree(feature, repo="."):
         raise ValueError(f"not a git repository: {repo}")
     target = repo_path / feature["worktree"]
     if target.exists():
+        branch = subprocess.run(
+            ["git", "-C", str(target), "branch", "--show-current"],
+            capture_output=True, text=True, timeout=30, check=False)
+        if branch.stdout.strip() == feature["branch"]:
+            return str(target)  # retry after a rejected claim reuses it
         raise ValueError(f"worktree already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(worktree_commands(feature, str(repo_path))[0],
@@ -614,8 +635,10 @@ def main(argv=None):
             feature = _feature(state, args.feature)
             worktree = None
             if not args.no_worktree:
-                # Provision before claiming: a failed worktree must
-                # not leave the feature marked running.
+                # Validate the claim first, then provision, then
+                # claim: neither a rejected claim nor a failed
+                # worktree strands the feature.
+                check_startable(state, args.feature)
                 worktree = create_worktree(feature, args.repo)
             result = {"feature": start_feature(state, args.feature),
                       "worktree": worktree}

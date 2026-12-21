@@ -47,7 +47,7 @@ def call_once(base_url, model, n, timeout=180):
         text = payload["choices"][0]["message"]["content"].strip()
         usage = payload.get("usage") or {}
         return {"n": n,
-                "ok": text.rstrip().endswith(f"WORKER-OK-{n}")
+                "ok": text.rstrip().splitlines()[-1:] == [f"WORKER-OK-{n}"]
                 and f"def dedupe_{n}" in text
                 and payload["choices"][0].get("finish_reason") != "length",
                 "latencySec": round(time.monotonic() - started, 3),
@@ -85,17 +85,22 @@ def benchmark(base_url, model, concurrencies=(2, 3, 4), rounds=2,
             "medianLatencySec": round(statistics.median(latencies), 3),
             "maxLatencySec": max(latencies) if latencies else None,
         })
+    active = recommend(results)
     return {"model": model, "results": results,
-            "recommendedWorkers": recommend(results)}
+            "recommendedActiveCalls": active,
+            # Lead takes one active slot; workers are the rest.
+            "recommendedWorkers": max(1, active - 1) if active else None}
 
 
 def recommend(results):
     """Largest clean concurrency within 90% of best throughput."""
     clean = [r for r in results
              if r["passed"] == r["calls"] and r["failures"] == 0]
-    if not clean:
+    if not clean or not results:
         return None
-    best = max(r["callsPerMin"] for r in clean)
+    # Floor is against the best measured throughput overall, even
+    # if that batch failed output checks.
+    best = max(r["callsPerMin"] for r in results)
     eligible = [r for r in clean if r["callsPerMin"] >= 0.9 * best]
     return max(r["concurrency"] for r in eligible)
 

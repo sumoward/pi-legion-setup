@@ -157,8 +157,9 @@ class Factory(unittest.TestCase):
                 ["git", "-C", target, "branch", "--show-current"],
                 capture_output=True, text=True, check=True).stdout.strip()
             self.assertEqual(branch, "factory/alpha-widget")
-            with self.assertRaises(ValueError):
-                factory.create_worktree(feature, str(repo))
+            # Retry reuses the correct-branch worktree.
+            self.assertEqual(factory.create_worktree(feature, str(repo)),
+                             target)
 
     def test_group_membership_stable_across_states(self):
         # Brian UX note: grouped threads stay in their group, working
@@ -184,6 +185,8 @@ class Factory(unittest.TestCase):
         self.assertEqual(run["activeModelCallCap"], 3)
         with self.assertRaises(ValueError):
             self.planned(worker_count=0)
+        with self.assertRaises(ValueError):
+            self.planned(worker_count=2, max_parallel=3)
 
     def test_worker_benchmark_recommendation(self):
         import worker_benchmark
@@ -200,7 +203,8 @@ class Factory(unittest.TestCase):
                                        "error": ""}
         out = worker_benchmark.benchmark("http://x", "m", (2, 3), 1,
                                          caller=fake)
-        self.assertEqual(out["recommendedWorkers"], 3)
+        self.assertEqual(out["recommendedActiveCalls"], 3)
+        self.assertEqual(out["recommendedWorkers"], 2)  # lead takes a slot
 
     def test_cost_breach_blocks_siblings(self):
         lead = {"provider": "moonshot", "model": "kimi",

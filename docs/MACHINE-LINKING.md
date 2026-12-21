@@ -32,8 +32,8 @@ asked to do what it is bad at.
   Omarchy (online, heartbeat age, capabilities, load).
 
 ```bash
-python3 swarm-history/machines.py register --id dell --name "Dell Omarchy" \
-  --pairing-code '<code>' \
+PI_PAIRING_CODE='<code>' python3 swarm-history/machines.py register \
+  --id dell --name "Dell Omarchy" \
   --capabilities-json '{"cpuCores":8,"ramGb":16,"vramGb":0,
     "models":["qwen3:1.7b"],"agents":["antigravity","devin","pi"]}'
 python3 swarm-history/machines.py heartbeat dell \

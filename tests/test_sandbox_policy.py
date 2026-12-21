@@ -94,7 +94,9 @@ class EgressTests(unittest.TestCase):
         self.assertFalse(sp.check_egress("ftp://example.com/", allow).allowed)
         self.assertFalse(sp.check_egress("example.com", allow).allowed)
         # Explicit port 0 is not the default port.
-        self.assertFalse(sp.check_egress("https://example.com:0/", allow).allowed)
+        zero = sp.check_egress("https://example.com:0/", allow)
+        self.assertFalse(zero.allowed)
+        self.assertFalse(zero.requires_approval)  # invalid, not approvable
 
     def test_invalid_rules_rejected(self):
         for raw in ("*example.com", "exam ple.com/x", "", {"host": "a.com", "ports": [0]},

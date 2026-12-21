@@ -296,6 +296,8 @@ def check_egress(url, allowlist=()):
             443 if parsed.scheme == "https" else 80)
     except ValueError:
         return Decision(False, False, "invalid port in egress URL")
+    if port == 0:
+        return Decision(False, False, "port 0 in egress URL is invalid")
     for raw in allowlist:
         rule = raw if isinstance(raw, EgressRule) else EgressRule.parse(raw)
         if rule.matches(parsed.scheme, host, port):

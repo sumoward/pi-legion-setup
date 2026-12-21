@@ -402,6 +402,8 @@ def import_eval(eval_root="eval/results"):
             continue
         if not isinstance(data, dict):
             continue
+        if data.get("blocked"):
+            continue  # warmup-blocked: no trials ran, not a scored run
         totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
         agent = str(data.get("agent") or path.parent.name)
         harness, _, rest = agent.partition(":")

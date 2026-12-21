@@ -821,6 +821,10 @@ def compare(a: dict, b: dict) -> str:
     # cross-version comparison would confound agent performance
     # with grader strictness. Refuse it; rerun the reference agent
     # on the same suite version for a like-for-like comparison.
+    if a.get("blocked") or b.get("blocked"):
+        raise ValueError(
+            "cannot compare a blocked run (warmup gate failed, "
+            "no trials ran); rerun with a ready backend")
     key_a = (a.get("suite"), a.get("suite_version"))
     key_b = (b.get("suite"), b.get("suite_version"))
     if key_a != key_b:

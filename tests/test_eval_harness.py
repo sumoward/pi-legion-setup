@@ -738,7 +738,7 @@ class EvalV2Tests(unittest.TestCase):
                      / "tasks-v2.json").read_text())
 
     def test_v2_suite_harder_and_versioned(self):
-        self.assertEqual(self.V2["version"], 2)
+        self.assertEqual(self.V2["version"], 3)
         self.assertGreaterEqual(len(self.V2["tasks"]), 8)
         cats = {t["category"] for t in self.V2["tasks"]}
         self.assertTrue({"multi-file-refactor", "ambiguity",

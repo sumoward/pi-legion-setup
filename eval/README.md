@@ -94,7 +94,7 @@ fails; only then parallel multi-feature factory trials scored the same way.
 
 ## v2 (harder suite, warmup gate, sandboxed dispatch)
 
-`tasks-v2.json` (suite `pi-swarm-hard` v2, 8 tasks): multi-file rename,
+`tasks-v2.json` (suite `pi-swarm-hard` v3, 8 tasks): multi-file rename,
 ambiguity resolved by documented defaults, long-horizon queue
 implementation, three-bug hunt, messy-data dedupe, path-traversal fix,
 instruction hierarchy, API migration preserving the old wrapper. Every

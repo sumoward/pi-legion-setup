@@ -3,3 +3,4 @@ meeting-recorder/node_modules/
 dist/
 *.log
 benchmarks/basalt/evidence/
+.worktrees/

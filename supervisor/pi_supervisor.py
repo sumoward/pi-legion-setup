@@ -18,6 +18,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wsl.pi_handoff import complete, handoff
+from wsl.pi_local import target as local_target
 
 
 HOME = Path.home()
@@ -438,6 +439,19 @@ class Queue:
             if not isinstance(verify, list) or not verify or not all(isinstance(arg, str) and arg for arg in verify):
                 return "failed", "invalid_payload", "verifyArgv must be a nonempty string array", 1
             args += ["--verify-argv", json.dumps(verify)]
+        # Persist the resolved provider/model as result evidence only
+        # now that execution is actually starting: the requested
+        # localProfile/model may have resolved (fallback/env/legacy)
+        # to a different profile, and a held/unstarted dispatch must
+        # not claim a model it never ran. pi_local.target() is the
+        # established profile -> model mapping (basalt -> qwen4,
+        # ollama -> qwen3.5:9b). Claim evidence is updated first so a
+        # stale-lease finish preserves the attribution too.
+        evidence.update(provider=profile, model=local_target(profile)[1])
+        with self.locked():
+            path, current = self.owned_task(key, token)
+            current["_claim"]["evidence"] = evidence
+            write(path, current)
         rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
         if rc is None:
             return "cancelled", "cancelled", "", None
@@ -446,10 +460,14 @@ class Queue:
         if rc in {ROLE_STOPPED, 124}:
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
         if rc == HELD:
+            # Readiness was lost before execution: no model ran.
+            evidence.update(provider="", model="")
             return "held", "profile_unavailable", "profile lost readiness before execution; see log", rc
         if rc == VERIFY_FAILED:
             return "failed", "deterministic_test_failure", "operator-specified sandbox verification failed; see log", rc
         if rc == TRANSIENT:
+            # No model request was delivered: no model ran.
+            evidence.update(provider="", model="")
             tries = sum(row["reason"] == "transient_transport" for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
@@ -462,7 +480,10 @@ class Queue:
             path, task = self.owned_task(key, token)
             self.logs.mkdir(parents=True, exist_ok=True)
             log_path = self.logs / f"sup-{key}-{token}.log"
-            evidence = {"logFile": str(log_path)}
+            # provider/model keys are always present in worker result
+            # evidence; empty means execution never started, so the
+            # build ledger must not infer a model from the profile.
+            evidence = {"logFile": str(log_path), "provider": "", "model": ""}
             task["_claim"]["evidence"] = evidence.copy()
             write(path, task)
             self.report(key, "claimed", f"lease={token}")

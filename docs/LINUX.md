@@ -1,7 +1,7 @@
 # Native Linux Setup
 
 I run the same swarm natively on Linux — no Windows or WSL needed. The
-orchestrator (`pi-swarm.sh`) is plain bash + tmux, and Ollama runs locally.
+stock Linux orchestrator (`pi-swarm.sh`) is plain bash + tmux with Ollama locally; Brian's Legion deployment uses Herdr by default (tmux fallback) and Basalt Qwen by default (Ollama rollback).
 
 ## One command
 

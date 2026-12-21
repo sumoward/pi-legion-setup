@@ -441,6 +441,61 @@ class EvalHarnessTests(unittest.TestCase):
 
 
 
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_interrupt_during_detached_pipe_drain_is_prompt(self):
+        # Launcher exits, detached worker holds the capture pipes.
+        # Ctrl-C during the drain wait must cancel promptly (the
+        # CPython 3.10 join()/close() lock trap), not block until
+        # the worker closes the pipe.
+        import os
+        import signal
+        import subprocess
+        import tempfile
+        import time
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = ("import os, time; "
+                      "open('worker.pid', 'w').write(str(os.getpid())); "
+                      "time.sleep(10)")
+            agent = ("import subprocess, sys; "
+                     f"subprocess.Popen([sys.executable, '-c', {worker!r}], "
+                     "start_new_session=True); "
+                     "print('launcher done', flush=True)")
+            harness = (
+                f"import sys; sys.path.insert(0, {str(repo)!r}); "
+                "from pathlib import Path; "
+                "from eval.harness import run_process; "
+                f"run_process([sys.executable, '-c', {agent!r}], "
+                f"cwd=Path({tmp!r}), timeout=30, grace=0.5)")
+            proc = subprocess.Popen([sys.executable, "-c", harness],
+                                    cwd=root, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            try:
+                pid_file = root / "worker.pid"
+                for _ in range(100):
+                    if pid_file.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(pid_file.exists())
+                worker_pid = int(pid_file.read_text())
+                time.sleep(0.5)  # launcher gone, draining pipes
+                started = time.monotonic()
+                proc.send_signal(signal.SIGINT)
+                proc.communicate(timeout=10)
+                self.assertLess(time.monotonic() - started, 4.0)
+                self.assertNotEqual(proc.returncode, 0)
+                try:
+                    os.kill(worker_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate()
+
+
 class EvalV2Tests(unittest.TestCase):
     V2 = json.loads((Path(__file__).resolve().parents[1] / "eval"
                      / "tasks-v2.json").read_text())

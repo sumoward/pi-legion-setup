@@ -112,6 +112,13 @@ emit("end")
         self.assertEqual(record["status"], "stopped")
         self.assertIn("acknowledgedAt", record)
         self.assertIn("completedAt", record)
+        # Execution started: resolved provider/model evidence persisted.
+        self.assertEqual((entry["result"]["profile"],
+                          entry["result"]["provider"],
+                          entry["result"]["model"]),
+                         ("basalt", "basalt", "qwen4"))
+        self.assertEqual((attempt["provider"], attempt["model"]),
+                         ("basalt", "qwen4"))
         self.assertEqual(self.event_list(), [["role-cap", "start", "basalt"]])
 
     def test_cancel_by_payload_id_preserves_renamed_pending_drops(self):
@@ -249,12 +256,52 @@ emit("end")
         cap = self.receipt("failed", "retry-capped")["attempts"]
         self.assertEqual([a["status"] for a in cap], ["retry", "retry", "failed"])
         self.assertEqual([a.get("retryDelaySec") for a in cap], [2, 4, None])
+        # Transient transport delivered no model request: the retry
+        # attempts carry no provider/model claim.
+        self.assertEqual([(a["provider"], a["model"]) for a in cap],
+                         [("", ""), ("", ""), ("", "")])
         for key, reason in [("retry-unsafe", "transient_transport"),
                             ("test-failed", "deterministic_test_failure"), ("uncertain", "ambiguous_side_effect")]:
             attempts = self.receipt("failed", key)["attempts"]
             self.assertEqual([a["reason"] for a in attempts], [reason])
+        # Deterministic test failure ran the model first: evidence kept.
+        failed = self.receipt("failed", "test-failed")["result"]
+        self.assertEqual((failed["provider"], failed["model"]),
+                         ("basalt", "qwen4"))
         held = self.receipt("queued", "unavailable")
         self.assertEqual([a["reason"] for a in held["attempts"]], ["profile_unavailable"])
+        # Held before execution: resolved profile only, no model claim.
+        self.assertEqual((held["result"]["profile"],
+                          held["result"]["provider"],
+                          held["result"]["model"]),
+                         ("ollama", "", ""))
         self.assertIn("fixture profile unavailable", Path(held["result"]["logFile"]).read_text())
         self.command("cancel", "unavailable", "profile not approved")
         self.assertEqual(self.receipt("cancelled", "unavailable")["result"]["reason"], "cancelled")
+
+    def test_resolved_provider_model_evidence_in_receipts(self):
+        # Requested basalt runs basalt/qwen4; legacy and fallback/free
+        # submissions resolve to ollama (env profile) and, being held
+        # before execution, claim no provider/model.
+        self.env["PI_LOCAL_PROFILE"] = "ollama"
+        self.submit("completed")
+        self.submit("legacy-ollama", localProfile=None,
+                    model="ollama/qwen3.5:9b")
+        self.submit("fallback-free", localProfile=None, model="fallback/free")
+        self.command("once")
+        done = self.receipt("done", "completed")
+        self.assertEqual((done["result"]["profile"],
+                          done["result"]["provider"],
+                          done["result"]["model"]),
+                         ("basalt", "basalt", "qwen4"))
+        self.assertIn("completedAt", done["result"])
+        self.assertEqual((done["attempts"][-1]["provider"],
+                          done["attempts"][-1]["model"]),
+                         ("basalt", "qwen4"))
+        for key in ("legacy-ollama", "fallback-free"):
+            held = self.receipt("queued", key)
+            self.assertEqual(held["result"]["status"], "held")
+            self.assertEqual((held["result"]["profile"],
+                              held["result"]["provider"],
+                              held["result"]["model"]),
+                             ("ollama", "", ""))

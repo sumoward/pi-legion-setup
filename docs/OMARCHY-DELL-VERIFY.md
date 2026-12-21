@@ -6,7 +6,7 @@ config/bindings.{lua,conf}, config/menu.json, FT theme).
 
 ## Status 2026-12-21 ~23:10 GMT: on-Dell verification BLOCKED, static verified
 
-The Dell (`omarchy-dell`, 100.95.192.107, user `sumom`) was offline:
+The Dell (`omarchy-dell`, <dell-tailnet-ip>, user `sumom`) was offline:
 Legion `tailscale status` reported `offline, last seen 20m ago` at
 ~23:12 GMT, and SSH over the tailnet could not connect. This matches
 Brian being about to run `omarchy update` (6 updates incl. kernel)

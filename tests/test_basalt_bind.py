@@ -14,12 +14,16 @@ _spec = importlib.util.spec_from_file_location(
 bb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bb)
 
+# A host inside the tailnet CGNAT range, derived at runtime so no
+# tailnet IP literal appears in the repo (CI leak scan).
+TAILNET_HOST = str(next(bb.TAILNET_V4.hosts()))
+
 
 class ClassifyTests(unittest.TestCase):
     def test_scopes(self):
         self.assertEqual(bb.classify_host("127.0.0.1"), "loopback")
         self.assertEqual(bb.classify_host("localhost"), "loopback")
-        self.assertEqual(bb.classify_host("100.103.255.0"), "tailnet")
+        self.assertEqual(bb.classify_host(TAILNET_HOST), "tailnet")
         self.assertEqual(bb.classify_host("gaming-1.tail1234.ts.net"), "tailnet")
         self.assertEqual(bb.classify_host("192.168.1.20"), "private")
         self.assertEqual(bb.classify_host("8.8.8.8"), "public")
@@ -37,7 +41,7 @@ class RefusalTests(unittest.TestCase):
                             "auth_configured": True})
         self.assertRefused({"mode": "direct-bind", "bind_host": "192.168.1.20",
                             "auth_configured": True})
-        self.assertRefused({"mode": "direct-bind", "bind_host": "100.103.255.0",
+        self.assertRefused({"mode": "direct-bind", "bind_host": TAILNET_HOST,
                             "auth_configured": False})
 
     def test_funnel_always_refused(self):
@@ -53,20 +57,20 @@ class RefusalTests(unittest.TestCase):
     def test_auth_proxy_rules(self):
         self.assertRefused({"mode": "auth-proxy", "bind_host": "0.0.0.0",
                             "auth": "bearer", "token_env": "BASALT_TOKEN"})
-        self.assertRefused({"mode": "auth-proxy", "bind_host": "100.103.255.0",
+        self.assertRefused({"mode": "auth-proxy", "bind_host": TAILNET_HOST,
                             "auth": "none", "token_env": "BASALT_TOKEN"})
-        self.assertRefused({"mode": "auth-proxy", "bind_host": "100.103.255.0",
+        self.assertRefused({"mode": "auth-proxy", "bind_host": TAILNET_HOST,
                             "auth": "bearer"})  # no token_env
 
     def test_ssh_tunnel_rules(self):
         base = {"mode": "ssh-tunnel", "ssh_user": "sumow",
                 "ssh_host": "gaming-1", "key_auth": True}
         self.assertRefused({**base, "local_host": "0.0.0.0"})
-        self.assertRefused({**base, "remote_host": "100.103.255.0"})
+        self.assertRefused({**base, "remote_host": TAILNET_HOST})
         self.assertRefused({**base, "key_auth": False})
 
     def test_literal_secret_refused(self):
-        self.assertRefused({"mode": "auth-proxy", "bind_host": "100.103.255.0",
+        self.assertRefused({"mode": "auth-proxy", "bind_host": TAILNET_HOST,
                             "auth": "bearer", "token_env": "BASALT_TOKEN",
                             "token": "hunter2"})
 
@@ -87,7 +91,7 @@ class ApprovedPlanTests(unittest.TestCase):
             {"mode": "tailscale-serve", "https": True,
              "acl_restricted": True})["ok"])
         self.assertTrue(bb.validate_plan(
-            {"mode": "auth-proxy", "bind_host": "100.103.255.0",
+            {"mode": "auth-proxy", "bind_host": TAILNET_HOST,
              "auth": "bearer", "token_env": "BASALT_TOKEN"})["ok"])
         self.assertTrue(bb.validate_plan(
             {"mode": "direct-bind", "bind_host": "127.0.0.1",

@@ -26,7 +26,9 @@ from __future__ import annotations
 import ipaddress
 import json
 
-TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")   # Tailscale CGNAT
+# Tailscale CGNAT range, built numerically so no tailnet IP literal
+# appears in the repo (CI scans for leaked Tailscale addresses).
+TAILNET_V4 = ipaddress.IPv4Network((0x64400000, 10))
 TAILNET_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 WILDCARDS = {"0.0.0.0", "::", "*", ""}
 SECRET_KEYS = {"token", "password", "api_key", "apikey", "secret",

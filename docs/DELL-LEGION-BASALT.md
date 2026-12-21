@@ -60,7 +60,7 @@ Verified live from Muse over the tailnet (SSH, key auth):
   `"server": { "host": "127.0.0.1", "port": 8080 }`.
 - `GET http://127.0.0.1:8080/v1/models` on the Legion → 200,
   `qwen4` loaded, 131072 ctx.
-- `GET http://100.103.255.0:8080/v1/models` (Legion tailnet IP) →
+- `GET http://<legion-tailnet-ip>:8080/v1/models` (Legion tailnet IP) →
   unreachable. **Basalt is not exposed on the tailnet.** Keep it so.
 - Authenticated SSH local forward to Legion loopback Basalt (the
   exact mechanism the Dell will use), then through the tunnel:
@@ -70,7 +70,7 @@ Verified live from Muse over the tailnet (SSH, key auth):
 
 ## Still to prove on the Dell (blocked 2026-12-21 night)
 
-The Dell (`omarchy-dell`, 100.95.192.107) was **offline** — Legion's
+The Dell (`omarchy-dell`, <dell-tailnet-ip>) was **offline** — Legion's
 `tailscale status` showed `offline, last seen 20m ago` at ~23:12 GMT,
 consistent with Brian running `omarchy update` (6 updates incl.
 kernel) + reboot. SSH via the tailnet proxy failed to connect. No
@@ -88,6 +88,6 @@ sudo was assumed or attempted. Once the Dell is back:
    `python3 swarm-history/basalt_bind.py` and run one prompt;
    record model/provider/cost ($0 local) in the build ledger.
 5. Negative check from a third tailnet device (or the Dell without
-   the tunnel): `curl http://100.103.255.0:8080/v1/models` must
+   the tunnel): `curl http://<legion-tailnet-ip>:8080/v1/models` must
    still fail. If it ever succeeds, Basalt has been rebound —
    revert before anything else.

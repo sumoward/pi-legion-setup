@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -76,31 +77,98 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
+def _stop_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGTERM the group, SIGKILL after `grace`; always bounded.
+
+    A second KeyboardInterrupt during the grace wait escalates to
+    SIGKILL immediately instead of abandoning the group.
+    """
+    _terminate_group(proc)
+    try:
+        proc.wait(timeout=grace)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    except KeyboardInterrupt:
+        _kill_group(proc)
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    _kill_group(proc)
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass  # uninterruptible/detached: caller still returns (bounded)
+
+
 def run_process(argv: list[str], cwd: Path, timeout: float,
                 grace: float = 5.0) -> tuple[int, str, str, bool]:
     """Run argv (no shell) in its own process group on POSIX.
 
-    Returns (exit_code, stdout, stderr, timed_out). On timeout the whole
-    process group is terminated (SIGTERM, then SIGKILL after `grace`
-    seconds) and reaped before returning, so no child tool process is
-    still running when the caller grades or cleans up the workspace.
-    Captured output is preserved across the timeout.
+    Returns (exit_code, stdout, stderr, timed_out). Every wait is
+    bounded: on timeout (or KeyboardInterrupt) the whole process
+    group is terminated (SIGTERM, then SIGKILL after `grace`) and
+    the direct child reaped before returning, so no in-group child
+    tool process is still running when the caller grades or cleans
+    up the workspace. Output is drained by reader threads and the
+    final drain is bounded too, so a descendant that escaped into
+    its own session while holding the capture pipes cannot hang the
+    suite past the deadline; whatever output arrived is preserved
+    and decoded with errors="replace" (a timeout may cut a
+    multibyte character in half).
     """
     proc = subprocess.Popen(
         argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=(os.name == "posix"),
+        start_new_session=(os.name == "posix"),
     )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        return proc.returncode, stdout, stderr, False
-    except subprocess.TimeoutExpired:
-        _terminate_group(proc)
+    chunks: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
+
+    def drain(name: str, stream) -> None:
         try:
-            stdout, stderr = proc.communicate(timeout=grace)
+            while True:
+                chunk = stream.read1(65536)
+                if not chunk:
+                    return
+                chunks[name].append(chunk)
+        except (OSError, ValueError):
+            return
+
+    readers = [threading.Thread(target=drain, args=(name, stream),
+                                 daemon=True)
+               for name, stream in (("stdout", proc.stdout),
+                                    ("stderr", proc.stderr))]
+    for reader in readers:
+        reader.start()
+    timed_out = False
+    try:
+        try:
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            stdout, stderr = proc.communicate()
-        return proc.returncode, stdout or "", stderr or "", True
+            timed_out = True
+            _stop_group(proc, grace)
+    except KeyboardInterrupt:
+        # Terminal Ctrl-C reaches the harness, not the child's
+        # separate session: stop the group (bounded), then re-raise
+        # so the caller still sees the interrupt.
+        if proc.poll() is None:
+            _stop_group(proc, grace)
+        raise
+    finally:
+        # Bounded drain: EOF is immediate once every pipe holder is
+        # gone; a detached descendant holding a pipe only delays us
+        # by this bound, never indefinitely.
+        deadline = time.monotonic() + min(max(grace, 0.1), 1.0)
+        for reader in readers:
+            reader.join(timeout=max(0.0, deadline - time.monotonic()))
+        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+            if not reader.is_alive():
+                stream.close()
+    stdout = b"".join(chunks["stdout"]).decode("utf-8", errors="replace")
+    stderr = b"".join(chunks["stderr"]).decode("utf-8", errors="replace")
+    exit_code = proc.returncode if proc.returncode is not None else -1
+    return exit_code, stdout, stderr, timed_out
 
 
 # ---------------------------------------------------------------- graders
@@ -347,7 +415,20 @@ def render_report(summary: dict) -> str:
 
 
 def compare(a: dict, b: dict) -> str:
+    # Grading definitions change between suite versions (e.g. core
+    # v1 substring checks vs v2 whole-file equality), so a
+    # cross-version comparison would confound agent performance
+    # with grader strictness. Refuse it; rerun the reference agent
+    # on the same suite version for a like-for-like comparison.
+    key_a = (a.get("suite"), a.get("suite_version"))
+    key_b = (b.get("suite"), b.get("suite_version"))
+    if key_a != key_b:
+        raise ValueError(
+            f"cannot compare different suites/versions: "
+            f"{key_a[0]} v{key_a[1]} vs {key_b[0]} v{key_b[1]}; "
+            f"rerun both agents on the same suite version")
     lines = [f"# Eval comparison: {a['agent']} vs {b['agent']}", "",
+             f"Suite `{key_a[0]}` v{key_a[1]} (both runs).", "",
              "| Task | A pass | B pass |", "|---|---|---|"]
     for name in a["tasks"]:
         av, bv = a["tasks"][name], b["tasks"].get(name, {})
@@ -382,7 +463,10 @@ def main(argv=None) -> int:
     if args.cmd == "compare":
         a = json.loads(Path(args.a).read_text())
         b = json.loads(Path(args.b).read_text())
-        print(compare(a, b))
+        try:
+            print(compare(a, b))
+        except ValueError as exc:
+            parser.error(str(exc))
         return 0
 
     suite = json.loads(Path(args.suite).read_text())

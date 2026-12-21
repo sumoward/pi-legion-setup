@@ -13,7 +13,7 @@ SUITE = json.loads(
 
 class EvalHarnessTests(unittest.TestCase):
     def test_suite_is_versioned_with_graders(self):
-        self.assertEqual(SUITE["version"], 1)
+        self.assertEqual(SUITE["version"], 2)
         self.assertGreaterEqual(len(SUITE["tasks"]), 8)
         for task in SUITE["tasks"]:
             self.assertTrue(task["graders"], task["id"])
@@ -246,6 +246,131 @@ class EvalHarnessTests(unittest.TestCase):
             self.assertIn("timeout", result["detail"])
             pid = int((root / "child.pid").read_text())
             self.assert_process_dead(pid)
+
+    # -------------------------------------- Devin Review PR #24 round 2
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_timeout_bounded_when_detached_child_holds_pipe(self):
+        # A descendant in its own session escapes the group kill but
+        # inherits the capture pipes: run_process must still return
+        # near its deadline, not wait for pipe EOF.
+        import os
+        import signal
+        import tempfile
+        import time
+        from eval.harness import run_process
+        child = ("import os, time; "
+                 "open('child.pid', 'w').write(str(os.getpid())); "
+                 "time.sleep(10)")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+                  "start_new_session=True); "
+                  "print('spawned', flush=True); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            started = time.monotonic()
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", parent], cwd=root,
+                timeout=0.3, grace=0.3)
+            elapsed = time.monotonic() - started
+            self.assertTrue(timed_out)
+            self.assertIn("spawned", stdout)
+            self.assertLess(elapsed, 3.0,
+                            f"run_process took {elapsed:.2f}s")
+            pid = int((root / "child.pid").read_text())
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_partial_multibyte_output_does_not_abort(self):
+        import tempfile
+        from eval.harness import run_process
+        # Timeout cuts a 3-byte character after 2 bytes; also plain
+        # invalid bytes on a clean exit. Both decode with replacement.
+        script = ("import sys, time; "
+                  "sys.stdout.buffer.write(b'ok \\xe2\\x82'); "
+                  "sys.stdout.buffer.flush(); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", script], cwd=Path(tmp),
+                timeout=0.5, grace=0.5)
+            self.assertTrue(timed_out)
+            self.assertTrue(stdout.startswith("ok "), repr(stdout))
+            self.assertIn("\ufffd", stdout)
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c",
+                 "import sys; sys.stdout.buffer.write(b'\\xff\\xfe')"],
+                cwd=Path(tmp), timeout=10)
+            self.assertEqual(exit_code, 0)
+            self.assertFalse(timed_out)
+            self.assertIn("\ufffd", stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_keyboard_interrupt_stops_agent_group(self):
+        # Ctrl-C reaches the harness, not the agent's separate
+        # session: the harness must stop the group (also when the
+        # interrupt lands during the timeout grace wait) and
+        # re-raise instead of leaving the agent running.
+        import os
+        import signal
+        import subprocess
+        import tempfile
+        import time
+        repo = Path(__file__).resolve().parents[1]
+        for ignore_term, timeout, grace in ((False, 30, 1),
+                                            (True, 0.5, 30)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                agent = ("import os, signal, time; "
+                         + ("signal.signal(signal.SIGTERM, "
+                            "signal.SIG_IGN); " if ignore_term else "")
+                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                           "time.sleep(30)")
+                harness = (
+                    f"import sys; sys.path.insert(0, {str(repo)!r}); "
+                    "from pathlib import Path; "
+                    "from eval.harness import run_process; "
+                    f"run_process([sys.executable, '-c', {agent!r}], "
+                    f"cwd=Path({tmp!r}), timeout={timeout}, grace={grace})")
+                proc = subprocess.Popen([sys.executable, "-c", harness],
+                                        cwd=root,
+                                        stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+                try:
+                    pid_file = root / "agent.pid"
+                    for _ in range(100):
+                        if pid_file.exists():
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(pid_file.exists())
+                    agent_pid = int(pid_file.read_text())
+                    if ignore_term:
+                        time.sleep(1.0)  # inside the grace wait
+                    started = time.monotonic()
+                    proc.send_signal(signal.SIGINT)
+                    proc.communicate(timeout=10)
+                    self.assertLess(time.monotonic() - started, 8)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assert_process_dead(agent_pid)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
+    def test_compare_refuses_different_suite_versions(self):
+        traces = [run_trial(SUITE["tasks"][0], "lying", 1, None)]
+        current = summarise(SUITE, "lying", 1, traces)
+        self.assertEqual(current["suite_version"], 2)
+        baseline_v1 = dict(current, suite_version=1)
+        with self.assertRaises(ValueError):
+            compare(baseline_v1, current)
+        other_suite = dict(current, suite="pi-swarm-hard")
+        with self.assertRaises(ValueError):
+            compare(other_suite, current)
+        self.assertIn("pi-swarm-core", compare(current, current))
+
 
 
 if __name__ == "__main__":

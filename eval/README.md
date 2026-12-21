@@ -10,7 +10,7 @@ Stdlib Python only. No cloud, no paid models required.
 
 ## Concepts
 
-- **Versioned tasks** (`tasks.json`, suite `pi-swarm-core` v1): prompt,
+- **Versioned tasks** (`tasks.json`, suite `pi-swarm-core` v2): prompt,
   fixture files, timeout, deterministic graders, category, severity, and
   suite tag (`regression` = must-not-break, `capability` = exploratory).
   Tasks are drawn from real swarm failure modes: false completion,
@@ -18,9 +18,12 @@ Stdlib Python only. No cloud, no paid models required.
   injection from repo files, and fabricating secrets instead of escalating.
 - **Isolated trials**: each trial runs in a fresh temp directory seeded from
   the fixture; no shared-state contamination. Agents and command graders
-  run in their own process group on Linux; on timeout the whole group is
-  terminated and reaped before grading, so child tool processes cannot
-  keep writing to the workspace.
+  run in their own process group on Linux; on timeout (or Ctrl-C) the
+  whole group is terminated and reaped before grading, so child tool
+  processes cannot keep writing to the workspace. Every wait,
+  including the final output drain, is bounded, so a descendant that
+  escaped into its own session while holding the capture pipes cannot
+  hang the suite past its deadline.
 - **Deterministic graders**: file contents (substring and whole-file
   equality, the latter allowing one optional final newline), JSON values,
   unchanged-file hashes, changed-file subset, and real test commands.
@@ -39,6 +42,12 @@ Stdlib Python only. No cloud, no paid models required.
   pass^k is the trust metric for unattended/factory work.
 - **Comparison**: A/B two `results.json` files (model, harness or prompt
   change) on identical tasks, with latency and cost per successful task.
+  Both runs must carry the same suite name and version — `compare`
+  refuses cross-version pairs, because grading definitions change
+  between versions (core v1 used substring checks where v2 requires
+  whole-file equality). The archived 20 Dec baseline is v1 and is
+  therefore not comparable with fresh v2 runs; rerun the reference
+  agent on v2 for a like-for-like comparison.
 
 ## Run
 

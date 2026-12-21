@@ -237,7 +237,7 @@ def linked_git_mount(workspace):
 
 
 def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=(),
-            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None):
+            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None, socat=None):
     port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
@@ -256,9 +256,12 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
         pi = ["/usr/bin/bash", "-c", "if \"$@\"; then exit 0; else exit 65; fi", "verify", *verify]
         port = 0
     return [
-        bwrap, "--unshare-all", "--disable-userns", "--cap-drop", "ALL", "--new-session",
+        bwrap, "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--new-session",
         "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+        *(["--overlay-src", "/usr/bin", "--tmp-overlay", "/usr/bin",
+           "--ro-bind", str(socat), "/usr/bin/socat"]
+          if socat and str(socat) != "/usr/bin/socat" else []),
         "--ro-bind-try", "/lib", "/lib",
         "--ro-bind-try", "/lib64", "/lib64", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
         "--tmpfs", "/tmp", "--dir", "/home/pi", "--dir", "/home/pi/agent",
@@ -281,17 +284,21 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
 def local_dependencies():
     bwrap = shutil.which("bwrap", path="/usr/bin")
     socat = shutil.which("socat", path="/usr/bin")
+    if not socat:
+        user_socat = Path.home() / "bin/socat"
+        if user_socat.is_file() and os.access(user_socat, os.X_OK):
+            socat = str(user_socat)
     node = shutil.which("node")
     package = Path.home() / ".npm-global/lib/node_modules/@earendil-works/pi-coding-agent"
     if not all((bwrap, socat, node)) or not (package / "dist/cli.js").is_file():
         raise ValueError("install WSL bwrap, socat, Node and Pi under ~/.npm-global first")
-    return bwrap, Path(node).resolve(), package.resolve()
+    return bwrap, Path(node).resolve(), package.resolve(), Path(socat).resolve()
 
 
 def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None, verify=None,
            role="worker1", test_only=None):
     port, model = target(profile)
-    bwrap, node, package = local_dependencies()
+    bwrap, node, package, socat = local_dependencies()
     workspace = Path.cwd()
     resolved = [workspace, node, package]
     if any(p == Path("/mnt") or p.is_relative_to("/mnt") for p in resolved):
@@ -331,7 +338,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
             worker.start()
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
                            smoke, git_mount, system_prompt=prompt_path, lead_strict=lead_strict,
-                           prompt=prompt, budget=budget)
+                           prompt=prompt, budget=budget, socat=socat)
             try:
                 if prompt is not None:
                     exit_code = run_headless(argv, budget)
@@ -341,7 +348,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                         return TRANSIENT_TRANSPORT
                     if not exit_code and verify:
                         verify_argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config,
-                                              profile, False, git_mount, verify=verify)
+                                              profile, False, git_mount, verify=verify, socat=socat)
                         try:
                             verified = subprocess.run(verify_argv, timeout=TEST_TIMEOUT).returncode
                         except subprocess.TimeoutExpired:

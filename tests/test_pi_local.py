@@ -143,6 +143,7 @@ f.check("repeated tool failure");
                                 "/only/bridge", "/new/models.json", "basalt", False)
         boundary = args.index("--")
         self.assertIn("--unshare-all", args[:boundary])
+        self.assertIn("--unshare-user", args[:boundary])
         self.assertIn("--disable-userns", args[:boundary])
         self.assertIn("--clearenv", args[:boundary])
         self.assertNotIn("/mnt/c", args[:boundary])
@@ -157,6 +158,15 @@ f.check("repeated tool failure");
                                 "/only/bridge", "/new/models.json", "basalt", False)
         symlink = args.index("--symlink")
         self.assertEqual(args[symlink + 1:symlink + 3], ["usr/bin", "/bin"])
+
+    def test_user_socat_is_bound_over_usr_bin_socat(self):
+        args = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                "/only/bridge", "/new/models.json", "basalt", False,
+                                socat="/home/sumow/bin/socat")
+        idx = args.index("/home/sumow/bin/socat")
+        self.assertEqual(args[idx - 1:idx + 2],
+                         ["--ro-bind", "/home/sumow/bin/socat", "/usr/bin/socat"])
+        self.assertLess(idx, args.index("--"))
 
     def test_linked_worktree_mounts_only_absolute_common_metadata_read_only(self):
         with tempfile.TemporaryDirectory() as directory:

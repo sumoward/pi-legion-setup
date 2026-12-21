@@ -795,7 +795,7 @@ class EvalV2Tests(unittest.TestCase):
         self.assertIsNone(warmup_url("lying"))
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            payload = b'{"loaded": true}'
+            payload = b'{"loaded": true, "model": "qwen4"}'
             def do_POST(self):
                 self.rfile.read(int(self.headers.get('Content-Length', 0)))
                 self.send_response(200); self.end_headers()
@@ -814,6 +814,9 @@ class EvalV2Tests(unittest.TestCase):
             url = f"http://127.0.0.1:{server.server_port}/health"
             self.assertTrue(warmup("pi:basalt:qwen4", timeout=5,
                                    url=url)["ready"])
+            Handler.payload = b'{"loaded": true, "model": "other"}'
+            gate = warmup("pi:basalt:qwen4", timeout=3, url=url)
+            self.assertFalse(gate["ready"], gate)
             Handler.payload = b'{"loaded": false}'
             gate = warmup("pi:basalt:qwen4", timeout=3, url=url)
             self.assertFalse(gate["ready"])
@@ -972,6 +975,43 @@ class EvalV2Tests(unittest.TestCase):
         finally:
             server.shutdown(); server.server_close()
 
+    def test_warmup_sandbox_ollama_requires_exclusive_gpu_model(self):
+        import http.server
+        import json as jsonlib
+        from eval.harness import warmup
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            resident = [{"name": "qwen3.5:9b", "size_vram": 100}]
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b"{}")
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(jsonlib.dumps(
+                    {"models": Handler.resident}).encode())
+            def log_message(self, *a):
+                pass
+
+        server = self._fake_backend(Handler)
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/ps"
+            self.assertTrue(warmup("sandbox:ollama", timeout=5,
+                                   url=url)["ready"])
+            # CPU-only load: launcher rejects, so gate must too.
+            Handler.resident = [{"name": "qwen3.5:9b", "size_vram": 0}]
+            self.assertFalse(warmup("sandbox:ollama", timeout=2,
+                                    url=url)["ready"])
+            # Non-exclusive residency likewise.
+            Handler.resident = [{"name": "qwen3.5:9b", "size_vram": 100},
+                                {"name": "other", "size_vram": 100}]
+            self.assertFalse(warmup("sandbox:ollama", timeout=2,
+                                    url=url)["ready"])
+        finally:
+            server.shutdown(); server.server_close()
+
     def test_warmup_probes_health_after_slow_completion(self):
         # Cold load: the completion outlasts its budget, but the
         # model is loaded by then. The gate must probe /health
@@ -995,7 +1035,7 @@ class EvalV2Tests(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"loaded": true}')
+                self.wfile.write(b'{"loaded": true, "model": "qwen4"}')
             def log_message(self, *a):
                 pass
 

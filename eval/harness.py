@@ -559,12 +559,39 @@ def warmup(agent: str, timeout: float = 180.0,
             payload = _backend_json(
                 url, timeout=min(10.0, max(0.1, remaining)))
             if profile == "basalt":
-                ready = payload.get("loaded") is True
-                detail = "ready" if ready else f"loaded={payload.get('loaded')!r}"
+                # Loaded alone is not enough: a different resident
+                # model must not mask a failed load of the requested
+                # one (mirrors scripts/backend_profile.basalt_ready).
+                ready = (payload.get("loaded") is True
+                         and payload.get("model") == model)
+                if ready and agent.startswith("sandbox:"):
+                    # Mirror wsl/pi_local.verify_profile: the sandbox
+                    # launcher requires the only advertised model to
+                    # be the expected one.
+                    rows = _backend_json(
+                        base + "/v1/models",
+                        timeout=min(10.0, max(0.1, remaining))).get("data")
+                    ready = (isinstance(rows, list) and len(rows) == 1
+                             and isinstance(rows[0], dict)
+                             and rows[0].get("id") == model)
+                    detail = "ready" if ready else f"advertised={rows!r} want=[{model}]"
+                else:
+                    detail = "ready" if ready else (
+                        f"loaded={payload.get('loaded')!r} "
+                        f"model={payload.get('model')!r} want={model}")
             else:
-                names = [m.get("name") for m in payload.get("models", [])
-                         if isinstance(m, dict)]
-                ready = model in names or f"{model}:latest" in names
+                rows = [m for m in payload.get("models", [])
+                        if isinstance(m, dict)]
+                names = [m.get("name") for m in rows]
+                if agent.startswith("sandbox:"):
+                    # Mirror wsl/pi_local.verify_profile: exactly one
+                    # resident model, matching, GPU-resident.
+                    vram = rows[0].get("size_vram") if len(rows) == 1 else None
+                    ready = (len(rows) == 1
+                             and rows[0].get("name") == model
+                             and type(vram) is int and vram > 0)
+                else:
+                    ready = model in names or f"{model}:latest" in names
                 detail = "ready" if ready else f"resident={names} want={model}"
             if ready:
                 return {"url": url, "ready": True,

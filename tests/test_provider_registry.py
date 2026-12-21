@@ -84,6 +84,17 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertEqual(status["state"], "not-installed")
         self.assertTrue(status["configFound"])
 
+    def test_windows_executable_outside_path_counts_as_command(self):
+        provider = next(p for p in self.registry["providers"] if p["id"] == "opencode-free")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "opencode-cli.exe"
+            exe.write_text("", encoding="utf-8")
+            provider = dict(provider, windowsPaths=[str(exe)])
+            status = pr.provider_status(provider, which=lambda name: None, home=tmp)
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["commandFound"], str(exe))
+        self.assertFalse(status["configFound"])
+
     def test_cli_route_json(self):
         with tempfile.TemporaryDirectory():
             pass

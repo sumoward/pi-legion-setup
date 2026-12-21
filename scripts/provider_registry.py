@@ -40,8 +40,14 @@ def _command_found(provider, which=shutil.which):
     return next((name for name in names if name and which(name)), None)
 
 
-def _windows_found(provider):
-    return next((raw for raw in provider.get("windowsPaths") or [] if Path(raw).exists()), None)
+def _windows_found(provider, *, executable=None):
+    for raw in provider.get("windowsPaths") or []:
+        is_exe = raw.lower().endswith(".exe")
+        if executable is not None and is_exe != executable:
+            continue
+        if Path(raw).exists():
+            return raw
+    return None
 
 
 def _config_found(provider, home=None):
@@ -81,8 +87,8 @@ def provider_status(provider, *, environ=None, which=shutil.which, home=None,
                     probe=False, opener=urllib.request.urlopen):
     environ = os.environ if environ is None else environ
     auth = provider.get("auth") or {}
-    command = _command_found(provider, which)
-    config = _config_found(provider, home) or _windows_found(provider)
+    command = _command_found(provider, which) or _windows_found(provider, executable=True)
+    config = _config_found(provider, home) or _windows_found(provider, executable=False)
     env_present = bool(auth.get("env") and environ.get(auth["env"]))
     reachable = _probe(provider, opener) if probe else None
     if not provider.get("enabled", True):

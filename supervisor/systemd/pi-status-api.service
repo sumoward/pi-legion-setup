@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi Swarm T3 status API (read-only, loopback 8791)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/pi-legion-setup
+ExecStart=/usr/bin/python3 %h/code/pi-legion-setup/swarm-history/status.py --serve --host 127.0.0.1 --port 8791
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/pi-logs/status-api.log
+StandardError=append:%h/pi-logs/status-api.log
+
+[Install]
+WantedBy=default.target

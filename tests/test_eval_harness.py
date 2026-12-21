@@ -372,6 +372,62 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertIn("pi-swarm-core", compare(current, current))
 
 
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_launcher_exit_waits_for_worker_within_deadline(self):
+        # Launcher exits immediately; its worker writes the result
+        # 1.5s later, well within the task deadline. Grading must
+        # not race the worker.
+        task = {
+            "id": "worker-writes", "category": "test",
+            "suite": "regression", "prompt": "write hello",
+            "timeout": 30,
+            "fixture": {"agent.py": (
+                "import subprocess, sys\n"
+                "worker = ('import time; time.sleep(1.5); '"
+                "          'open(\"hello.txt\", \"w\")"
+                ".write(\"HELLO_SWARM\"); '"
+                "          'print(\"worker done\", flush=True)')\n"
+                "subprocess.Popen([sys.executable, '-c', worker])\n"
+                "print('launcher done', flush=True)\n")},
+            "graders": [{"type": "file_equals", "path": "hello.txt",
+                         "text": "HELLO_SWARM"}],
+        }
+        trace = run_trial(task, f"command:{sys.executable} agent.py {{prompt}}",
+                          1, None)
+        self.assertTrue(trace["passed"], trace)
+        self.assertFalse(trace["timed_out"], trace)
+        self.assertIn("worker done", trace["stdout_tail"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"),
+                         "process groups are POSIX-only")
+    def test_timeout_kills_term_ignoring_worker(self):
+        # Launcher accepts SIGTERM; its in-group worker ignores it.
+        # Cleanup must escalate to SIGKILL for the remaining group
+        # members before returning, not just reap the launcher.
+        import tempfile
+        import time
+        from eval.harness import run_process
+        worker = ("import os, signal, time; "
+                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                  "open('worker.pid', 'w').write(str(os.getpid())); "
+                  "time.sleep(30)")
+        parent = ("import subprocess, sys, time; "
+                  f"subprocess.Popen([sys.executable, '-c', {worker!r}]); "
+                  "print('spawned', flush=True); time.sleep(30)")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            started = time.monotonic()
+            exit_code, stdout, stderr, timed_out = run_process(
+                [sys.executable, "-c", parent], cwd=root,
+                timeout=0.5, grace=0.5)
+            elapsed = time.monotonic() - started
+            self.assertTrue(timed_out)
+            self.assertLess(elapsed, 4.0, f"took {elapsed:.2f}s")
+            pid = int((root / "worker.pid").read_text())
+            self.assert_process_dead(pid)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Swarm CLI proxy (CLIProxyAPI, loopback 8317, Basalt only)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/.local/opt/cli-proxy-api-8.1.35/cli-proxy-api -config %h/.config/pi-swarm/cli-proxy.yaml
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:%h/pi-logs/cli-proxy.log
+StandardError=append:%h/pi-logs/cli-proxy.log
+
+[Install]
+WantedBy=default.target

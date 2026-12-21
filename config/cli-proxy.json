@@ -1,0 +1,224 @@
+{
+    "budgets": {
+        "note": "Caps are a backstop, not permission: paid lanes also need explicit --allow-paid per run. Unknown price + USD cap = fail closed.",
+        "perDayTokens": null,
+        "perDayUsd": 5.0,
+        "perRunTokens": null,
+        "perRunUsd": 1.0
+    },
+    "lanes": [
+        {
+            "authType": "none",
+            "costClass": "local",
+            "enabled": true,
+            "id": "basalt-local",
+            "model": "qwen4",
+            "provider": "basalt",
+            "termsNote": "Own hardware, own model. Free/local first, always.",
+            "termsStatus": "allowed",
+            "transport": "proxy",
+            "upstream": "http://127.0.0.1:8080/v1"
+        },
+        {
+            "authType": "none",
+            "costClass": "local",
+            "enabled": true,
+            "id": "basalt-direct",
+            "model": "qwen4",
+            "provider": "basalt",
+            "termsNote": "Pi talks to Basalt directly; the no-proxy fallback.",
+            "termsStatus": "allowed",
+            "transport": "direct"
+        },
+        {
+            "authType": "none",
+            "costClass": "local",
+            "enabled": false,
+            "id": "ollama-local",
+            "model": "qwen3.5:9b",
+            "provider": "ollama",
+            "termsNote": "Rollback profile. Disabled: do not run heavy Ollama beside Basalt on 12 GB VRAM.",
+            "termsStatus": "allowed",
+            "transport": "proxy",
+            "upstream": "http://127.0.0.1:11434/v1"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "free",
+            "enabled": true,
+            "id": "opencode-free",
+            "model": "deepseek-v4.1-flash-free",
+            "provider": "opencode",
+            "termsNote": "External free agent, not a proxyable API lane. Select explicitly; mind privacy notes in provider registry.",
+            "termsStatus": "allowed",
+            "transport": "direct"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "subscription",
+            "enabled": true,
+            "id": "antigravity",
+            "model": "default",
+            "provider": "antigravity",
+            "termsNote": "Google terms (checked 2026-12-21): running unmodified agy -p / ACP as a subagent is permitted; using Antigravity OAuth credentials in third-party software or as a raw model proxy is prohibited. Direct lane only.",
+            "termsStatus": "direct-only",
+            "transport": "direct"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "subscription",
+            "enabled": true,
+            "id": "devin",
+            "model": "default",
+            "provider": "devin",
+            "termsNote": "Cognition: Devin is a compound AI system, no third-party LLM API keys and no custom endpoint. Nothing to proxy; PR-based handoff only.",
+            "termsStatus": "direct-only",
+            "transport": "direct"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "subscription",
+            "enabled": true,
+            "id": "claude-direct",
+            "model": "claude-code",
+            "provider": "anthropic",
+            "termsNote": "Anthropic (checked 2026-12-21): Claude subscription OAuth is for Claude Code / native Anthropic apps; routing it through third-party tools is not permitted. Use the genuine claude CLI direct, or the anthropic-api key lane via proxy.",
+            "termsStatus": "api-key-only",
+            "transport": "direct"
+        },
+        {
+            "authType": "subscription-oauth",
+            "costClass": "subscription",
+            "enabled": false,
+            "id": "codex-subscription",
+            "model": "codex",
+            "provider": "openai",
+            "termsNote": "No official mechanism found for third-party apps to bill a ChatGPT subscription; Codex OAuth reuse is undocumented. Blocked until Brian verifies terms; prefer openai-api key lane.",
+            "termsStatus": "unverified",
+            "transport": "direct"
+        },
+        {
+            "apiKeyEnv": "MOONSHOT_API_KEY",
+            "authType": "api-key",
+            "costClass": "paid",
+            "enabled": true,
+            "id": "kimi-api",
+            "inputUsdPerMTok": null,
+            "model": "kimi-k3.1-pro",
+            "outputUsdPerMTok": null,
+            "provider": "moonshot",
+            "termsNote": "Official Moonshot/Kimi API key lane (separate from Kimi membership/Kimi Code quota). Fill verified per-MTok prices before enabling spend; null prices fail closed under the USD cap.",
+            "termsStatus": "allowed",
+            "transport": "proxy"
+        },
+        {
+            "apiKeyEnv": "ANTHROPIC_API_KEY",
+            "authType": "api-key",
+            "costClass": "paid",
+            "enabled": false,
+            "id": "anthropic-api",
+            "inputUsdPerMTok": null,
+            "model": "claude-sonnet",
+            "outputUsdPerMTok": null,
+            "provider": "anthropic",
+            "termsNote": "The terms-compliant way to proxy Claude: Console API key, metered. Disabled until Brian approves signup/spend and prices are filled in.",
+            "termsStatus": "api-key-only",
+            "transport": "proxy"
+        },
+        {
+            "apiKeyEnv": "OPENAI_API_KEY",
+            "authType": "api-key",
+            "costClass": "paid",
+            "enabled": false,
+            "id": "openai-api",
+            "inputUsdPerMTok": null,
+            "model": "gpt",
+            "outputUsdPerMTok": null,
+            "provider": "openai",
+            "termsNote": "Metered API key lane. Disabled until Brian approves signup/spend and prices are filled in.",
+            "termsStatus": "api-key-only",
+            "transport": "proxy"
+        },
+        {
+            "apiKeyEnv": "GEMINI_API_KEY",
+            "authType": "api-key",
+            "costClass": "paid",
+            "enabled": false,
+            "id": "gemini-api",
+            "inputUsdPerMTok": null,
+            "model": "gemini",
+            "outputUsdPerMTok": null,
+            "provider": "google",
+            "termsNote": "Google AI Studio / Gemini API key is the sanctioned route into third-party tools; Antigravity/Gemini CLI subscription OAuth is not. Disabled until approved.",
+            "termsStatus": "api-key-only",
+            "transport": "proxy"
+        }
+    ],
+    "proxy": {
+        "enabled": true,
+        "host": "127.0.0.1",
+        "note": "CLIProxyAPI (MIT) on loopback only. Optional: direct lanes work without it. Kill switch: PI_SWARM_PROXY_DISABLED=1.",
+        "port": 8317
+    },
+    "rules": {
+        "architect": {
+            "description": "Strongest reasoning: local first, paid escalation explicit.",
+            "lanes": [
+                "basalt-local",
+                "kimi-api",
+                "anthropic-api"
+            ]
+        },
+        "default": {
+            "description": "Free/local first; paid Kimi only as explicit escalation.",
+            "lanes": [
+                "basalt-local",
+                "basalt-direct",
+                "opencode-free",
+                "kimi-api"
+            ]
+        },
+        "lead": {
+            "description": "Lead may use included Antigravity direct, then paid Kimi if allowed.",
+            "lanes": [
+                "basalt-local",
+                "opencode-free",
+                "antigravity",
+                "kimi-api"
+            ]
+        },
+        "local-only": {
+            "description": "Private/offline: no proxy, no cloud, no exceptions.",
+            "lanes": [
+                "basalt-direct"
+            ]
+        },
+        "reviewer": {
+            "description": "Cross-lab review, free first; Devin included lane explicit.",
+            "lanes": [
+                "opencode-free",
+                "basalt-local",
+                "antigravity",
+                "devin",
+                "kimi-api"
+            ]
+        },
+        "worker": {
+            "description": "Implementation workers stay local/free by default.",
+            "lanes": [
+                "basalt-local",
+                "basalt-direct",
+                "opencode-free",
+                "kimi-api"
+            ]
+        },
+        "worker:docs": {
+            "description": "Docs work never escalates to paid.",
+            "lanes": [
+                "basalt-local",
+                "basalt-direct"
+            ]
+        }
+    },
+    "version": 1
+}

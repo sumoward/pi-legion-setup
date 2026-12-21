@@ -1,0 +1,15 @@
+# Herdr theme sync: FT tokens for the Herdr view-wall.
+# Copy the [theme] table into your Herdr config.toml and keep
+# theme sync on so panel, bar and Herdr match. Exact Herdr theme keys are
+# UNVERIFIED until checked against the installed Herdr on the Dell/Legion;
+# values below are the FT tokens, key names may need adjusting there.
+[theme]
+name = "financial-times"
+background = "#fff1e5"
+surface = "#fff7ef"
+foreground = "#33302e"
+muted = "#66605c"
+accent = "#0d7680"
+urgent = "#990f3d"
+warning = "#b35c00"
+border = "#ccc1b7"

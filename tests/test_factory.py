@@ -262,3 +262,22 @@ class Factory(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SiblingReconcileTests(unittest.TestCase):
+    def test_cost_breach_sibling_can_reconcile_and_resume(self):
+        state = factory.empty_state()
+        lead = {"provider": "x", "model": "y", "classification": "paid",
+                "estimatedCostUsd": 1}
+        factory.plan_run(state, [{"title": "Alpha widget", "ownership": ["a/"]},
+                                 {"title": "Beta widget", "ownership": ["b/"]}],
+                         lead=lead, run_cost_cap_usd=5, daily_cost_cap_usd=5)
+        factory.start_feature(state, "alpha-widget")
+        factory.start_feature(state, "beta-widget")
+        factory.complete_feature(state, "alpha-widget", cost_usd=6.0)
+        beta = factory._feature(state, "beta-widget")
+        self.assertEqual(beta["state"], "blocked")
+        # Reconcile in-flight sibling cost/result despite halt.
+        factory.complete_feature(state, "beta-widget", cost_usd=0.25)
+        self.assertEqual(beta["state"], "eval")
+        self.assertEqual(beta["costUsd"], 0.25)

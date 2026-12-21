@@ -371,6 +371,7 @@ def record_cost(state, feature_id, cost_usd, today=None):
         state["killReason"] = f"cost cap breached: {', '.join(breached)}"
         for other in state["features"]:
             if other["state"] in ("running", "eval"):
+                other["haltedFrom"] = other["state"]
                 _transition(other, "blocked", state["killReason"])
     return feature
 
@@ -378,7 +379,14 @@ def record_cost(state, feature_id, cost_usd, today=None):
 def complete_feature(state, feature_id, *, pr_url="", cost_usd=None,
                      today=None):
     feature = _feature(state, feature_id)
-    if feature["state"] != "running":
+    # In-flight work halted by a cost breach/kill switch can still be
+    # reconciled (result + actual cost recorded) without dispatching
+    # new work; eval gate still applies afterwards.
+    reconciling = (feature["state"] == "blocked"
+                   and feature.get("haltedFrom") == "running")
+    if reconciling:
+        feature.pop("haltedFrom", None)
+    elif feature["state"] != "running":
         raise ValueError(f"feature is {feature['state']}, not running")
     if pr_url and not re.fullmatch(
             r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", pr_url):
@@ -387,6 +395,11 @@ def complete_feature(state, feature_id, *, pr_url="", cost_usd=None,
     _transition(feature, "eval", "build complete; awaiting eval gate")
     if cost_usd is not None:
         record_cost(state, feature_id, cost_usd, today=today)
+    if reconciling and feature["state"] == "blocked":
+        # Recording the reconciled cost re-tripped the halt; the
+        # feature itself is done building, so it awaits eval.
+        feature.pop("haltedFrom", None)
+        _transition(feature, "eval", "reconciled after halt; awaiting eval")
     return feature
 
 
@@ -461,7 +474,8 @@ def kill(state, reason=""):
     state["killSwitch"] = True
     state["killReason"] = str(reason or "manual kill switch")[:200]
     for feature in state["features"]:
-        if feature["state"] == "running":
+        if feature["state"] in ("running", "eval"):
+            feature["haltedFrom"] = feature["state"]
             _transition(feature, "blocked", f"kill switch: {state['killReason']}")
     return state
 
@@ -469,6 +483,10 @@ def kill(state, reason=""):
 def resume(state):
     state["killSwitch"] = False
     state["killReason"] = ""
+    for feature in state["features"]:
+        if feature["state"] == "blocked" and feature.get("haltedFrom"):
+            prior = feature.pop("haltedFrom")
+            _transition(feature, prior, "resumed after halt")
     return state
 
 

@@ -1,0 +1,28 @@
+{
+  "name": "Financial Times",
+  "author": "Brian Ward",
+  "license": "MIT",
+  "description": "FT look as a proper Omarchy theme: salmon paper, ink, claret/teal, serif display. Plugin QML carries these tokens only.",
+  "tokens": {
+    "paper": "#fff1e5",
+    "card": "#fff7ef",
+    "ink": "#33302e",
+    "muted": "#66605c",
+    "claret": "#990f3d",
+    "teal": "#0d7680",
+    "rule": "#ccc1b7",
+    "warning": "#b35c00"
+  },
+  "fonts": {
+    "display": "Georgia",
+    "body": "system sans"
+  },
+  "status": {
+    "idle": "#66605c",
+    "running": "#0d7680",
+    "blocked": "#990f3d",
+    "queued": "#b35c00",
+    "prReady": "#0d7680"
+  },
+  "note": "Token file is the source of truth. Mapping onto a full Omarchy theme directory is UNVERIFIED until applied on the Dell; do not claim a one-click theme install yet."
+}

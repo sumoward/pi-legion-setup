@@ -1,0 +1,45 @@
+{
+  "menu": [
+    {
+      "label": "Pi Swarm panel",
+      "verb": "panel",
+      "command": "omarchy-pi-swarm panel"
+    },
+    {
+      "label": "Pi Swarm dashboard",
+      "verb": "dashboard",
+      "command": "omarchy-pi-swarm dashboard"
+    },
+    {
+      "label": "Pi Swarm workspace",
+      "verb": "workspace",
+      "command": "omarchy-pi-swarm workspace"
+    },
+    {
+      "label": "Pi Swarm status",
+      "verb": "status",
+      "command": "omarchy-pi-swarm status"
+    },
+    {
+      "label": "Pi Swarm queue",
+      "verb": "queue",
+      "command": "omarchy-pi-swarm queue"
+    },
+    {
+      "label": "Pi Swarm blocked",
+      "verb": "blocked",
+      "command": "omarchy-pi-swarm blocked"
+    },
+    {
+      "label": "Pi Swarm PR-ready",
+      "verb": "pr-ready",
+      "command": "omarchy-pi-swarm pr-ready"
+    },
+    {
+      "label": "Pi Swarm handoffs",
+      "verb": "handoffs",
+      "command": "omarchy-pi-swarm handoffs"
+    }
+  ],
+  "note": "Menu entries only name CLI verbs (parity-tested). Wire into the Omarchy menu / walker on the Dell; exact menu registration is UNVERIFIED until checked there."
+}

@@ -281,3 +281,14 @@ class SiblingReconcileTests(unittest.TestCase):
         factory.complete_feature(state, "beta-widget", cost_usd=0.25)
         self.assertEqual(beta["state"], "eval")
         self.assertEqual(beta["costUsd"], 0.25)
+
+    def test_failed_eval_stays_blocked_after_resume(self):
+        state = factory.empty_state()
+        factory.plan_run(state, [{"title": "Alpha widget", "ownership": ["a/"]},
+                                 {"title": "Beta widget", "ownership": ["b/"]}])
+        factory.start_feature(state, "alpha-widget")
+        factory.complete_feature(state, "alpha-widget", cost_usd=0)
+        factory.kill(state, "stop")
+        factory.record_eval(state, "alpha-widget", passed=7, total=8)
+        factory.resume(state)
+        self.assertEqual(factory._feature(state, "alpha-widget")["state"], "blocked")

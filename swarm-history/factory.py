@@ -420,8 +420,11 @@ def eval_gate(feature, *, max_false_completion_rate=0.0):
 def record_eval(state, feature_id, *, passed, total, critical_failures=0,
                 false_completion_rate=0.0):
     feature = _feature(state, feature_id)
+    if feature["state"] == "blocked" and feature.get("haltedFrom") == "running":
+        raise ValueError("feature halted during build; complete it first")
     if feature["state"] not in ("eval", "blocked"):
         raise ValueError(f"feature is {feature['state']}, not awaiting eval")
+    feature.pop("haltedFrom", None)
     for name, value in (("passed", passed), ("total", total),
                         ("critical_failures", critical_failures)):
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:

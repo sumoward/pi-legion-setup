@@ -22,7 +22,7 @@ class SwarmCliTests(unittest.TestCase):
         rc, output, _ = self.call(["--json"], run=run)
         self.assertEqual(rc, 0)
         self.assertEqual(set(json.loads(output)["groups"]),
-                         {"wall", "job", "herdr", "backend", "scheduler", "doctor", "hotkeys"})
+                         {"wall", "job", "herdr", "backend", "scheduler", "doctor", "providers", "hotkeys"})
         rc, output, _ = self.call(["wall", "--json"], run=run)
         self.assertEqual(rc, 0)
         self.assertEqual(set(json.loads(output)["groups"]), {"wall"})

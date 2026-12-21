@@ -80,6 +80,14 @@ class EgressTests(unittest.TestCase):
         self.assertTrue(sp.check_egress("http://127.0.0.1:8080/v1", allow).allowed)
         self.assertFalse(sp.check_egress("http://127.0.0.1:9999/", allow).allowed)
 
+    def test_ipv6_loopback_allowlist(self):
+        for host in ("::1", "[::1]", "0:0:0:0:0:0:0:1"):
+            allow = [{"host": host, "schemes": ["http"], "ports": [8080]}]
+            self.assertTrue(sp.check_egress("http://[::1]:8080/v1", allow).allowed, host)
+            self.assertFalse(sp.check_egress("http://[::1]:9999/", allow).allowed, host)
+        with self.assertRaises(ValueError):
+            sp.EgressRule.parse({"host": "::g"})
+
     def test_credentials_and_bad_urls_denied(self):
         allow = ["example.com"]
         self.assertFalse(sp.check_egress("https://user:pass@example.com/", allow).allowed)
@@ -168,6 +176,14 @@ class PolicyAndHelpersTests(unittest.TestCase):
         self.assertEqual(sp.main(["check-egress", "https://example.com"]), 2)
         self.assertEqual(sp.main(["decide", "merge_pr"]), 2)
         self.assertEqual(sp.main(["decide", "bogus", "--autonomy", "yolo"]), 1)
+        # Usage errors exit 1, never 2 (reserved for policy denial).
+        for argv in (["check-egress"], ["--bogus"], ["check-read", "--bogus"]):
+            with self.assertRaises(SystemExit) as ctx:
+                sp.main(argv)
+            self.assertEqual(ctx.exception.code, 1, argv)
+        with self.assertRaises(SystemExit) as ctx:
+            sp.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
 
 
 if __name__ == "__main__":

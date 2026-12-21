@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import ipaddress
 import json
 import re
 import sys
@@ -234,7 +235,14 @@ class EgressRule:
         if not isinstance(raw, dict) or set(raw) - {"host", "schemes", "ports"}:
             raise ValueError(f"invalid egress rule: {raw!r}")
         host = str(raw.get("host", "")).strip().lower().rstrip(".")
-        if not host or "/" in host or ":" in host or "@" in host:
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        if ":" in host:  # IPv6 literal, normalised so rule/URL forms match
+            try:
+                host = ipaddress.IPv6Address(host).compressed
+            except ValueError:
+                raise ValueError(f"invalid egress host: {host!r}") from None
+        if not host or "/" in host or "@" in host:
             raise ValueError(f"invalid egress host: {host!r}")
         if host.startswith("*."):
             if len(host) <= 2 or "*" in host[2:]:
@@ -271,6 +279,11 @@ def check_egress(url, allowlist=()):
     if parsed.username or parsed.password:
         return Decision(False, False, "credentials in egress URL are denied")
     host = parsed.hostname.lower().rstrip(".")
+    if ":" in host:
+        try:
+            host = ipaddress.IPv6Address(host).compressed
+        except ValueError:
+            return Decision(False, False, "invalid IPv6 host in egress URL")
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
@@ -374,10 +387,18 @@ def default_policy(workspace_root=None):
     return SandboxPolicy(allowed_read_roots=roots)
 
 
+class _Parser(argparse.ArgumentParser):
+    """Usage errors exit 1; exit 2 is reserved for policy denial."""
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = _Parser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd", required=True,
+                                parser_class=_Parser)
     p = sub.add_parser("check-read"); p.add_argument("path")
     p.add_argument("--root", action="append", default=[])
     p = sub.add_parser("check-egress"); p.add_argument("url")

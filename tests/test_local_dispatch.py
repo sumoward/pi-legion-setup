@@ -100,7 +100,7 @@ esac
         commands = self.calls.read_text().splitlines()
         check = commands.index("runner basalt --check")
         launches = [i for i, line in enumerate(commands) if "--system-prompt-file" in line]
-        self.assertEqual(len(launches), 3)
+        self.assertEqual(len(launches), 4)  # lead + 3 workers
         self.assertTrue(all(i > check and str(self.runner) in commands[i] for i in launches))
         self.assertIn("--lead-strict", commands[launches[0]])
         self.assertNotIn("--lead-strict", commands[launches[1]])

@@ -195,6 +195,17 @@ class T(unittest.TestCase):
         out = voice.dispatch('hello worker3', 'worker3', dry_run=True)
         self.assertEqual((out['backend'], out['pane_id']), ('tmux', '%5'))
 
+    def test_tmux_launcher_provisions_worker3(self):
+        # The tmux fallback must actually create the worker3 pane the
+        # voice page offers (Devin PR #56): default WORKER_COUNT=3.
+        script = (Path(__file__).parents[1] / 'wsl' / 'pi-swarm.sh').read_text()
+        create = script.split('create_wall_session()', 1)[1].split(
+            'respawn_wall_in_place()', 1)[0]
+        self.assertIn('WORKER_COUNT" -ge 3', create)
+        self.assertIn('@pi_role "worker3"', create)
+        self.assertIn('pane_launch_cmd worker3', create)
+        self.assertIn('WORKER3_MODEL', create)
+
     def test_page_labels_fallback(self):
         self.assertIn('Win+H', voice.PAGE)
         self.assertIn('getUserMedia', voice.PAGE)

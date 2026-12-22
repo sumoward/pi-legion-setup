@@ -1,5 +1,6 @@
 """Launch a fresh Pi Free Mode session with only the selected Legion backend reachable."""
 import argparse
+from collections import deque
 import fcntl
 import fnmatch
 import http.client
@@ -248,6 +249,101 @@ def _is_denied_name(name):
     return any(fnmatch.fnmatchcase(lowered, glob) for glob in _DENY_BASENAME_GLOBS)
 
 
+# Sandbox mount layout from sandbox(), for resolving denied symlinks the
+# way the sandbox itself will: the worktree is bound at /workspace, /tmp
+# and /home/pi are fresh, and only the listed roots exist. Children of
+# the fresh mounts are enumerated; /usr, /lib and /lib64 are host-backed.
+_SANDBOX_ROOTS = frozenset({
+    "workspace", "usr", "bin", "lib", "lib64", "etc", "tmp", "home",
+    "pi-package", "pi-node", "bridge", "proc", "dev",
+})
+_SANDBOX_CHILDREN = {
+    ("tmp",): frozenset(),
+    ("home",): frozenset({"pi"}),
+    ("home", "pi"): frozenset({"agent", "role.txt", "role-limits.mjs"}),
+    ("home", "pi", "agent"): frozenset({"models.json"}),
+    ("etc",): frozenset({"ld.so.cache"}),
+    ("pi-node",): frozenset({"node"}),
+    ("bridge",): frozenset({"backend.sock"}),
+}
+_SANDBOX_FILES = frozenset({
+    ("etc", "ld.so.cache"), ("pi-node", "node"), ("bridge", "backend.sock"),
+    ("home", "pi", "role.txt"), ("home", "pi", "role-limits.mjs"),
+    ("home", "pi", "agent", "models.json"),
+})
+
+
+def _sandbox_link_parts(workspace, entry):
+    """Resolve a denied top-level symlink against the sandbox mount layout.
+
+    Returns the workspace-relative path parts the link reaches inside the
+    sandbox, or None when it does not confidently reach a workspace path.
+
+    Host resolution is the wrong test: an absolute link storing the host
+    worktree path (``.docker -> /tmp/my-worktree/build/docker``) resolves
+    inside the workspace on the host, but inside the sandbox that path is
+    unmounted -- the worktree sits at /workspace and /tmp is fresh -- so
+    the link dangles and masking /workspace/build/docker would only hide
+    an allowed directory from direct reads. Relative links and links
+    written for the sandbox view (``/workspace/...``) do reach their
+    target, as do chains through workspace links, so those destinations
+    are masked. Anything leaving the modelled mounts is treated as
+    dangling: masking on a guess hides allowed files, while an unmasked
+    target that is directly readable anyway leaks nothing extra.
+    """
+    current = []  # resolved sandbox-absolute prefix, as path parts
+    pending = deque(["workspace", entry.name])
+    follows = 0
+    while pending:
+        part = pending.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if current:
+                current.pop()
+            continue
+        parent = tuple(current)
+        current.append(part)
+        if not parent:
+            if part not in _SANDBOX_ROOTS:
+                return None
+            if part == "bin":  # sandbox() symlinks /bin to usr/bin
+                current = ["usr", "bin"]
+            continue
+        if current[0] == "workspace":
+            host = workspace.joinpath(*current[1:])
+        elif current[0] in ("usr", "lib", "lib64"):
+            host = Path("/", *current)
+        else:
+            known = _SANDBOX_CHILDREN.get(parent)
+            if known is None or part not in known:
+                return None  # fresh or unmodelled mount: path dangles
+            if pending and tuple(current) in _SANDBOX_FILES:
+                return None  # a file cannot be traversed, even via ".."
+            continue
+        try:
+            mode = host.lstat().st_mode
+        except OSError:
+            return None  # missing component: dangling, ".." cannot revive it
+        if stat.S_ISLNK(mode):
+            follows += 1
+            if follows > 40:  # kernel symlink limit; ELOOP reads nothing
+                return None
+            try:
+                target = os.readlink(host)
+            except OSError:
+                return None
+            current.pop()
+            if os.path.isabs(target):
+                current = []
+            pending.extendleft(reversed(target.split("/")))
+        elif pending and not stat.S_ISDIR(mode):
+            return None  # a file cannot be traversed, even via ".."
+    if len(current) < 2 or current[0] != "workspace":
+        return None  # workspace itself or outside it: nothing to mask
+    return current[1:]
+
+
 def _mask_destination(workspace, workspace_resolved, entry):
     """Return (in-sandbox destination, is_dir) to mask for a denied entry,
     or None when no mount is needed or safe.
@@ -255,36 +351,19 @@ def _mask_destination(workspace, workspace_resolved, entry):
     Bubblewrap follows destination symlinks while setting up a bind mount,
     so mounting over a symlink either aborts startup (target not mounted in
     the sandbox) or masks whatever unchecked path the link points at. A
-    denied symlink is therefore never mounted through: if its resolved
-    target lives inside the workspace, that validated destination is masked
-    instead (reading through the link then sees the mask); otherwise the
-    link dangles inside the sandbox -- its target is not mounted there --
-    and needs no mask.
+    denied symlink is therefore never mounted through: if the link reaches
+    a workspace path inside the sandbox (see _sandbox_link_parts), that
+    validated destination is masked instead (reading through the link then
+    sees the mask); otherwise the link dangles inside the sandbox and
+    needs no mask, and its would-be target stays directly readable.
     """
     if not entry.is_symlink():
         return f"/workspace/{entry.name}", entry.is_dir()
-    try:
-        resolved = entry.resolve(strict=False)
-    except (OSError, RuntimeError):
+    parts = _sandbox_link_parts(workspace, entry)
+    if parts is None:
         return None
-    if resolved == workspace_resolved:
-        return None  # the workspace itself; masks on its real paths still apply
-    if not resolved.is_relative_to(workspace_resolved):
-        # Absolute links written for the sandbox view (e.g. /workspace/x)
-        # dangle on the host but resolve inside; validate that destination.
-        target = os.readlink(entry)
-        if target.startswith("/workspace/"):
-            candidate = (workspace / target[len("/workspace/"):]).resolve(strict=False)
-            if candidate != workspace_resolved and candidate.is_relative_to(workspace_resolved):
-                resolved = candidate
-            else:
-                return None
-        else:
-            return None
-    if not resolved.exists():
-        return None  # dangling inside the sandbox too; nothing to mask
-    relative = resolved.relative_to(workspace_resolved).as_posix()
-    return f"/workspace/{relative}", resolved.is_dir()
+    resolved = workspace_resolved.joinpath(*parts)
+    return "/workspace/" + "/".join(parts), resolved.is_dir()
 
 
 def workspace_mask_args(workspace, mask_file):

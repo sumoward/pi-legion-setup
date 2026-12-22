@@ -92,9 +92,13 @@ lines at an existing boundary:
    private temp directory — not `/dev/null`, which bubblewrap's nodev
    binds make unreadable (`EACCES`) instead of empty. Denied symlinks are
    never mounted through (bubblewrap follows destination links and aborts
-   when the target is unmounted): a link whose resolved target is inside
-   the workspace masks that validated destination, and a link to anywhere
-   else dangles inside the sandbox, where its target is not mounted. The existing mount set already excludes the host Pi agent
+   when the target is unmounted): links are resolved against the sandbox
+   mount layout, not the host's, and only a link that reaches a workspace
+   path there (relative, `/workspace/...`, or a chain of those) masks that
+   validated destination. A link storing the host worktree path dangles
+   inside the sandbox — the worktree is bound at `/workspace` and `/tmp`
+   is fresh — so it gets no mask and its allowed target stays directly
+   readable instead of being hidden. The existing mount set already excludes the host Pi agent
    directory; masks are defence-in-depth for anything else mounted. Still
    open at this boundary: `scrub_env(os.environ)` at spawn and
    `policy.decide(...)` gating of push/merge/egress actions.

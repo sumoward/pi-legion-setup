@@ -247,6 +247,40 @@ f.check("repeated tool failure");
                              ["--tmpfs", "/workspace/realdir",
                               "--ro-bind", "/private/empty-mask", "/workspace/config.txt"])
 
+    def test_workspace_mask_args_resolve_links_in_sandbox_layout(self):
+        # A denied link storing the host worktree path dangles inside the
+        # sandbox (worktree bound at /workspace, fresh /tmp), so its allowed
+        # target must stay directly readable; only links that reach a
+        # workspace path in the sandbox layout mask that destination.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def tree(name):
+                workspace = root / name
+                (workspace / "build" / "docker").mkdir(parents=True)
+                (workspace / "build" / "docker" / "Dockerfile").write_text("FROM scratch")
+                (workspace / "config.txt").write_text("TOKEN=real")
+                return workspace
+
+            dangling = tree("tree")
+            (dangling / ".docker").symlink_to(dangling / "build" / "docker")
+            (dangling / "credentials").symlink_to(dangling / "config.txt")
+            (dangling / ".kube").symlink_to("../tree/build/docker")
+            (dangling / "sub").mkdir()
+            (dangling / "sub" / "link").symlink_to(dangling / "config.txt")
+            (dangling / ".env").symlink_to("sub/link")
+            self.assertEqual(pi_local.workspace_mask_args(dangling, "/private/empty-mask"), [])
+
+            reachable = tree("reachable")
+            (reachable / ".docker").symlink_to("/workspace/build/docker")
+            (reachable / ".kube").symlink_to("../workspace/build/docker")
+            (reachable / "sub").mkdir()
+            (reachable / "sub" / "link").symlink_to("/workspace/config.txt")
+            (reachable / "credentials").symlink_to("sub/link")
+            self.assertEqual(pi_local.workspace_mask_args(reachable, "/private/empty-mask"),
+                             ["--tmpfs", "/workspace/build/docker",
+                              "--ro-bind", "/private/empty-mask", "/workspace/config.txt"])
+
     def test_masked_files_read_empty_and_env_symlink_does_not_block_bwrap(self):
         bwrap = shutil.which("bwrap", path="/usr/bin")
         if not bwrap:
@@ -264,6 +298,10 @@ f.check("repeated tool failure");
             (workspace / "credentials").symlink_to("config.txt")
             (workspace / ".docker").mkdir()
             (workspace / ".docker" / "config.json").write_text("{}")
+            (workspace / "build" / "docker").mkdir(parents=True)
+            (workspace / "build" / "docker" / "Dockerfile").write_text("FROM scratch")
+            # Absolute host path: dangles in the sandbox, target stays visible.
+            (workspace / ".kube").symlink_to(workspace / "build" / "docker")
             mask_file = root / "empty-mask"
             mask_file.write_bytes(b"")
             masks = pi_local.workspace_mask_args(workspace, mask_file)
@@ -273,6 +311,13 @@ f.check("repeated tool failure");
                 "assert open('/workspace/.env.dist').read() == 'TOKEN=template'\n"
                 "assert open('/workspace/config.txt').read() == ''\n"
                 "assert os.listdir('/workspace/.docker') == []\n"
+                "assert open('/workspace/build/docker/Dockerfile').read() == 'FROM scratch'\n"
+                "try:\n"
+                "    os.listdir('/workspace/.kube')\n"
+                "except OSError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('host-path link resolved in sandbox')\n"
                 "try:\n"
                 "    open('/workspace/.env.local').read()\n"
                 "except OSError:\n"

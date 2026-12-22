@@ -106,7 +106,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                 elif self.path == '/api/voice/dispatch':
                     req = json.loads(raw.decode() or '{}')
                     self.send_json(voice.dispatch(
-                        req.get('text', ''), req.get('target', 'lead'),
+                        req.get('text', ''), req.get('target', voice.DEFAULT_TARGET),
                         bool(req.get('dry_run'))))
                 else:
                     self.send_response(404); self.end_headers()

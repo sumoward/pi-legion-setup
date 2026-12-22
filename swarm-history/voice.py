@@ -23,6 +23,7 @@ import uuid
 
 WHISPER_PORTS = (8765, 8766)  # GPU service, then CPU fallback
 TARGETS = ("lead", "worker1", "worker2", "worker3", "shell")
+DEFAULT_TARGET = "worker3"
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 HERDR_WORKSPACE_LABEL = "pi-swarm"
 
@@ -217,7 +218,7 @@ def resolve_dispatch_target(target):
         f"tmux session '{session}:wall' has no such role")
 
 
-def dispatch(text, target="lead", dry_run=False):
+def dispatch(text, target=DEFAULT_TARGET, dry_run=False):
     """Send transcript to a swarm pane; dry_run resolves but sends nothing.
 
     Always reports the backend and pane that received (or would
@@ -263,45 +264,80 @@ def dispatch(text, target="lead", dry_run=False):
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
 <title>Pi Swarm Voice (local)</title>
 <style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0;padding:28px}
-h1{margin:0 0 4px}.sub{color:#0d7680;margin-bottom:20px}
+h1{margin:0 0 4px}.sub{color:#0d7680;margin-bottom:20px;max-width:760px}
 button{font:inherit;padding:12px 22px;margin:4px;cursor:pointer;border:2px solid #990f3d;background:#990f3d;color:#fff}
 button.secondary{background:#fff8f0;color:#33302e;border-color:#0d7680}
 button:disabled{opacity:.5;cursor:default}
-textarea{width:100%;max-width:760px;height:110px;font:inherit;padding:10px;background:#fff8f0}
+textarea{width:100%;max-width:760px;height:110px;font:inherit;padding:10px;background:#fff8f0;box-sizing:border-box}
 #status{margin:14px 0;padding:10px 14px;border-left:3px solid #0d7680;background:#fff8f0;max-width:760px}
-#status.err{border-color:#990f3d}select{font:inherit;padding:8px}</style></head><body>
-<h1>Pi Swarm Voice</h1>
+#status.err{border-color:#990f3d}
+#state{display:inline-block;padding:3px 10px;border:1px solid #0d7680;border-radius:999px;color:#0d7680;font-size:14px;margin-left:8px;vertical-align:middle}
+#state.recording,#state.sending,#state.transcribing{border-color:#990f3d;color:#990f3d;font-weight:bold}
+#state.sent{border-color:#0d7680;background:#0d7680;color:#fff;font-weight:bold}
+#state.failed{border-color:#990f3d;background:#990f3d;color:#fff;font-weight:bold}
+#confirm{display:none;margin:14px 0;padding:14px 16px;border:2px solid #0d7680;background:#e6f2f2;max-width:760px;font-size:18px}
+#confirm.show{display:block}
+#whisper{color:#666;font-size:14px;margin:6px 0}
+#logwrap{max-width:760px;margin-top:22px}
+#log{background:#fff8f0;border:1px solid #d8c8b8;padding:10px 14px 10px 34px;max-height:260px;overflow:auto;font-size:14px}
+#log li{margin:4px 0}#log .t{color:#666;font-variant-numeric:tabular-nums}
+#log li.err{color:#990f3d;font-weight:bold}
+select{font:inherit;padding:8px}</style></head><body>
+<h1>Pi Swarm Voice <span id=state>idle</span></h1>
 <div class=sub>Local page on the Legion — outside the Muse frame, so Chrome can use the microphone.
-Audio goes only to local Whisper on this machine and is not stored.</div>
+Audio goes only to local Whisper on this machine and is not stored.
+Replies appear in the swarm pane you send to; this page does not receive replies.</div>
 <div id=status>Checking Whisper…</div>
+<div id=confirm role=status aria-live=polite></div>
 <button id=rec>● Record</button>
 <button id=stop class=secondary disabled>■ Stop &amp; transcribe</button>
+<div id=whisper></div>
 <p><textarea id=text placeholder="Transcript appears here. You can also click here and dictate with Win+H, or type."></textarea></p>
 <label>Send to <select id=target><option>lead</option><option>worker1</option>
-<option>worker2</option><option>worker3</option><option>shell</option></select></label>
+<option>worker2</option><option selected>worker3</option><option>shell</option></select></label>
 <button id=send>Send to swarm</button>
 <button id=dry class=secondary>Dry-run check</button>
+<div id=logwrap><h2>Activity log</h2><ol id=log aria-live=polite></ol></div>
 <script>
 const $=id=>document.getElementById(id);
-function say(msg,err){const s=$('status');s.textContent=msg;s.className=err?'err':'';s.scrollIntoView({block:'nearest'})}
+function stamp(){return new Date().toLocaleTimeString([],{hour12:false})}
+function log(msg,err){
+  const li=document.createElement('li');if(err)li.className='err';
+  const t=document.createElement('span');t.className='t';t.textContent=stamp()+' ';
+  li.appendChild(t);li.appendChild(document.createTextNode(msg));
+  $('log').appendChild(li);li.scrollIntoView({block:'nearest'});
+}
+function setState(state){
+  const el=$('state');el.textContent=state;el.className=state;
+  const busy=['recording','transcribing','sending'].includes(state);
+  $('rec').disabled=busy;$('stop').disabled=state!=='recording';
+  $('send').disabled=busy;$('dry').disabled=busy;$('target').disabled=busy;
+}
+function say(msg,err,state){
+  const s=$('status');s.textContent=msg;s.className=err?'err':'';
+  log(msg,err);if(state)setState(state);
+}
 async function refresh(){
   try{const d=await(await fetch('/api/voice/status')).json();
     const up=d.whisper.filter(w=>w.ok);
-    say(up.length?('Whisper ready: '+up.map(w=>':'+w.port+' ('+w.device+')').join(', ')+'. Press Record and speak.')
-      :'Whisper is not running on :8765 or :8766. Win+H dictation into the box still works.',!up.length);
-  }catch(e){say('Could not check Whisper status: '+e.message,true)}
+    const msg=up.length?('Whisper ready: '+up.map(w=>':'+w.port+' ('+w.device+')').join(', '))
+      :'Whisper is not running on :8765 or :8766. Win+H dictation into the box still works.';
+    $('whisper').textContent=msg;
+    if($('state').textContent==='idle'){$('status').textContent=msg+'. Press Record and speak.';$('status').className=up.length?'':'err';}
+    log(msg,!up.length);
+  }catch(e){$('whisper').textContent='Could not check Whisper status: '+e.message;log('Whisper status check failed: '+e.message,true)}
 }
 let ctx,stream,proc,chunks=[],rate=16000;
 $('rec').onclick=async()=>{
   try{
     stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  }catch(e){say('Microphone refused by Chrome ('+e.name+'). Check the site mic permission in Chrome address bar — this page is local, so Chrome can allow it.',true);return}
+  }catch(e){say('Microphone refused by Chrome ('+e.name+'). Check the site mic permission in Chrome address bar — this page is local, so Chrome can allow it.',true,'failed');return}
   ctx=new AudioContext({sampleRate:rate});rate=ctx.sampleRate;
   const src=ctx.createMediaStreamSource(stream);
   proc=ctx.createScriptProcessor(4096,1,1);chunks=[];
   proc.onaudioprocess=e=>chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
   src.connect(proc);proc.connect(ctx.destination);
-  $('rec').disabled=true;$('stop').disabled=false;say('Recording… speak now, then Stop & transcribe.');
+  say('Recording on — speak now, then Stop & transcribe.',false,'recording');
 };
 function wavBlob(){
   const n=chunks.reduce((a,c)=>a+c.length,0),buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
@@ -314,25 +350,39 @@ function wavBlob(){
   return new Blob([buf],{type:'audio/wav'});
 }
 $('stop').onclick=async()=>{
-  $('stop').disabled=true;proc.disconnect();stream.getTracks().forEach(t=>t.stop());await ctx.close();
-  say('Transcribing locally… (CPU Whisper can take a few seconds)');
+  setState('transcribing');proc.disconnect();stream.getTracks().forEach(t=>t.stop());await ctx.close();
+  log('Recording off.');
+  say('Transcribing locally… (CPU Whisper can take a few seconds)',false,'transcribing');
   try{
     const r=await fetch('/api/voice/transcribe',{method:'POST',body:wavBlob()});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||r.status);
-    $('text').value=d.text;say('Transcribed via Whisper :'+d.port+'. Check the text, then Send to swarm.');
-  }catch(e){say('Transcription failed: '+e.message,true)}
-  $('rec').disabled=false;refresh();
+    $('text').value=d.text;
+    say('Transcript ready via Whisper :'+d.port+'. Check the text, then Send to swarm.',false,'ready');
+  }catch(e){say('Transcription failed: '+e.message,true,'failed')}
+  refresh();
 };
 async function send(dry){
+  const target=$('target').value,text=$('text').value.trim();
+  if(!text){say('Nothing to send — record, dictate with Win+H, or type first.',true,'failed');return}
+  $('confirm').className='';$('confirm').textContent='';
+  say((dry?'Dry-run check':'Sending')+' to '+target+'…',false,'sending');
   try{
     const r=await fetch('/api/voice/dispatch',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({text:$('text').value,target:$('target').value,dry_run:dry})});
+      body:JSON.stringify({text:text,target:target,dry_run:dry})});
     const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);
-    say(d.dry_run?('Dry-run OK: would send via '+d.backend+' to '+d.target+' pane '+d.pane_id+': “'+d.text+'”')
-      :('Sent via '+d.backend+' to '+d.target+' pane '+d.pane_id+' ✓'));
-  }catch(e){say('Dispatch failed: '+e.message,true)}
+    if(d.dry_run){
+      say('Dry-run OK at '+stamp()+': would send via '+d.backend+' to '+d.target+' pane '+d.pane_id+': “'+d.text+'”',false,'ready');
+    }else{
+      const msg='✓ Sent to '+d.target+' via '+d.backend+' pane '+d.pane_id+' at '+stamp()+
+        '. Reply will appear in that pane; this page does not receive replies.';
+      const c=$('confirm');c.textContent=msg;c.className='show';
+      say(msg,false,'sent');
+    }
+  }catch(e){say('Send failed: '+e.message,true,'failed')}
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);
+$('target').onchange=()=>log('Target changed to '+$('target').value+'.');
+setState('idle');log('Voice page ready. Default target: worker3.');
 refresh();
 </script></body></html>"""

@@ -114,4 +114,11 @@ mismatch blocks the build and cleans up staging - re-record a
 mutable upstream file deliberately, never force it), refuses totals
 over `--max-download-mb` (default 100) before fetching (the cap applies to downloads only, not cache copies; fetches also abort mid-stream past the manifest size), refuses an `--out` that already exists rather than deleting anything, rejects duplicate layout paths, and writes
 `manifest.json`, `SHA256SUMS` and `ATTRIBUTION.txt` beside
-`services/` (GPL) and `content/zim|library|maps/`.
+`services/` (GPL) and `content/zim|library|maps/`. Builds stage in a
+private unique sibling directory, but the layout itself is built in a
+child with ordinary `mkdir` permissions and that child is renamed into
+place, so the published package honours the builder's umask instead of
+being owner-only on filesystems that preserve Unix modes. Staging is
+cleaned up on failure and on interruption (Ctrl+C propagates, it is not
+swallowed), so a cancelled build leaves no partial package behind and a
+retry starts clean; cleanup never deletes an already-published output.

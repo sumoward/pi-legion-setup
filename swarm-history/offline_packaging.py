@@ -196,8 +196,15 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
     staging = Path(tempfile.mkdtemp(
         prefix=out_dir.name + ".staging-", dir=str(out_dir.parent)))
     try:
+        # mkdtemp is deliberately private (mode 0700). Build the
+        # publishable layout in a child created with ordinary mkdir
+        # permissions, so renaming it into place honours the caller's
+        # umask instead of publishing an owner-only USB package that
+        # a recipient with a different user ID cannot traverse.
+        package = staging / "package"
+        package.mkdir()
         for pack in manifest["packs"]:
-            dest = staging / layout_dir(pack) / pack["filename"]
+            dest = package / layout_dir(pack) / pack["filename"]
             dest.parent.mkdir(parents=True, exist_ok=True)
             if fetch:
                 if not pack.get("downloadUrl"):
@@ -212,9 +219,9 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
             ok, reason = verify_file(dest, pack)
             if not ok:
                 raise ValueError(reason)
-        (staging / "manifest.json").write_text(
+        (package / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (staging / "SHA256SUMS").write_text("".join(
+        (package / "SHA256SUMS").write_text("".join(
             "%s  %s/%s\n" % (p["sha256"], layout_dir(p), p["filename"])
             for p in manifest["packs"]), encoding="utf-8")
         lines = ["Offline Essentials pack - licences and attribution", ""]
@@ -228,13 +235,20 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
                 lines.append("  %s" % pack["attribution"])
             lines.append("")
         lines.append(op.SAFETY_GATE["disclaimer"])
-        (staging / "ATTRIBUTION.txt").write_text(
+        (package / "ATTRIBUTION.txt").write_text(
             "\n".join(lines) + "\n", encoding="utf-8")
+        package.rename(out_dir)
     except Exception as exc:  # never leave a half-built pack behind
-        shutil.rmtree(staging, ignore_errors=True)
         return dict(planned, dryRun=False, built=False,
                     errors=[str(exc)])
-    staging.rename(out_dir)
+    finally:
+        # Runs on success (removing the now-empty private wrapper),
+        # on ordinary errors, and on KeyboardInterrupt/SystemExit,
+        # which are not caught above and so propagate unswallowed
+        # after cleanup. A published package has already been
+        # renamed out of staging, so this can never delete it; a
+        # cancelled build leaves nothing for a retry to trip over.
+        shutil.rmtree(staging, ignore_errors=True)
     return dict(planned, dryRun=False, built=True, out=str(out_dir))
 
 

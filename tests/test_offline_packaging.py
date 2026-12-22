@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -176,6 +178,55 @@ class Packaging(unittest.TestCase):
                                fetch=True, fetcher=greedy_fetch)
             self.assertFalse(result["built"])
             self.assertIn('exceeded', result["errors"][0])
+
+    @unittest.skipUnless(os.name == 'posix',
+                         'Unix mode bits / umask only')
+    def test_published_package_honours_umask_not_owner_only(self):
+        # Regression: mkdtemp staging is 0700; renaming it into
+        # place published an owner-only package a recipient with a
+        # different user ID could not traverse. The published root
+        # must carry ordinary mkdir permissions (0777 & ~umask).
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+            out = Path(tmp) / 'usb'
+            old_umask = os.umask(0o002)
+            try:
+                result = pkg.build(manifest, out, cache_dir=tmp)
+            finally:
+                os.umask(old_umask)
+            self.assertTrue(result["built"], result)
+            self.assertEqual(
+                stat.S_IMODE(out.stat().st_mode), 0o775)
+            self.assertEqual(
+                [p.name for p in Path(tmp).iterdir()
+                 if 'staging' in p.name], [])
+
+    def test_cancelled_build_cleans_staging_and_retry_succeeds(self):
+        # Regression: KeyboardInterrupt is not an Exception, so it
+        # bypassed cleanup and a retry left the partial staging
+        # directory (with its partial file) behind forever.
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+            out = Path(tmp) / 'usb'
+
+            def interrupted_fetch(url, dest, max_bytes=None):
+                Path(dest).write_bytes(b'partial')
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                pkg.build(manifest, out, fetch=True,
+                          fetcher=interrupted_fetch)
+            self.assertFalse(out.exists())
+            self.assertEqual(
+                [p.name for p in Path(tmp).iterdir()
+                 if 'staging' in p.name], [])
+            result = pkg.build(manifest, out, cache_dir=tmp)
+            self.assertTrue(result["built"], result)
+            self.assertTrue(
+                (out / 'content/library/demo.txt').is_file())
+            self.assertEqual(
+                [p.name for p in Path(tmp).iterdir()
+                 if 'staging' in p.name], [])
 
     def test_cli_plan_is_dry_run_json(self):
         proc = subprocess.run(

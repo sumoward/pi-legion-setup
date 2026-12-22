@@ -208,6 +208,10 @@ let nextRefreshAt = 0;
 
 // Voice & Mic state
 let voiceBlockedByFrame = false;
+// Permission-derived block, tracked separately so a later grant (re-check
+// diagnostics) restores Push to Talk when no frame/speech blocker remains.
+let voiceBlockedByPermission = false;
+function voiceBlocked(): boolean { return voiceBlockedByFrame || voiceBlockedByPermission; }
 let isListening = false;
 let activeRecognition: any = null;
 const SPEECH_LOCALES = ["en-IE", "en-GB", "en-US"];
@@ -1077,7 +1081,7 @@ function detectFrameMicPolicy(): { inFrame: boolean; frameAllowsMic: string; has
 function updateVoiceButtonMode(): void {
   const btn = $("voiceBtn");
   const hint = $("voiceModeHint");
-  if (voiceBlockedByFrame) {
+  if (voiceBlocked()) {
     btn.className = "btn btn-winh";
     btn.innerHTML = `&#9000; Win+H Dictate (fallback \u2014 use this)`;
     hint.textContent =
@@ -1105,10 +1109,10 @@ async function refreshMicDiagnostics(): Promise<void> {
     permState = "not queryable in this frame";
   }
 
-  if (info.frameAllowsMic.startsWith("no") || permState === "denied") {
-    voiceBlockedByFrame = true;
-    updateVoiceButtonMode();
-  }
+  if (info.frameAllowsMic.startsWith("no")) voiceBlockedByFrame = true;
+  // Recomputed every check: denied -> granted clears the permission block.
+  voiceBlockedByPermission = permState === "denied";
+  updateVoiceButtonMode();
 
   $("diagInFrame").textContent = info.inFrame ? "Yes (embedded iframe)" : "No (top-level)";
   $("diagFrameAllow").textContent = info.frameAllowsMic;
@@ -1130,7 +1134,7 @@ void transcribeRecordingOrTyping;
 function handleVoiceButtonClick(): void {
   const input = $("dispatchInput") as HTMLTextAreaElement;
 
-  if (voiceBlockedByFrame) {
+  if (voiceBlocked()) {
     input.focus();
     showToast("Task box focused — press Win+H to dictate with Windows voice typing");
     return;
@@ -1253,6 +1257,8 @@ async function toggleMicTest(): Promise<void> {
 
     btn.textContent = "Stop Microphone Test";
     status.textContent = "Microphone active! Speak to verify input level.";
+    voiceBlockedByPermission = false;
+    updateVoiceButtonMode();
 
     const loop = () => {
       if (!micStream) return;

@@ -18,4 +18,9 @@ describe("voice UI honesty + save feedback", () => {
     expect(client).toContain('permState === "denied"');
     expect(client).not.toContain("elapsed < 1200");
   });
+  test("denied -> granted restores Push to Talk (permission block recomputed)", () => {
+    expect(client).toContain('voiceBlockedByPermission = permState === "denied"');
+    expect(client).toContain("voiceBlockedByFrame || voiceBlockedByPermission");
+    expect(client).not.toContain('permState === "denied") {\n    voiceBlockedByFrame = true');
+  });
 });

@@ -168,6 +168,36 @@ f.check("repeated tool failure");
                          ["--ro-bind", "/home/sumow/bin/socat", "/usr/bin/socat"])
         self.assertLess(idx, args.index("--"))
 
+    def test_workspace_mask_args_masks_denied_entries_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            self.assertEqual(pi_local.workspace_mask_args(workspace), [])
+            (workspace / ".ssh").mkdir()
+            (workspace / ".env").write_text("TOKEN=real")
+            (workspace / ".env.example").write_text("TOKEN=")
+            (workspace / "server.pem").write_text("PRIVATE KEY")
+            (workspace / "notes.txt").touch()
+            self.assertEqual(pi_local.workspace_mask_args(workspace),
+                             ["--ro-bind", "/dev/null", "/workspace/.env",
+                              "--tmpfs", "/workspace/.ssh",
+                              "--ro-bind", "/dev/null", "/workspace/server.pem"])
+
+    def test_sandbox_mask_args_sit_after_workspace_bind(self):
+        masks = ["--ro-bind", "/dev/null", "/workspace/.env", "--tmpfs", "/workspace/.ssh"]
+        argv = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                "/bridge", "/models.json", "basalt", False, mask_args=masks)
+        bind = argv.index("/workspace")
+        self.assertEqual(argv[bind - 2:bind], ["--bind", "/worktree"])
+        self.assertEqual(argv[bind + 1:bind + 1 + len(masks)], masks)
+        self.assertEqual(argv[bind + 1 + len(masks)], "--chdir")
+
+    def test_empty_mask_args_leave_sandbox_argv_unchanged(self):
+        argv = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                "/bridge", "/models.json", "basalt", False)
+        self.assertEqual(pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
+                                          "/bridge", "/models.json", "basalt", False, mask_args=()),
+                         argv)
+
     def test_linked_worktree_mounts_only_absolute_common_metadata_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()

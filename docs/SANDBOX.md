@@ -75,22 +75,25 @@ python3 swarm-history/sandbox_policy.py default-policy
 # exit 0 allowed, 2 denied/approval-required, 1 usage/config error; --json
 ```
 
-## Integration points (runner wiring, deliberately not in this change)
+## Integration points (runner wiring)
 
-This change is disjoint from the parallel hardware/T3/eval-runner/CLI-proxy/
-Omarchy work, so no runner files were touched. To enforce, a runner needs
-three small hooks, each a few lines at an existing boundary:
+The dispatch masking hook is wired; the remaining hooks stay disjoint from
+the parallel hardware/T3/eval-runner/CLI-proxy/Omarchy work. Each is a few
+lines at an existing boundary:
 
-1. **Dispatch** (`wsl/pi_local.py`): before building the bubblewrap command,
-   add `bwrap_mask_args()` for the denied paths under the host home, spawn
-   with `scrub_env(os.environ)`, and gate push/merge/egress actions through
-   `policy.decide(...)`. The existing mount set already excludes the host Pi
-   agent directory; masks are defence-in-depth for anything else mounted.
+1. **Dispatch** (`wsl/pi_local.py`): workspace masking is wired — `launch()`
+   scans the workspace once with `workspace_mask_args()` and passes the
+   masks to every sandbox invocation (pi, verify, test-only), placed after
+   the workspace bind and before `--chdir`; empty masks leave argv
+   unchanged. The existing mount set already excludes the host Pi agent
+   directory; masks are defence-in-depth for anything else mounted. Still
+   open at this boundary: `scrub_env(os.environ)` at spawn and
+   `policy.decide(...)` gating of push/merge/egress actions.
 2. **Eval** (`eval/harness.py`): construct `default_policy(trial_workspace)`
    per trial and record `policy.to_dict()` in the results, so a run's
    autonomy/egress posture is auditable alongside pass counts.
 3. **Egress enforcement**: URL checks only bite if workers cannot bypass
    them. The runner still needs a network namespace with no route plus an
    allowlist proxy (or equivalent) — that is the one genuinely missing piece
-   and is **not** claimed here. Until it lands, treat egress as policy +
-   audit, not a hard network boundary.
+   and is **not** claimed here, masking or otherwise. Until it lands, treat
+   egress as policy + audit, not a hard network boundary.

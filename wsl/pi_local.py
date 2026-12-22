@@ -1,6 +1,7 @@
 """Launch a fresh Pi Free Mode session with only the selected Legion backend reachable."""
 import argparse
 import fcntl
+import fnmatch
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -216,6 +217,66 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
     return Handler
 
 
+def workspace_mask_args(workspace):
+    """Scan workspace for denied entries and return bubblewrap mask args.
+    
+    Masks files with --ro-bind /dev/null and directories with --tmpfs.
+    Returns sorted, deterministic args. Empty workspace -> [].
+    """
+    workspace = Path(workspace)
+    if not workspace.exists():
+        return []
+    
+    # Patterns to deny (from sandbox_policy.py)
+    denied_patterns = [
+        '*.pem', '*.key', '*.p12', 'id_rsa*', 'id_ed25519*',
+        'credentials*', '*secret*', '.netrc', '.npmrc', '.pypirc',
+        'auth.json', '*.kdbx'
+    ]
+    
+    # Environment file patterns (except templates)
+    env_allow_templates = ['.example', '.sample', '.template']
+    
+    mask_args = []
+    
+    # Scan top level entries
+    try:
+        entries = sorted(workspace.iterdir(), key=lambda p: p.name)
+    except (OSError, PermissionError):
+        return []
+    
+    for entry in entries:
+        name = entry.name
+        is_dir = entry.is_dir()
+        
+        # Check if this is an .env file
+        if name.startswith('.env'):
+            # Allow templates: .env.example, .env.sample, .env.template
+            if not any(name.endswith(suffix) for suffix in env_allow_templates):
+                if is_dir:
+                    mask_args.extend(['--tmpfs', f'/workspace/{name}'])
+                else:
+                    mask_args.extend(['--ro-bind', '/dev/null', f'/workspace/{name}'])
+            continue
+        
+        # Check denied directory names
+        if name in ('.ssh', '.aws', '.gnupg'):
+            if is_dir:
+                mask_args.extend(['--tmpfs', f'/workspace/{name}'])
+            continue
+        
+        # Check file/directory patterns
+        for pattern in denied_patterns:
+            if fnmatch.fnmatch(name, pattern):
+                if is_dir:
+                    mask_args.extend(['--tmpfs', f'/workspace/{name}'])
+                else:
+                    mask_args.extend(['--ro-bind', '/dev/null', f'/workspace/{name}'])
+                break
+    
+    return mask_args
+
+
 def linked_git_mount(workspace):
     gitfile = workspace / ".git"
     if not gitfile.is_file():
@@ -237,7 +298,8 @@ def linked_git_mount(workspace):
 
 
 def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=(),
-            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None, socat=None):
+            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None,
+            socat=None, mask_args=()):
     port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
@@ -273,7 +335,8 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
            "--bind", str(budget.directory), "/limits", "--setenv", "PI_MAX_ROLE_TOOLS", str(budget.tools)]
           if budget else []),
         *git_mount,
-        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
+        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", *mask_args,
+        "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
         "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),
         "--setenv", "LANG", "C.UTF-8", "--setenv", "PI_OFFLINE", "1",
@@ -306,6 +369,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
     if workspace in {Path("/"), Path.home(), Path("/home"), Path("/run"), Path("/tmp")}:
         raise ValueError("run from a dedicated WSL worktree")
     git_mount = linked_git_mount(workspace)
+    masks = workspace_mask_args(workspace)
     with tempfile.TemporaryDirectory(prefix="pi-local-", dir="/tmp") as private:
         root = Path(private)
         bridge = root / "bridge"
@@ -315,7 +379,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
         config.write_text(json.dumps({} if test_only else select_model(profile)), encoding="utf-8")
         if test_only:
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
-                           False, git_mount, verify=test_only)
+                           False, git_mount, verify=test_only, mask_args=masks)
             try:
                 return subprocess.run(argv, timeout=TEST_TIMEOUT).returncode
             except subprocess.TimeoutExpired:
@@ -338,7 +402,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
             worker.start()
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
                            smoke, git_mount, system_prompt=prompt_path, lead_strict=lead_strict,
-                           prompt=prompt, budget=budget, socat=socat)
+                           prompt=prompt, budget=budget, socat=socat, mask_args=masks)
             try:
                 if prompt is not None:
                     exit_code = run_headless(argv, budget)
@@ -348,7 +412,8 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                         return TRANSIENT_TRANSPORT
                     if not exit_code and verify:
                         verify_argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config,
-                                              profile, False, git_mount, verify=verify, socat=socat)
+                                              profile, False, git_mount, verify=verify, socat=socat,
+                                              mask_args=masks)
                         try:
                             verified = subprocess.run(verify_argv, timeout=TEST_TIMEOUT).returncode
                         except subprocess.TimeoutExpired:

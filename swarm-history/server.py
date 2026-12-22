@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 import history
+import voice
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8><title>Pi Swarm History</title>
 <style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0}header{padding:20px 28px;border-bottom:3px solid #990f3d}
@@ -51,18 +52,66 @@ slider.oninput=()=>{idx=+slider.value;render(true)};q.oninput=()=>{idx=0;render(
 load();setInterval(load,15000);
 </script></body></html>"""
 
-def make_handler(sessions, queue, logs='~/pi-logs'):
+LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
+
+def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
+    # Voice POSTs can dispatch text into swarm panes, so they are only
+    # served on a loopback bind. On any other bind they are refused
+    # outright (no unauthenticated dispatch/transcribe).
+    voice_allowed = host in LOOPBACK_HOSTS
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
-        def send_body(self, body, ctype):
+        def send_body(self, body, ctype, status=200):
             b = body.encode() if isinstance(body, str) else body
-            self.send_response(200); self.send_header('Content-Type', ctype)
+            self.send_response(status); self.send_header('Content-Type', ctype)
             self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+        def send_json(self, obj, status=200):
+            self.send_body(json.dumps(obj), 'application/json', status)
         def do_GET(self):
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
+            elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
+            elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
+        def do_POST(self):
+            try:
+                if self.path.startswith('/api/voice/') and not voice_allowed:
+                    return self.send_json(
+                        {'error': 'voice endpoints are loopback-only; '
+                                  'refusing on non-loopback bind'}, 403)
+                raw_length = self.headers.get('Content-Length')
+                try:
+                    length = int(raw_length) if raw_length is not None else 0
+                except ValueError:
+                    return self.send_json(
+                        {'error': 'invalid Content-Length'}, 400)
+                if length < 0:
+                    return self.send_json(
+                        {'error': 'invalid Content-Length'}, 400)
+                if length > voice.MAX_AUDIO_BYTES:
+                    return self.send_json({'error': 'audio too large'}, 413)
+                # Read exactly length bytes, in chunks, never past the cap.
+                chunks, remaining = [], length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                raw = b''.join(chunks)
+                if self.path == '/api/voice/transcribe':
+                    text, port = voice.transcribe(raw)
+                    self.send_json({'text': text, 'port': port})
+                elif self.path == '/api/voice/dispatch':
+                    req = json.loads(raw.decode() or '{}')
+                    self.send_json(voice.dispatch(
+                        req.get('text', ''), req.get('target', 'lead'),
+                        bool(req.get('dry_run'))))
+                else:
+                    self.send_response(404); self.end_headers()
+            except (ValueError, RuntimeError) as e:
+                self.send_json({'error': str(e)}, 400)
     return H
 
 if __name__ == '__main__':
@@ -73,4 +122,4 @@ if __name__ == '__main__':
     a.add_argument('--logs', default='~/pi-logs')
     x = a.parse_args()
     print(f"Pi Swarm History http://{x.host}:{x.port}")
-    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs)).serve_forever()
+    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs, host=x.host)).serve_forever()

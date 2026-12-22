@@ -130,7 +130,8 @@ class Factory(unittest.TestCase):
             rows = Path(ledger).read_text().strip().splitlines()
             self.assertEqual(len(rows), 1)
             self.assertEqual(json.loads(rows[0])["id"],
-                             "factory:run-1:alpha-widget")
+                             f"factory:{state['stateId']}:run-1:"
+                             "alpha-widget")
 
     def test_ledger_merged_supersedes_complete_record(self):
         # Regression: complete and mark-merged share the base ledger
@@ -152,10 +153,9 @@ class Factory(unittest.TestCase):
             factory.mark_merged(state, "alpha-widget", commit="abc1234")
             merged = factory.record_ledger(feature, ledger,
                                            outcome="merged")
-            self.assertEqual(merged["id"],
-                             "factory:run-1:alpha-widget:v2")
-            self.assertEqual(merged["supersedes"],
-                             "factory:run-1:alpha-widget")
+            base = f"factory:{state['stateId']}:run-1:alpha-widget"
+            self.assertEqual(merged["id"], base + ":v2")
+            self.assertEqual(merged["supersedes"], base)
             self.assertEqual(merged["outcome"], "merged")
             self.assertEqual(merged["commit"], "abc1234")
             # Identical retry stays idempotent: no third row.
@@ -207,6 +207,75 @@ class Factory(unittest.TestCase):
             summary = build_ledger.summarize(entries)
             self.assertEqual(summary["knownCostUsd"], 1.5)
             self.assertEqual(summary["zeroCostBuilds"], 0)
+
+    def _summary(self, build_ledger, tmp, ledger):
+        entries, _ = build_ledger.load_entries(
+            ledger=ledger, cost_ledger=str(Path(tmp) / "none.jsonl"),
+            queue_root=str(Path(tmp) / "no-queue"),
+            eval_root=str(Path(tmp) / "no-eval"))
+        return build_ledger.summarize(entries)
+
+    def test_ledger_manual_correction_then_merged_counts_once(self):
+        # Devin review: a manual --supersedes correction with an
+        # unrelated id is the active record; mark-merged must
+        # supersede it (carrying the corrected cost), not the
+        # already-superseded completion.
+        import build_ledger
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        feature = factory.complete_feature(state, "alpha-widget",
+                                           cost_usd=1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            first = factory.record_ledger(feature, ledger)
+            build_ledger.append_entry(build_ledger.normalize({
+                **first, "id": "manual-correction-1",
+                "supersedes": first["id"], "costUsd": 1.5}, "manual"),
+                ledger)
+            factory.record_eval(state, "alpha-widget", passed=8, total=8)
+            factory.approve_merge(state, "alpha-widget",
+                                  approved_by="Brian")
+            factory.mark_merged(state, "alpha-widget", commit="abc1234")
+            merged = factory.record_ledger(feature, ledger,
+                                           outcome="merged")
+            self.assertEqual(merged["supersedes"], "manual-correction-1")
+            self.assertEqual(merged["costUsd"], 1.5)  # correction kept
+            summary = self._summary(build_ledger, tmp, ledger)
+            self.assertEqual(summary["builds"], 1)
+            self.assertEqual(summary["knownCostUsd"], 1.5)
+
+    def test_ledger_redacted_run_id_keeps_features_separate(self):
+        # Devin review: run id "rotate-token" made redaction mask
+        # the feature suffix, merging unrelated features.
+        import build_ledger
+        state = factory.empty_state()
+        state, _ = factory.plan_run(state, features(),
+                                    run_id="rotate-token")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            for fid, cost in (("alpha-widget", 1.0),
+                              ("beta-widget", 2.0)):
+                feature = factory._feature(state, fid)
+                feature["costUsd"], feature["costKnown"] = cost, True
+                factory.record_ledger(feature, ledger)
+            summary = self._summary(build_ledger, tmp, ledger)
+            self.assertEqual(summary["builds"], 2)
+            self.assertEqual(summary["knownCostUsd"], 3.0)
+
+    def test_ledger_same_ids_in_two_states_count_separately(self):
+        # Devin review: two factory states sharing one ledger and
+        # the same run/feature ids are two builds, not a revision.
+        import build_ledger
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            for cost in (1.0, 2.0):
+                state, _ = self.planned()
+                feature = factory._feature(state, "alpha-widget")
+                feature["costUsd"], feature["costKnown"] = cost, True
+                factory.record_ledger(feature, ledger)
+            summary = self._summary(build_ledger, tmp, ledger)
+            self.assertEqual(summary["builds"], 2)
+            self.assertEqual(summary["knownCostUsd"], 3.0)
 
     def test_status_summary_allowlisted(self):
         state, _ = self.planned()

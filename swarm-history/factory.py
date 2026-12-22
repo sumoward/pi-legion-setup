@@ -38,6 +38,7 @@ import re
 import subprocess
 import tempfile
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -129,7 +130,8 @@ def ownership_conflicts(features):
 
 
 def empty_state():
-    return {"schemaVersion": SCHEMA_VERSION, "killSwitch": False,
+    return {"schemaVersion": SCHEMA_VERSION,
+            "stateId": uuid.uuid4().hex[:12], "killSwitch": False,
             "killReason": "", "runs": [], "features": [],
             "dailySpend": {}, "updatedAt": _now()}
 
@@ -249,6 +251,8 @@ def plan_run(state, features, *, run_id=None, worker_count=DEFAULT_WORKER_COUNT,
         raise ValueError(f"estimated ${estimate:.2f} + spent "
                          f"${spent_today:.2f} breaches daily cap "
                          f"${daily_cap:.2f}")
+    if not state.get("stateId"):
+        state["stateId"] = uuid.uuid4().hex[:12]
     run_id = slugify(run_id or f"factory-{today}")
     if any(r["id"] == run_id for r in state["runs"]):
         raise ValueError(f"duplicate run id: {run_id}")
@@ -261,7 +265,8 @@ def plan_run(state, features, *, run_id=None, worker_count=DEFAULT_WORKER_COUNT,
             raise ValueError(f"duplicate feature id: {fid}")
         seen.add(fid)
         planned.append({
-            "id": fid, "runId": run_id, "title": str(raw["title"])[:200],
+            "id": fid, "runId": run_id, "stateId": state["stateId"],
+            "title": str(raw["title"])[:200],
             "state": "queued", "branch": f"factory/{fid}",
             "worktree": f".worktrees/{fid}",
             "ownership": _ownership(raw.get("ownership")),
@@ -540,7 +545,9 @@ def ledger_entry(feature, outcome=None):
     paid_lead = lead["classification"] in ("paid", "subscription")
     lane = lead if paid_lead else worker
     return {
-        "id": f"factory:{feature['runId']}:{feature['id']}",
+        "id": (f"factory:{feature['stateId']}:{feature['runId']}:"
+               f"{feature['id']}" if feature.get("stateId") else
+               f"factory:{feature['runId']}:{feature['id']}"),
         "timestamp": _now(),
         "title": feature["title"], "taskId": feature["id"],
         "branch": feature["branch"], "prUrl": feature.get("prUrl", ""),
@@ -587,35 +594,78 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
     preserved and aggregation counts the feature once, at its
     latest outcome/cost. A differing duplicate is never silently
     ignored.
+
+    Identity is the state-namespaced id (legacy un-namespaced ids
+    are still followed so pre-namespace chains continue, and a
+    manual correction linked by ``supersedes`` — whatever its id —
+    is the active record a later factory update supersedes,
+    carrying the corrected fields forward). Rows whose stored
+    taskId is a different feature never match, so a redacted id
+    cannot merge unrelated features; ids that ledger redaction
+    would mangle (e.g. a ``rotate-token`` run) use hyphens.
     """
     try:
         import build_ledger
     except ImportError:  # when run as a script from elsewhere
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import build_ledger
-    entry = build_ledger.normalize(ledger_entry(feature, outcome),
-                                   "factory")
-    base_id = entry["id"]
+    raw = ledger_entry(feature, outcome)
+    entry = build_ledger.normalize(raw, "factory")
+    bases = [entry["id"]]
+    if entry["id"] != raw["id"]:  # redaction would mangle this id
+        raw = {**raw, "id": raw["id"].replace(":", "-")}
+        entry = build_ledger.normalize(raw, "factory")
+        bases.insert(0, entry["id"])
+    legacy = f"factory:{feature['runId']}:{feature['id']}"
+    for base in (legacy, legacy.replace(":", "-")):
+        norm = build_ledger.normalize({**raw, "id": base},
+                                      "factory")["id"]
+        if norm not in bases:
+            bases.append(norm)
     for attempt in range(3):
-        chain = [(version, row) for row in
-                 build_ledger.read_entries(ledger_path)
-                 if (version := _ledger_version(row.get("id"),
-                                                base_id)) is not None]
+        rows = build_ledger.read_entries(ledger_path)
+        chain = []
+        for row in rows:
+            if row.get("taskId") not in (None, "", entry["taskId"]):
+                continue  # different feature; never supersede it
+            for base in bases:
+                version = _ledger_version(row.get("id"), base)
+                if version is not None:
+                    chain.append((version, base, row))
+                    break
         if not chain:
             candidate = entry
         else:
-            version, latest = max(chain, key=lambda item: item[0])
-            stored = build_ledger.normalize(latest, "factory")
-            if _same_ledger_entry(entry, stored):
+            version, base, latest = max(chain, key=lambda i: i[0])
+            # Follow manual corrections linked by supersedes.
+            successor = {r.get("supersedes"): r for r in rows
+                         if r.get("supersedes")}
+            active, predecessor = latest, None
+            while active.get("id") in successor:
+                predecessor = active
+                active = successor[active["id"]]
+            stored = build_ledger.normalize(active, "factory")
+            if predecessor is None:
+                merged = entry
+            else:
+                # Carry corrected fields forward: apply only what
+                # the factory changed since the corrected record's
+                # predecessor (outcome/commit/...), keep the rest.
+                before = build_ledger.normalize(predecessor, "factory")
+                merged = {**stored, **{
+                    k: v for k, v in entry.items()
+                    if k not in ("id", "timestamp", "supersedes")
+                    and before.get(k) != v}}
+            if _same_ledger_entry(merged, stored):
                 return stored  # identical retry; already recorded
-            candidate = {**entry, "id": f"{base_id}:v{version + 1}",
-                         "supersedes": latest["id"]}
+            candidate = {**merged, "id": f"{base}:v{version + 1}",
+                         "supersedes": active["id"]}
             if len(candidate["id"]) > 160:
                 # normalize() truncates ids at 160 chars on read-back;
                 # refuse rather than write a record that would
                 # collide with, or fail to supersede, its predecessor.
                 raise ValueError(
-                    f"ledger id too long to version: {base_id}")
+                    f"ledger id too long to version: {base}")
         try:
             return build_ledger.append_entry(candidate, ledger_path)
         except ValueError as exc:
@@ -625,7 +675,6 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
             # append; re-read and re-evaluate instead of dropping
             # this record.
     raise AssertionError("unreachable")
-
 
 def status_summary(state):
     """Allowlisted factory view for T3/dashboard/phone."""

@@ -725,6 +725,49 @@ def run_trial(task: dict, agent: str, trial: int, keep: Path | None,
 
 
 # ---------------------------------------------------------------- reports
+def sandbox_policy_record() -> dict:
+    """Default sandbox posture recorded in every eval summary.
+
+    docs/SANDBOX.md integration point 2: a run's autonomy/egress
+    posture is auditable alongside pass counts. Loads the real
+    decision layer swarm-history/sandbox_policy.py (pure stdlib,
+    imports nothing from this harness); the hyphenated directory is
+    not importable as a package, so it is loaded by file path. If
+    that file cannot be loaded, fall back to a literal dict
+    mirroring its default_policy() and HARD_DENIED.
+    """
+    try:
+        import importlib.util
+        path = (Path(__file__).resolve().parents[1]
+                / "swarm-history" / "sandbox_policy.py")
+        spec = importlib.util.spec_from_file_location("sandbox_policy", path)
+        mod = importlib.util.module_from_spec(spec)
+        # dataclasses/enum introspect sys.modules while the module
+        # executes, so it must be registered before exec_module; the
+        # entry is removed afterwards so nothing else is shadowed.
+        sys.modules[spec.name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.modules.pop(spec.name, None)
+        policy = mod.default_policy()
+        return {
+            "autonomy": policy.autonomy.value,
+            "egressAllowlist": policy.to_dict()["egressAllowlist"],
+            "hardDenials": sorted(mod.HARD_DENIED),
+        }
+    except Exception:
+        # Literal mirror of swarm-history/sandbox_policy.py
+        # (default_policy() + HARD_DENIED); used only when that
+        # module cannot be loaded from this checkout.
+        return {
+            "autonomy": "supervised",
+            "egressAllowlist": [],
+            "hardDenials": ["payment", "read_secrets", "use_credentials",
+                            "change_policy"],
+        }
+
+
 def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
     tasks = {}
     for task in suite["tasks"]:
@@ -750,6 +793,7 @@ def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
     return {
         "suite": suite["name"], "suite_version": suite["version"],
         "agent": agent, "trials_per_task": trials,
+        "sandboxPolicy": sandbox_policy_record(),
         "tasks": tasks,
         "totals": {
             "trials": total, "passed": passed,
@@ -788,6 +832,8 @@ def summarise(suite: dict, agent: str, trials: int, traces: list[dict]) -> dict:
 
 def render_report(summary: dict) -> str:
     t = summary["totals"]
+    policy = summary.get("sandboxPolicy") or {}
+    egress = policy.get("egressAllowlist") or []
     lines = [
         f"# Pi Eval report — {summary['agent']}",
         "",
@@ -802,6 +848,9 @@ def render_report(summary: dict) -> str:
         f"- Failures by type: {t['failures_by_type'] or 'none'}",
         f"- Mean latency per success: {t['mean_latency_per_success_s']}s  ·  "
         f"cost per success: {t['cost_per_success_usd']}",
+        f"- Sandbox policy: autonomy {policy.get('autonomy', 'unknown')}, "
+        f"egress allowlist "
+        f"{'empty' if not egress else str(len(egress)) + ' rule(s)'}",
         "",
         "| Task | Suite | Category | Pass | pass@k | pass^k | False-done | Mean s |",
         "|---|---|---|---|---|---|---|---|",

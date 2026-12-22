@@ -640,18 +640,24 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
             # Follow manual corrections linked by supersedes.
             successor = {r.get("supersedes"): r for r in rows
                          if r.get("supersedes")}
-            active, predecessor = latest, None
+            active = latest
             while active.get("id") in successor:
-                predecessor = active
                 active = successor[active["id"]]
             stored = build_ledger.normalize(active, "factory")
-            if predecessor is None:
+            # Last factory-origin snapshot, tracked separately from
+            # the active row: a manual correction may occupy a
+            # factory-style :vN id, and corrections may chain.
+            factory_rows = [i for i in chain
+                            if i[2].get("provenance") == "factory"]
+            if not factory_rows or active is max(
+                    factory_rows, key=lambda i: i[0])[2]:
                 merged = entry
             else:
                 # Carry corrected fields forward: apply only what
-                # the factory changed since the corrected record's
-                # predecessor (outcome/commit/...), keep the rest.
-                before = build_ledger.normalize(predecessor, "factory")
+                # the factory changed since its own last snapshot
+                # (outcome/commit/...), keep corrected values.
+                before = build_ledger.normalize(
+                    max(factory_rows, key=lambda i: i[0])[2], "factory")
                 merged = {**stored, **{
                     k: v for k, v in entry.items()
                     if k not in ("id", "timestamp", "supersedes")

@@ -244,6 +244,43 @@ class Factory(unittest.TestCase):
             self.assertEqual(summary["builds"], 1)
             self.assertEqual(summary["knownCostUsd"], 1.5)
 
+    def test_ledger_chained_corrections_keep_corrected_cost(self):
+        # Devin review round 2: chained manual corrections, and a
+        # manual correction occupying a factory-style :v2 id, must
+        # not revert the corrected cost on mark-merged.
+        import build_ledger
+        for manual_id in ("manual-1", None):  # None -> <base>:v2
+            state, _ = self.planned()
+            factory.start_feature(state, "alpha-widget")
+            feature = factory.complete_feature(state, "alpha-widget",
+                                               cost_usd=1.0)
+            with tempfile.TemporaryDirectory() as tmp:
+                ledger = str(Path(tmp) / "build-ledger.jsonl")
+                first = factory.record_ledger(feature, ledger)
+                corr = build_ledger.append_entry(
+                    build_ledger.normalize({
+                        **first, "id": manual_id or first["id"] + ":v2",
+                        "supersedes": first["id"], "costUsd": 1.5},
+                        "manual"), ledger)
+                if manual_id:  # second correction, title only
+                    build_ledger.append_entry(build_ledger.normalize({
+                        **corr, "id": "manual-2",
+                        "supersedes": corr["id"],
+                        "title": "Alpha widget (corrected)"},
+                        "manual"), ledger)
+                factory.record_eval(state, "alpha-widget",
+                                    passed=8, total=8)
+                factory.approve_merge(state, "alpha-widget",
+                                      approved_by="Brian")
+                factory.mark_merged(state, "alpha-widget",
+                                    commit="abc1234")
+                merged = factory.record_ledger(feature, ledger,
+                                               outcome="merged")
+                self.assertEqual(merged["costUsd"], 1.5, manual_id)
+                summary = self._summary(build_ledger, tmp, ledger)
+                self.assertEqual(summary["builds"], 1)
+                self.assertEqual(summary["knownCostUsd"], 1.5)
+
     def test_ledger_redacted_run_id_keeps_features_separate(self):
         # Devin review: run id "rotate-token" made redaction mask
         # the feature suffix, merging unrelated features.

@@ -1,3 +1,4 @@
+from unittest import mock
 import json, socket, sys, threading, types, unittest, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -227,9 +228,8 @@ class T(unittest.TestCase):
         # and say honestly that replies land in the pane, not here.
         self.assertEqual(voice.DEFAULT_TARGET, 'worker3')
         import inspect
-        self.assertEqual(
-            inspect.signature(voice.dispatch).parameters['target'].default,
-            'worker3')
+        self.assertIsNone(
+            inspect.signature(voice.dispatch).parameters['target'].default)
         for needle in ('id=confirm', 'id=log', 'Activity log',
                        'Recording on', 'Recording off.',
                        'Transcribing locally', 'Transcript ready',
@@ -239,6 +239,14 @@ class T(unittest.TestCase):
                        "'sent'", "'failed'", 'stamp()'):
             self.assertIn(needle, voice.PAGE, needle)
 
+    def test_default_target_falls_back_without_worker3(self):
+        with mock.patch.object(voice, 'available_targets',
+                               return_value=['lead', 'worker1', 'worker2']):
+            self.assertEqual(voice.default_target(), 'lead')
+        with mock.patch.object(voice, 'available_targets',
+                               return_value=['lead', 'worker3']):
+            self.assertEqual(voice.default_target(), 'worker3')
+        self.assertIn("if(!dry){$('confirm')", voice.PAGE)
 
 class ServerGuard(unittest.TestCase):
     def serve(self, host):

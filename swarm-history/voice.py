@@ -218,13 +218,44 @@ def resolve_dispatch_target(target):
         f"tmux session '{session}:wall' has no such role")
 
 
-def dispatch(text, target=DEFAULT_TARGET, dry_run=False):
+def available_targets():
+    """Roles present in active layout (herdr pi-swarm, else tmux)."""
+    try:
+        workspaces=_herdr_json(["workspace","list"])["workspaces"]
+        swarm=[w for w in workspaces if w.get("label")==HERDR_WORKSPACE_LABEL]
+        if swarm:
+            swarm.sort(key=lambda w: not w.get("focused"))
+            ws={w["workspace_id"] for w in swarm}
+            labels={x.get("label") for x in _herdr_json(["pane","list"])["panes"] if x.get("workspace_id") in ws}
+            return [t for t in TARGETS if t in labels]
+    except Exception:
+        pass
+    try:
+        proc=_run(["tmux","list-panes","-t",f"{_tmux_session()}:wall","-F","#{@pi_role}|#{pane_title}"])
+        if proc.returncode==0:
+            labels=set()
+            for line in proc.stdout.splitlines():
+                labels.update(x.strip().lower() for x in line.split("|"))
+            return [t for t in TARGETS if t in labels]
+    except OSError:
+        pass
+    return []
+
+def default_target():
+    avail=available_targets()
+    if DEFAULT_TARGET in avail: return DEFAULT_TARGET
+    if "lead" in avail: return "lead"
+    return avail[0] if avail else DEFAULT_TARGET
+
+def dispatch(text, target=None, dry_run=False):
     """Send transcript to a swarm pane; dry_run resolves but sends nothing.
 
     Always reports the backend and pane that received (or would
     receive) the text, so success is never claimed for the wrong place.
     """
     text = (text or "").strip()
+    if target is None:
+        target = default_target()
     if target not in TARGETS:
         raise ValueError(f"target must be one of {', '.join(TARGETS)}")
     if not text:
@@ -324,7 +355,7 @@ async function refresh(){
       :'Whisper is not running on :8765 or :8766. Win+H dictation into the box still works.';
     $('whisper').textContent=msg;
     if($('state').textContent==='idle'){$('status').textContent=msg+'. Press Record and speak.';$('status').className=up.length?'':'err';}
-    log(msg,!up.length);
+    log(msg,!up.length); if(d.default_target && !window._targetTouched){$('target').value=d.default_target;}
   }catch(e){$('whisper').textContent='Could not check Whisper status: '+e.message;log('Whisper status check failed: '+e.message,true)}
 }
 let ctx,stream,proc,chunks=[],rate=16000;
@@ -365,7 +396,7 @@ $('stop').onclick=async()=>{
 async function send(dry){
   const target=$('target').value,text=$('text').value.trim();
   if(!text){say('Nothing to send — record, dictate with Win+H, or type first.',true,'failed');return}
-  $('confirm').className='';$('confirm').textContent='';
+  if(!dry){$('confirm').className='';$('confirm').textContent='';}
   say((dry?'Dry-run check':'Sending')+' to '+target+'…',false,'sending');
   try{
     const r=await fetch('/api/voice/dispatch',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -382,7 +413,7 @@ async function send(dry){
   }catch(e){say('Send failed: '+e.message,true,'failed')}
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);
-$('target').onchange=()=>log('Target changed to '+$('target').value+'.');
-setState('idle');log('Voice page ready. Default target: worker3.');
+$('target').onchange=()=>{window._targetTouched=true;log('Target changed to '+$('target').value+'.');};
+setState('idle');log('Voice page ready. Default target: worker3 if present, else lead.');
 refresh();
 </script></body></html>"""

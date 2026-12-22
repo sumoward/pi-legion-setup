@@ -672,7 +672,12 @@ case "$cmd" in
     task_id="$(sanitize_id "$raw_id" 40)"
     [[ -z "$task_id" ]] && task_id="default"
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_WORKER3_MODEL:-$WORKER2_MODEL}"
+      # Only preflight worker3 when it will be created (Devin PR #56).
+      wall_models=("$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL")
+      if [[ "$WORKER_COUNT" -ge 3 ]]; then
+        wall_models+=("${PI_WORKER3_MODEL:-$WORKER2_MODEL}")
+      fi
+      check_wall_profiles hybrid "$BUDGET_CAP" "${wall_models[@]}"
     fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "Interactive Pi Swarm" "hybrid" "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_LEAD_STRICT:-0}"
     if [[ -t 1 ]]; then
@@ -703,7 +708,13 @@ case "$cmd" in
     if [[ "$scope" == lead && -n "$wall_profiles" ]]; then
       check_wall_profiles free 0 "$lead_model"
     else
-      check_wall_profiles free 0 "$lead_model" "$w1_model" "$w2_model" "$w3_model"
+      # Legacy walls have no worker3 pane: do not preflight its
+      # default backend and block the reset (Devin PR #56).
+      wall_models=("$lead_model" "$w1_model" "$w2_model")
+      if printf '%s\n' "$wall_profiles" | grep -q '^worker3|'; then
+        wall_models+=("$w3_model")
+      fi
+      check_wall_profiles free 0 "${wall_models[@]}"
     fi
     mkdir -p "$repo"
     respawn_wall_in_place "$repo" "$task_id" "$repo" "$repo" "Interactive local project" free 0 \
@@ -935,7 +946,12 @@ case "$cmd" in
     profile="$(requested_profile "$model" "$launch_mode")"
     check_local_profile "$profile"
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_WORKER3_MODEL:-$WORKER2_MODEL}"
+      # Only preflight worker3 when it will be created (Devin PR #56).
+      wall_models=("$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL")
+      if [[ "$WORKER_COUNT" -ge 3 ]]; then
+        wall_models+=("${PI_WORKER3_MODEL:-$WORKER2_MODEL}")
+      fi
+      check_wall_profiles hybrid "$BUDGET_CAP" "${wall_models[@]}"
     fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "$purpose"
 

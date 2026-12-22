@@ -45,17 +45,35 @@ separate live-service health check for a running Legion/WSL setup.)
    ```
 
    This pulls the model and smoke-tests it (`SWARM-OK`).
-5. **Prove the tier.** Run the benchmark/eval gate on this machine.
-   The doctor's `eval-gate` check reports where you stand: pass when
-   an eval baseline is present (`eval/BASELINE-V2-2026-12-21.md` or
-   `eval/tasks-v2.json`), warn with the exact commands when none is
-   found yet (the doctor only looks — it never runs the gate itself).
-   The two commands are:
+5. **Prove the tier.** Run the benchmark/eval gate on this machine,
+   against the exact Ollama model tag the installer pulled for your
+   tier (step 4) — not Basalt, which a stock install does not
+   provision. The doctor's `eval-gate` check reports where you
+   stand: the task suite (`eval/tasks-v2.json`) is a required input
+   checked independently of the historical baseline report
+   (`eval/BASELINE-V2-2026-12-21.md`); if the suite is missing it
+   tells you to restore it from a full checkout first, and a
+   baseline on its own never counts as a pass. When no baseline is
+   found yet it warns with the exact commands, generated for your
+   tier's tag (the doctor only looks — it never runs the gate
+   itself). Substitute your tier's tag below (workstation-24:
+   `qwen3-coder:30b`; gaming-16/12: `qwen2.5-coder:14b`; gaming-8:
+   `qwen2.5-coder:7b`; gaming-6/4: `qwen3:4b`; cpu-only:
+   `qwen2.5-coder:1.5b`):
 
    ```bash
-   python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:basalt:qwen4 --trials 2 --out ~/eval-results/gate
-   python3 swarm-history/worker_benchmark.py --concurrency 2,3,4 --rounds 2
+   python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:ollama:<tier-model-tag> --trials 2 --out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$
+   python3 swarm-history/worker_benchmark.py --base-url http://127.0.0.1:11434 --model <tier-model-tag> --concurrency 2,3,4 --rounds 2
    ```
+
+   Each eval invocation writes to its own timestamped `--out`
+   directory, so a rerun — including one blocked at backend
+   warmup — never overwrites a prior run's results or trace.
+   Only if you have explicitly provisioned Basalt (the Legion
+   profile, separately from the stock Ollama install) use the
+   Basalt recipe instead: `--agent pi:basalt:qwen4` for the eval
+   and `--base-url http://127.0.0.1:8080 --model qwen4` for the
+   benchmark, with the same per-run `--out` directory.
 
    Until the gate passes, your tier is an estimate; a failure demotes the
    model for this hardware (smaller model, shorter context, fewer
@@ -88,6 +106,10 @@ separate live-service health check for a running Legion/WSL setup.)
   model in your tier; the plan states the gigabytes needed.
 - **Smoke test fails:** the model pulled but does not answer
   cleanly. Try the next tier down before blaming the swarm.
+- **Doctor says the eval suite is missing:** restore
+  `eval/tasks-v2.json` from a full checkout (`git restore --
+  eval/tasks-v2.json`) before running the gate; a historical
+  baseline report cannot substitute for the suite.
 - **Eval gate fails:** that is the system working. Demote, shrink
   context/workers, re-gate, and let the ledger record what actually
   happened.

@@ -26,6 +26,7 @@ machine, any tier, no services assumed running.
 import argparse
 import json
 import pathlib
+import re
 import shutil
 import sys
 
@@ -38,15 +39,44 @@ EXPECTED_PATHS = (
     "docs/HARDWARE-INSTALL.md",
     "docs/ONBOARDING.md",
 )
-EVAL_BASELINE_PATHS = (
-    "eval/BASELINE-V2-2026-12-21.md",
-    "eval/tasks-v2.json",
-)
-EVAL_GATE_CMD = ("python3 -m eval.harness run --suite eval/tasks-v2.json "
-                 "--agent pi:basalt:qwen4 --trials 2 "
-                 "--out ~/eval-results/gate")
-WORKER_BENCH_CMD = ("python3 swarm-history/worker_benchmark.py "
-                    "--concurrency 2,3,4 --rounds 2")
+# The task suite is a required input to the eval harness; the
+# baseline report is only historical evidence. They are checked
+# independently: a baseline without the suite cannot run the gate.
+EVAL_SUITE_PATH = "eval/tasks-v2.json"
+EVAL_BASELINE_PATH = "eval/BASELINE-V2-2026-12-21.md"
+EVAL_BASELINE_PATHS = (EVAL_BASELINE_PATH,)
+OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+_MODEL_TAG = re.compile(r"^[a-z0-9][a-z0-9._-]*(:[a-z0-9][a-z0-9._-]*)?$")
+
+
+def eval_gate_commands(model=None):
+    """Tier-proof commands for the exact Ollama tag the installer pulled.
+
+    A stock install pulls a tier model into Ollama; it does not
+    provision Basalt. So the eval agent is ``pi:ollama:<tag>`` and
+    the worker benchmark points at Ollama's endpoint with the same
+    tag -- never the Basalt defaults (port 8080 / ``qwen4``), which
+    would test a different model or block on a backend that was
+    never installed. (Basalt setups keep their own recipe; see
+    docs/ONBOARDING.md.) Each eval invocation also gets its own
+    timestamped ``--out`` directory, so a rerun -- including one
+    blocked at warmup -- never overwrites a prior run's results.
+    """
+    tag = str(model) if model and _MODEL_TAG.match(str(model)) \
+        else "<tier-model-tag>"
+    eval_cmd = (f"python3 -m eval.harness run --suite {EVAL_SUITE_PATH} "
+                f"--agent pi:ollama:{tag} --trials 2 "
+                "--out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$")
+    bench_cmd = ("python3 swarm-history/worker_benchmark.py "
+                 f"--base-url {OLLAMA_BASE_URL} --model {tag} "
+                 "--concurrency 2,3,4 --rounds 2")
+    return eval_cmd, bench_cmd
+
+
+# Back-compat names: templates with a placeholder tag. Prefer
+# eval_gate_commands(<exact tier tag>) so the proof tests the
+# model that was actually installed.
+EVAL_GATE_CMD, WORKER_BENCH_CMD = eval_gate_commands()
 
 
 def _check(name, status, detail, fix=""):
@@ -55,7 +85,8 @@ def _check(name, status, detail, fix=""):
 
 def run_checks(*, python_version=None, which=None, disk_free_gb=None,
                detected=None, recommendation=None, installed_models=(),
-               repo_root=None, path_exists=None, eval_baseline_present=None):
+               repo_root=None, path_exists=None, eval_baseline_present=None,
+               eval_suite_present=None):
     """Build the onboarding report from injected probes (pure, testable).
 
     ``which`` maps a tool name to a path or None; ``path_exists`` maps
@@ -145,6 +176,7 @@ def run_checks(*, python_version=None, which=None, disk_free_gb=None,
             "machine's tier."))
 
     # Model presence only makes sense when a pull target is known.
+    target = None
     try:
         from hardware_install import TIER_PULLS
         target = TIER_PULLS.get(tier or "", {}).get("model")
@@ -183,17 +215,43 @@ def run_checks(*, python_version=None, which=None, disk_free_gb=None,
             "Run the doctor from a full pi-legion-setup checkout."
             if missing else ""))
 
-    if eval_baseline_present is True:
+    if eval_suite_present is False:
+        # Required input missing: no eval command is runnable yet,
+        # whatever historical baseline happens to be lying around.
         checks.append(_check(
-            "eval-gate", "pass",
-            "eval baseline present; the tier can be proven against "
-            "the gate"))
+            "eval-gate", "warn",
+            f"eval task suite {EVAL_SUITE_PATH} is missing; the "
+            "eval gate cannot run"
+            + (" (a historical baseline report is present, but it "
+               "is not a substitute for the suite)"
+               if eval_baseline_present else ""),
+            f"Restore {EVAL_SUITE_PATH} from a full pi-legion-setup "
+            "checkout (e.g. git restore -- "
+            f"{EVAL_SUITE_PATH}) before running the eval gate; "
+            "then re-run this doctor for the exact tier-proof "
+            "commands."))
     elif eval_baseline_present is False:
+        # Suite present, no baseline yet: warn with commands
+        # generated for the exact tag the installer pulled
+        # (falling back to the tier recommendation's model).
+        model = target or (recommendation or {}).get("model")
+        eval_cmd, bench_cmd = eval_gate_commands(model)
         checks.append(_check(
             "eval-gate", "warn",
             "no eval baseline found yet; the tier is an estimate",
-            f"Run the eval gate: {EVAL_GATE_CMD} then the worker "
-            f"benchmark: {WORKER_BENCH_CMD}"))
+            f"Run the eval gate against the installed Ollama "
+            f"model: {eval_cmd} then the worker benchmark: "
+            f"{bench_cmd} (each eval run writes to its own "
+            "timestamped directory, so reruns never overwrite "
+            "prior results)"))
+    elif eval_baseline_present is True or eval_suite_present is True:
+        checks.append(_check(
+            "eval-gate", "pass",
+            "eval task suite and baseline present; the tier "
+            "can be proven against the gate"
+            if eval_baseline_present is True else
+            "eval task suite present; the tier can be proven "
+            "against the gate"))
 
     failures = [c for c in checks if c["status"] == "fail"]
     warnings = [c for c in checks if c["status"] == "warn"]
@@ -247,7 +305,7 @@ def _live_probes(no_probe):
     }
 
 
-def main(argv=None):
+def main(argv=None, *, repo_root=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--strict", action="store_true",
@@ -256,9 +314,11 @@ def main(argv=None):
                         help="do not query Ollama for installed models")
     args = parser.parse_args(argv)
     probes = _live_probes(args.no_probe)
+    if repo_root is not None:
+        probes["repo_root"] = repo_root
     root = pathlib.Path(probes["repo_root"])
-    probes["eval_baseline_present"] = any(
-        (root / rel).exists() for rel in EVAL_BASELINE_PATHS)
+    probes["eval_suite_present"] = (root / EVAL_SUITE_PATH).exists()
+    probes["eval_baseline_present"] = (root / EVAL_BASELINE_PATH).exists()
     report = run_checks(**probes)
     if args.json:
         print(json.dumps(report, indent=2))

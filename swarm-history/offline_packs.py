@@ -235,6 +235,26 @@ def validate_manifest(manifest, commercial=False, today=None):
         elif not isinstance(sha, str) or not _SHA256.match(sha):
             errors.append("pack %s: sha256 must be 64 lowercase hex "
                           "characters or null" % label)
+        size_bytes = pack.get("sizeBytes")
+        if size_bytes is not None and (not isinstance(size_bytes, int)
+                                       or isinstance(size_bytes, bool)
+                                       or size_bytes <= 0):
+            errors.append("pack %s: sizeBytes must be a positive "
+                          "integer when present" % label)
+        filename = pack.get("filename")
+        if filename is not None and (not isinstance(filename, str)
+                                     or not filename
+                                     or "/" in filename
+                                     or "\\" in filename
+                                     or filename in (".", "..")):
+            errors.append("pack %s: filename must be a plain basename"
+                          % label)
+        download_url = pack.get("downloadUrl")
+        if download_url is not None and not (
+                isinstance(download_url, str)
+                and download_url.startswith("https://")):
+            errors.append("pack %s: downloadUrl must be https or null"
+                          % label)
         url = pack.get("sourceUrl")
         if url is not None and not (isinstance(url, str)
                                     and url.startswith("https://")):

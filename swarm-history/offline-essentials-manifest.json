@@ -1,0 +1,118 @@
+{
+    "estimate": false,
+    "name": "pi-swarm-offline-essentials-slice",
+    "note": "Small Essentials proof slice. Every sha256/sizeBytes below was recorded 2026-12-21 from the actual artefact downloaded from downloadUrl (HEAD size checked first; total 38755637 bytes). Artefacts themselves are NOT committed to this repo; offline_packaging.py fetches/verifies them on demand. Larger Essentials packs (medicine mini ZIM ~166 MB, Wikivoyage Europe nopic ~85 MB, survival library, local model) are deliberately deferred: report size and get a go-ahead before downloading.",
+    "packs": [
+        {
+            "citationRequired": false,
+            "downloadUrl": "https://download.kiwix.org/release/kiwix-tools/kiwix-tools_linux-x86_64-3.8.2.tar.gz",
+            "filename": "kiwix-tools_linux-x86_64-3.8.2.tar.gz",
+            "id": "kiwix-tools-3.8.2",
+            "kind": "service",
+            "licence": "GPL-3.0 (kiwix-tools/kiwix-lib); run as a separate process/service, never embed in the core; ship licence/source offer with any redistribution",
+            "licenceClass": "copyleft",
+            "mutableUrl": false,
+            "retrievedAt": "2026-12-21",
+            "safetyCritical": false,
+            "separateService": true,
+            "sha256": "b0ae98dd344aa0469a15ab42feff6d5aafb79541a82fb4e2647c74b073123815",
+            "sizeBytes": 21661067,
+            "sizeGb": 0.0217,
+            "sourceUrl": "https://kiwix.org/",
+            "tiers": [
+                "essentials",
+                "balanced",
+                "full"
+            ],
+            "title": "kiwix-tools 3.8.2 linux-x86_64 (kiwix-serve/manage/search, separate GPL service)"
+        },
+        {
+            "attribution": "Contains NHS website content licensed under the Open Government Licence. Reference material with citations, not advice.",
+            "citationRequired": true,
+            "downloadUrl": "https://download.kiwix.org/zim/zimit/nhs.uk_en_medicines_2026-09b.zim",
+            "filename": "nhs.uk_en_medicines_2026-09b.zim",
+            "id": "nhs-medicines-a-to-z-zim-2026-09b",
+            "kind": "kiwix-zim",
+            "licence": "Open Government Licence (current version) for NHS website content, except logos/trademarks/third-party material; attribute NHS/DHSC, no endorsement implied",
+            "licenceClass": "permissive",
+            "mutableUrl": false,
+            "retrievedAt": "2026-12-21",
+            "safetyCritical": true,
+            "separateService": true,
+            "sha256": "349f7bc833aa1cfedd1cdd10fbb9ae575aac63b22e17639bfaee6568b6668b62",
+            "sizeBytes": 15322705,
+            "sizeGb": 0.0153,
+            "sourceDate": "2026-09-18",
+            "sourceUrl": "https://www.nhs.uk/our-policies/terms-and-conditions/",
+            "tiers": [
+                "essentials"
+            ],
+            "title": "NHS Medicines A to Z (Kiwix ZIM snapshot 2026-09b)"
+        },
+        {
+            "citationRequired": false,
+            "downloadUrl": "https://www.gutenberg.org/files/1342/1342-0.txt",
+            "filename": "pride-and-prejudice-1342-0.txt",
+            "id": "gutenberg-pride-and-prejudice-1342",
+            "kind": "library",
+            "licence": "Public domain in the USA (Project Gutenberg); check local law and PG trademark terms before commercial redistribution",
+            "licenceClass": "permissive",
+            "mutableUrl": true,
+            "retrievedAt": "2026-12-21",
+            "safetyCritical": false,
+            "sha256": "81300b79e8a8d65ac530a97578417d06137e3bbc90622a10a65e5036183d2500",
+            "sizeBytes": 738046,
+            "sizeGb": 0.0007,
+            "sourceUrl": "https://www.gutenberg.org/ebooks/1342",
+            "tiers": [
+                "essentials"
+            ],
+            "title": "Project Gutenberg #1342 Pride and Prejudice (plain text proof-of-library)"
+        },
+        {
+            "attribution": "Contains data from GeoNames (www.geonames.org), licensed under CC BY 4.0. Note: IE.zip is rebuilt daily upstream, so this checksum pins the 2026-12-21 artefact; a later fetch will mismatch and must be re-recorded, not forced.",
+            "citationRequired": false,
+            "downloadUrl": "https://download.geonames.org/export/dump/IE.zip",
+            "filename": "geonames-IE.zip",
+            "id": "geonames-ie-gazetteer",
+            "kind": "maps",
+            "licence": "CC BY 4.0 (GeoNames); attribution required wherever the data is distributed",
+            "licenceClass": "permissive",
+            "mutableUrl": true,
+            "retrievedAt": "2026-12-21",
+            "safetyCritical": false,
+            "sha256": "f2adfd81d162627178e2c24ffa8ca5fa1fdeed59f3ff3c303589812b5ba47214",
+            "sizeBytes": 818843,
+            "sizeGb": 0.0008,
+            "sourceUrl": "https://www.geonames.org/export/",
+            "tiers": [
+                "essentials"
+            ],
+            "title": "GeoNames Ireland gazetteer extract (IE.zip, daily rebuild pinned by checksum)"
+        },
+        {
+            "citationRequired": false,
+            "downloadUrl": "https://naciscdn.org/naturalearth/110m/cultural/ne_110m_admin_0_countries.zip",
+            "filename": "ne_110m_admin_0_countries.zip",
+            "id": "natural-earth-110m-countries",
+            "kind": "maps",
+            "licence": "Public domain (Natural Earth)",
+            "licenceClass": "permissive",
+            "mutableUrl": false,
+            "retrievedAt": "2026-12-21",
+            "safetyCritical": false,
+            "sha256": "0f243aeac8ac6cf26f0417285b0bd33ac47f1b5bdb719fd3e0df37d03ea37110",
+            "sizeBytes": 214976,
+            "sizeGb": 0.0002,
+            "sourceUrl": "https://www.naturalearthdata.com/",
+            "tiers": [
+                "essentials",
+                "balanced",
+                "full"
+            ],
+            "title": "Natural Earth 110m admin-0 countries (offline map base layer)"
+        }
+    ],
+    "schemaVersion": 1,
+    "version": "2026-12-21"
+}

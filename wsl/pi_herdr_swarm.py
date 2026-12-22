@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Ensure the Herdr pi-swarm workspace is lead + N workers + shell.
+
+Default N=3 (PI_WORKER_COUNT), matching Basalt's 4 slots: lead plus
+worker1..worker3, with a plain shell pane alongside that consumes no
+model slot. Idempotent: existing labelled panes are left untouched,
+missing roles are created by splitting the shell (or first) pane.
+
+Usage:
+  pi_herdr_swarm.py [--dry-run] [--check] [--workers N]
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+HERDR = os.environ.get("HERDR_BIN", os.path.expanduser("~/.local/bin/herdr"))
+REPO = os.environ.get("PI_REPO", os.path.expanduser("~/code/pi-legion-setup"))
+WT_BASE = os.path.expanduser("~/code/.worktrees/pi-legion-setup")
+WORKSPACE_LABEL = os.environ.get("PI_HERDR_WORKSPACE", "pi-swarm")
+
+
+def roles(worker_count):
+    if not 1 <= worker_count <= 3:
+        raise ValueError("worker count must be 1..3 (Basalt has 4 slots incl. lead)")
+    return ["lead"] + [f"worker{i}" for i in range(1, worker_count + 1)] + ["shell"]
+
+
+def role_cwd(role):
+    if role == "worker3":
+        path = os.path.join(WT_BASE, "swarm-worker3")
+        return path if os.path.isdir(path) else REPO
+    if role in ("worker1", "worker2"):
+        path = os.path.join(WT_BASE, f"prompt7-basalt-resume-{role}")
+        return path if os.path.isdir(path) else REPO
+    return REPO
+
+
+def herdr(*args):
+    out = subprocess.run([HERDR, *args], capture_output=True, text=True, timeout=120)
+    if out.returncode != 0:
+        raise RuntimeError(f"herdr {' '.join(args)} failed: {out.stderr.strip() or out.stdout.strip()}")
+    return json.loads(out.stdout) if out.stdout.strip() else {}
+
+
+def workspace_panes():
+    workspaces = herdr("workspace", "list")["result"]["workspaces"]
+    ws = next((w for w in workspaces if w.get("label") == WORKSPACE_LABEL), None)
+    if ws is None:
+        return None, {}
+    panes = herdr("pane", "list")["result"]["panes"]
+    mine = {p["label"]: p for p in panes
+            if p.get("workspace_id") == ws["workspace_id"] and p.get("label")}
+    return ws, mine
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--check", action="store_true", help="report layout, exit 1 if a role is missing")
+    ap.add_argument("--workers", type=int,
+                    default=int(os.environ.get("PI_WORKER_COUNT", "3")))
+    args = ap.parse_args()
+    want = roles(args.workers)
+    ws, panes = workspace_panes()
+    if ws is None:
+        print(f"workspace {WORKSPACE_LABEL!r} not found; start Herdr and create it first")
+        return 1
+    missing = [r for r in want if r not in panes]
+    for role in want:
+        pane = panes.get(role)
+        print(f"{role}: {pane['pane_id'] if pane else 'MISSING'}")
+    if args.check:
+        return 1 if missing else 0
+    if not missing:
+        print("layout already lead + %d workers + shell; nothing to do" % args.workers)
+        return 0
+    anchor = (panes.get("shell") or next(iter(panes.values())))["pane_id"]
+    for role in missing:
+        if args.dry_run:
+            print(f"would create {role} by splitting {anchor}, cwd={role_cwd(role)}")
+            continue
+        result = herdr("pane", "split", "--pane", anchor, "--direction", "down",
+                       "--cwd", role_cwd(role), "--env", f"PI_ROLE={role}", "--no-focus")
+        pane_id = result["result"]["pane"]["pane_id"]
+        herdr("pane", "rename", pane_id, role)
+        if role != "shell":
+            herdr("agent", "start", role, "--kind", "pi", "--pane", pane_id,
+                  "--timeout", "60000")
+        print(f"created {role}: {pane_id}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

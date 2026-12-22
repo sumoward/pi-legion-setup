@@ -211,18 +211,30 @@ let nextRefreshAt = 0;
 // latches another:
 // - frame: confirmed iframe policy block (or a promptless refusal where the
 //   policy is not queryable and permission was not denied);
-// - permission: retryable browser permission denial, recomputed on every
+// - permission: the Permissions API snapshot, recomputed on every
 //   diagnostics check so denied -> granted restores Push to Talk;
+// - refusal: a NotAllowed refusal the snapshot alone cannot represent, e.g.
+//   the user dismissed the prompt and permission is still "prompt" (or the
+//   state is unreadable). It is separate from the snapshot so the automatic
+//   diagnostics refresh after a refusal cannot clear it on an unchanged
+//   "prompt"/unreadable result and make the Win+H fallback disappear. It
+//   clears only on a confirmed permission recovery (a later "granted" when
+//   the refusal happened without a grant) or a successful mic retest;
 // - speech service: Web Speech itself unavailable/refusing, independent of
 //   microphone access, so a successful mic test must not clear it;
 // - mic test failure: a non-permission getUserMedia failure (no device,
 //   device busy, insecure context, ...), cleared only by a successful retest.
 let voiceBlockedByFrame = false;
 let voiceBlockedByPermission = false;
+let voiceBlockedByRefusal = false;
+// Whether a later "granted" snapshot counts as recovery from the refusal.
+// False when the refusal happened despite an existing grant (mic test), so
+// an unchanged "granted" refresh cannot clear it; only a retest can.
+let refusalClearsOnGrant = false;
 let voiceBlockedBySpeechService = false;
 let voiceBlockedByMicTestFailure = false;
 function voiceBlocked(): boolean {
-  return voiceBlockedByFrame || voiceBlockedByPermission || voiceBlockedBySpeechService || voiceBlockedByMicTestFailure;
+  return voiceBlockedByFrame || voiceBlockedByPermission || voiceBlockedByRefusal || voiceBlockedBySpeechService || voiceBlockedByMicTestFailure;
 }
 let isListening = false;
 let activeRecognition: any = null;
@@ -1103,13 +1115,15 @@ async function queryMicPermissionState(): Promise<string> {
 }
 
 // Classify a NotAllowed-style refusal into exactly one blocker. A retryable
-// permission denial must never latch the frame flag: when the frame allows
-// microphone access, or permission is explicitly denied, the block is
-// permission-derived and a later grant (plus a successful retest) restores
-// Push to Talk. Only a confirmed policy block, or a promptless refusal with
-// unqueryable policy and no denial, counts as a frame block. For speech
-// recognition, a refusal despite frame access and granted permission is a
-// speech-service block, which a successful mic test must retain.
+// permission denial must never latch the frame flag. An explicit denial is
+// the permission snapshot (a later grant restores Push to Talk). A refusal
+// while permission is still "prompt"/unreadable, or a mic-test refusal
+// despite a grant, latches the separate refusal blocker: the snapshot alone
+// would not show it, and the automatic diagnostics refresh after the
+// refusal must not clear it. Only a confirmed policy block, or a promptless
+// refusal with unqueryable policy and no denial, counts as a frame block.
+// For speech recognition, a refusal despite frame access and granted
+// permission is a speech-service block, which a successful mic test retains.
 async function recordNotAllowedBlock(source: "mic-test" | "speech"): Promise<void> {
   const info = detectFrameMicPolicy();
   if (info.frameAllowsMic.startsWith("no")) {
@@ -1123,7 +1137,10 @@ async function recordNotAllowedBlock(source: "mic-test" | "speech"): Promise<voi
   }
   if (info.frameAllowsMic === "yes") {
     if (source === "speech" && permState === "granted") voiceBlockedBySpeechService = true;
-    else voiceBlockedByPermission = true;
+    else {
+      voiceBlockedByRefusal = true;
+      refusalClearsOnGrant = permState !== "granted";
+    }
     return;
   }
   voiceBlockedByFrame = true;
@@ -1156,8 +1173,18 @@ async function refreshMicDiagnostics(): Promise<void> {
   // Speech-service and mic-test-failure blocks are independent and retained.
   if (info.frameAllowsMic.startsWith("no")) voiceBlockedByFrame = true;
   else if (info.frameAllowsMic === "yes") voiceBlockedByFrame = false;
-  // Recomputed every check: denied -> granted clears the permission block.
+  // Permission snapshot recomputed every check: denied -> granted clears it.
   voiceBlockedByPermission = permState === "denied";
+  // A refusal blocker is NOT recomputed from the snapshot: an unchanged
+  // "prompt" or unreadable result after a refusal is not a recovery, so the
+  // Win+H fallback the user was just told to use stays. Only a confirmed
+  // grant (when the refusal happened without one) clears it here; a
+  // successful mic retest clears it in toggleMicTest. An independent
+  // speech-service block is retained either way.
+  if (permState === "granted" && refusalClearsOnGrant) {
+    voiceBlockedByRefusal = false;
+    refusalClearsOnGrant = false;
+  }
   updateVoiceButtonMode();
 
   $("diagInFrame").textContent = info.inFrame ? "Yes (embedded iframe)" : "No (top-level)";
@@ -1309,10 +1336,13 @@ async function toggleMicTest(): Promise<void> {
     btn.textContent = "Stop Microphone Test";
     status.textContent = "Microphone active! Speak to verify input level.";
     // A working meter proves frame + permission + device are fine, so those
-    // blocks clear and Push to Talk is restored. An independent
-    // speech-service block is retained: mic access alone does not fix it.
+    // blocks (including a refusal the snapshot could not clear) clear and
+    // Push to Talk is restored. An independent speech-service block is
+    // retained: mic access alone does not fix it.
     voiceBlockedByFrame = false;
     voiceBlockedByPermission = false;
+    voiceBlockedByRefusal = false;
+    refusalClearsOnGrant = false;
     voiceBlockedByMicTestFailure = false;
     updateVoiceButtonMode();
 

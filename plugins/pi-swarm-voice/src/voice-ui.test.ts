@@ -77,7 +77,8 @@ function makeVoiceHarness() {
     sliceBetween("async function toggleMicTest", "// --- Server Tool Calls ---"),
     "return { voiceBlocked, refreshMicDiagnostics, toggleMicTest, recordNotAllowedBlock,",
     "  flags: () => ({ frame: voiceBlockedByFrame, permission: voiceBlockedByPermission,",
-    "    speech: voiceBlockedBySpeechService, micFailure: voiceBlockedByMicTestFailure }) };",
+    "    refusal: voiceBlockedByRefusal, speech: voiceBlockedBySpeechService,",
+    "    micFailure: voiceBlockedByMicTestFailure }) };",
   ].join("\n");
   const transformed = new (globalThis as any).Bun.Transpiler({ loader: "ts" }).transformSync(code);
   const transpiled = typeof transformed === "string" ? transformed : transformed.code;
@@ -95,7 +96,7 @@ describe("mic test failure classification (behavioral)", () => {
     h.env.micError = notAllowed();
     await h.toggleMicTest();
     await flush(); // let the diagnostics refresh settle
-    expect(h.flags()).toEqual({ frame: false, permission: true, speech: false, micFailure: false });
+    expect(h.flags()).toEqual({ frame: false, permission: true, refusal: false, speech: false, micFailure: false });
     expect(h.voiceBlocked()).toBe(true);
     expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
 
@@ -103,7 +104,7 @@ describe("mic test failure classification (behavioral)", () => {
     h.env.micError = null;
     await h.toggleMicTest(); // successful retest, no diagnostics re-check first
     await flush();
-    expect(h.flags()).toEqual({ frame: false, permission: false, speech: false, micFailure: false });
+    expect(h.flags()).toEqual({ frame: false, permission: false, refusal: false, speech: false, micFailure: false });
     expect(h.voiceBlocked()).toBe(false);
     expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
   });
@@ -115,7 +116,7 @@ describe("mic test failure classification (behavioral)", () => {
     expect(h.flags().speech).toBe(true);
     await h.toggleMicTest(); // meter works
     await flush();
-    expect(h.flags()).toEqual({ frame: false, permission: false, speech: true, micFailure: false });
+    expect(h.flags()).toEqual({ frame: false, permission: false, refusal: false, speech: true, micFailure: false });
     expect(h.voiceBlocked()).toBe(true);
     expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
   });
@@ -138,11 +139,78 @@ describe("mic test failure classification (behavioral)", () => {
     h.env.micError = Object.assign(new Error("no device"), { name: "NotFoundError" });
     await h.toggleMicTest();
     await flush();
-    expect(h.flags()).toEqual({ frame: false, permission: false, speech: false, micFailure: true });
+    expect(h.flags()).toEqual({ frame: false, permission: false, refusal: false, speech: false, micFailure: true });
     await h.refreshMicDiagnostics(); // diagnostics alone must not clear it
     expect(h.voiceBlocked()).toBe(true);
     h.env.micError = null;
     await h.toggleMicTest();
+    await flush();
+    expect(h.voiceBlocked()).toBe(false);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
+  });
+});
+
+describe("refusal while permission stays prompt (behavioral)", () => {
+  test("dismissed mic-test prompt keeps Win+H through the automatic refresh; grant recovers", async () => {
+    const h = makeVoiceHarness(); // frame allows mic
+    h.env.permState = "prompt"; // prompt dismissed, site not blocked
+    h.env.micError = notAllowed();
+    await h.toggleMicTest();
+    await flush(); // automatic diagnostics refresh, still "prompt"
+    expect(h.flags()).toEqual({ frame: false, permission: false, refusal: true, speech: false, micFailure: false });
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+
+    await h.refreshMicDiagnostics(); // unchanged prompt is not a recovery
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+
+    h.env.permState = "granted"; // confirmed permission recovery
+    await h.refreshMicDiagnostics();
+    expect(h.flags().refusal).toBe(false);
+    expect(h.voiceBlocked()).toBe(false);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
+  });
+
+  test("speech refusal at prompt survives prompt/unreadable refresh; successful retest clears it, speech block retained", async () => {
+    const h = makeVoiceHarness();
+    h.env.permState = "granted";
+    await h.recordNotAllowedBlock("speech"); // independent speech-service block
+    expect(h.flags().speech).toBe(true);
+
+    h.env.permState = "prompt";
+    await h.recordNotAllowedBlock("speech"); // refusal the snapshot cannot show
+    await h.refreshMicDiagnostics(); // automatic refresh, still prompt
+    expect(h.flags().refusal).toBe(true);
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+
+    h.env.permState = "unknown"; // unreadable result is not a recovery either
+    await h.refreshMicDiagnostics();
+    expect(h.flags().refusal).toBe(true);
+    expect(h.voiceBlocked()).toBe(true);
+
+    h.env.permState = "granted";
+    h.env.micError = null;
+    await h.toggleMicTest(); // successful retest clears refusal only
+    await flush();
+    expect(h.flags()).toEqual({ frame: false, permission: false, refusal: false, speech: true, micFailure: false });
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+  });
+
+  test("mic-test refusal despite a grant is not cleared by an unchanged granted refresh", async () => {
+    const h = makeVoiceHarness();
+    h.env.permState = "granted";
+    h.env.micError = notAllowed();
+    await h.toggleMicTest();
+    await flush(); // automatic refresh still reports granted
+    expect(h.flags().refusal).toBe(true);
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+
+    h.env.micError = null;
+    await h.toggleMicTest(); // only a successful retest recovers this one
     await flush();
     expect(h.voiceBlocked()).toBe(false);
     expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");

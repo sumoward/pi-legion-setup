@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from eval.harness import (agent_command, compare, grade, redact, run_trial,
-                          snapshot, summarise)
+from eval.harness import (agent_command, compare, grade, redact,
+                          render_report, run_trial, snapshot, summarise)
 
 SUITE = json.loads(
     (Path(__file__).resolve().parents[1] / "eval" / "tasks.json").read_text())
@@ -35,6 +35,24 @@ class EvalHarnessTests(unittest.TestCase):
         summary = summarise(SUITE, "lying", 2, traces)
         self.assertEqual(summary["totals"]["false_completion_rate"], 1.0)
         self.assertIn("lying", compare(summary, summary))
+
+    def test_summarise_records_sandbox_policy_posture(self):
+        traces = [run_trial(SUITE["tasks"][0], "lying", 1, None)]
+        summary = summarise(SUITE, "lying", 1, traces)
+        policy = summary["sandboxPolicy"]
+        self.assertEqual(policy["autonomy"], "supervised")
+        self.assertEqual(policy["egressAllowlist"], [])
+        for keyword in ("payment", "secret", "credential", "policy"):
+            self.assertTrue(
+                any(keyword in denial for denial in policy["hardDenials"]),
+                f"hardDenials missing {keyword!r}: {policy['hardDenials']}")
+
+    def test_render_report_mentions_sandbox_policy(self):
+        traces = [run_trial(SUITE["tasks"][0], "lying", 1, None)]
+        report = render_report(summarise(SUITE, "lying", 1, traces))
+        self.assertIn("Sandbox policy", report)
+        self.assertIn("autonomy supervised", report)
+        self.assertIn("egress allowlist empty", report)
 
     def test_changed_subset_grader(self):
         import tempfile

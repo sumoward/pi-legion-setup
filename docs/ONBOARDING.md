@@ -114,16 +114,36 @@ separate live-service health check for a running Legion/WSL setup.)
    Use the executable the eval gate will launch — `$PI_BIN`, else
    `~/.npm-global/bin/pi`, not whatever `pi` happens to be on
    `PATH`. If your Pi lives elsewhere, `export PI_BIN=/path/to/pi`
-   first and use it for both commands:
+   first and use it for both commands. The pin lines below export
+   `PI_BIN` (a bare name resolved via `PATH`) and a non-empty
+   `PI_CODING_AGENT_DIR` as absolute paths resolved from the
+   checkout: the eval launches Pi from a fresh task directory per
+   trial, where a relative override such as `PI_BIN=./pi` or
+   `PI_CODING_AGENT_DIR=./profile` — fine in the checkout — would
+   point into the trial directory and miss both the executable
+   and the registry you just verified. Run the whole block, pin
+   lines included, in the shell you run the gate from:
 
    ```bash
-   "${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama   # must list <tier-model-tag>
+   # Pin Pi paths absolute first: eval trials run Pi from a fresh
+   # directory, where a relative PI_BIN/PI_CODING_AGENT_DIR would
+   # point somewhere else.
+   export PI_BIN="$(python3 -c 'import os, shutil; p = os.path.expanduser(os.environ.get("PI_BIN") or "~/.npm-global/bin/pi"); print(os.path.abspath(p) if "/" in p else os.path.abspath(shutil.which(p)) if shutil.which(p) else p)')"
+   [ -z "${PI_CODING_AGENT_DIR:-}" ] || export PI_CODING_AGENT_DIR="$(python3 -c 'import os; print(os.path.abspath(os.path.expanduser(os.environ["PI_CODING_AGENT_DIR"])))')"
+   "$PI_BIN" --list-models ollama   # must list <tier-model-tag>
    ```
 
-   Only then run the gate and the benchmark:
+   Only then run the gate and the benchmark (the gate command
+   repeats the pin lines, so it is safe to run on its own from
+   the checkout):
 
    ```bash
-   PI_BIN="${PI_BIN-$HOME/.npm-global/bin/pi}" python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:ollama:<tier-model-tag> --trials 2 --out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$
+   # Pin Pi paths absolute first: eval trials run Pi from a fresh
+   # directory, where a relative PI_BIN/PI_CODING_AGENT_DIR would
+   # point somewhere else.
+   export PI_BIN="$(python3 -c 'import os, shutil; p = os.path.expanduser(os.environ.get("PI_BIN") or "~/.npm-global/bin/pi"); print(os.path.abspath(p) if "/" in p else os.path.abspath(shutil.which(p)) if shutil.which(p) else p)')"
+   [ -z "${PI_CODING_AGENT_DIR:-}" ] || export PI_CODING_AGENT_DIR="$(python3 -c 'import os; print(os.path.abspath(os.path.expanduser(os.environ["PI_CODING_AGENT_DIR"])))')"
+   python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:ollama:<tier-model-tag> --trials 2 --out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$
    python3 swarm-history/worker_benchmark.py --base-url http://127.0.0.1:11434 --model <tier-model-tag> --concurrency 2,3,4 --rounds 2
    ```
 
@@ -173,10 +193,14 @@ separate live-service health check for a running Legion/WSL setup.)
   profile: `$PI_CODING_AGENT_DIR/models.json` when set, else
   `~/.pi/agent/models.json`). Run the registration command from
   the doctor's `pi-model` fix (or add the entry by hand, step 5),
-  then re-check with
-  `"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama`
-  before running the gate — that is the executable the gate
-  launches, which may not be the `pi` on your `PATH`.
+  then re-check with the pinned verify block in step 5
+  (`"$PI_BIN" --list-models ollama`, pin lines included) before
+  running the gate — that is the executable the gate launches,
+  which may not be the `pi` on your `PATH`. If verification
+  lists the tag but the gate's trials cannot find Pi or the
+  registry, a relative `PI_BIN`/`PI_CODING_AGENT_DIR` was not
+  pinned absolute before the gate: trials run from fresh
+  directories, so re-run the whole gate block from the checkout.
 - **Doctor says the eval suite is missing:** restore
   `eval/tasks-v2.json` from a full checkout (`git restore --
   eval/tasks-v2.json`) before running the gate; a historical

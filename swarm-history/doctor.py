@@ -57,16 +57,43 @@ OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 PI_MODELS_REL_PATH = ".pi/agent/models.json"
 # The eval harness launches $PI_BIN, else ~/.npm-global/bin/pi
 # (eval/harness.py agent_command) -- never a bare `pi` from PATH.
-# Verification and gate commands below pin that same executable.
-PI_BIN_SHELL = '"${PI_BIN-$HOME/.npm-global/bin/pi}"'
+# It launches Pi from a fresh task directory per trial, inheriting
+# $PI_BIN and $PI_CODING_AGENT_DIR: a relative override (./pi,
+# ./profile) that works in the checkout would point into the trial
+# directory there, so the verification and gate commands below
+# first pin both to absolute paths resolved from the checkout
+# (bare PI_BIN names via PATH lookup, a non-empty
+# PI_CODING_AGENT_DIR as given). Pinning exports them, so
+# registration, verification and the gate in one shell all agree
+# on the same executable and the same registry.
+PI_PIN_SHELL = (
+    "# Pin Pi paths absolute first: eval trials run Pi from a fresh\n"
+    "# directory, where a relative PI_BIN/PI_CODING_AGENT_DIR would\n"
+    "# point somewhere else.\n"
+    "export PI_BIN=\"$(python3 -c 'import os, shutil; "
+    "p = os.path.expanduser(os.environ.get(\"PI_BIN\") or "
+    "\"~/.npm-global/bin/pi\"); "
+    "print(os.path.abspath(p) if \"/\" in p else "
+    "os.path.abspath(shutil.which(p)) if shutil.which(p) else p)')\"\n"
+    "[ -z \"${PI_CODING_AGENT_DIR:-}\" ] || "
+    "export PI_CODING_AGENT_DIR=\"$(python3 -c 'import os; "
+    "print(os.path.abspath(os.path.expanduser("
+    "os.environ[\"PI_CODING_AGENT_DIR\"])))')\"")
 
 
 def resolve_pi_models_path(environ=None):
-    """Path of the models.json Pi will actually load."""
+    """Path of the models.json Pi will actually load.
+
+    A relative $PI_CODING_AGENT_DIR is resolved against the
+    current directory (the checkout the doctor/registration run
+    from), matching the absolute path the gate commands export
+    for the trials.
+    """
     env = os.environ if environ is None else environ
     agent_dir = env.get("PI_CODING_AGENT_DIR")
     if agent_dir:
-        return pathlib.Path(agent_dir) / "models.json"
+        return (pathlib.Path(os.path.abspath(
+            os.path.expanduser(agent_dir))) / "models.json")
     return pathlib.Path.home() / PI_MODELS_REL_PATH
 _MODEL_TAG = re.compile(r"^[a-z0-9][a-z0-9._-]*(:[a-z0-9][a-z0-9._-]*)?$")
 
@@ -111,8 +138,11 @@ def pi_registration_command(model=None, context_tokens=None):
         f"tag = {json.dumps(tag)}",
         f"context = {context}",
         f"max_tokens = {max_tokens}",
-        "agent_dir = (os.environ.get('PI_CODING_AGENT_DIR')",
-        "             or str(pathlib.Path.home() / '.pi' / 'agent'))",
+        "# Absolute, so the printed path is the registry the gate",
+        "# trials will read even if PI_CODING_AGENT_DIR was relative.",
+        "agent_dir = os.path.abspath(os.path.expanduser(",
+        "    os.environ.get('PI_CODING_AGENT_DIR')",
+        "    or str(pathlib.Path.home() / '.pi' / 'agent')))",
         "# $PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json",
         "path = pathlib.Path(agent_dir) / 'models.json'",
         "try:",
@@ -215,11 +245,17 @@ def pi_verify_command(model=None):
     Resolves Pi exactly as the eval harness does ($PI_BIN, else
     ~/.npm-global/bin/pi): a bare `pi` from PATH could list the
     tag while the gate launches a different, missing executable.
+    Both paths are pinned absolute first (see PI_PIN_SHELL), so
+    a relative $PI_BIN/./pi or $PI_CODING_AGENT_DIR that verifies
+    in the checkout is the same executable and registry the
+    trials -- launched from fresh directories -- will use.
     """
     tag = _valid_tag(model) or "<tier-model-tag>"
-    return (f"{PI_BIN_SHELL} --list-models ollama  # must list "
-            f"{tag}; stop if it does not (same executable the "
-            "eval gate launches; set PI_BIN if Pi lives elsewhere)")
+    return (f"{PI_PIN_SHELL}\n"
+            f"\"$PI_BIN\" --list-models ollama  # must list "
+            f"{tag}; stop if it does not (same executable and "
+            "profile the eval gate launches; set PI_BIN if Pi "
+            "lives elsewhere)")
 
 
 def eval_gate_commands(model=None):
@@ -236,14 +272,17 @@ def eval_gate_commands(model=None):
     blocked at warmup -- never overwrites a prior run's results.
     The tag must also be registered with Pi first
     (``pi_registration_command``): Ollama holding the weights does
-    not make the tag selectable by Pi. The eval command pins
-    ``PI_BIN`` to the harness's own resolution ($PI_BIN, else
-    ~/.npm-global/bin/pi) and exports it to the harness, so the
-    gate launches the executable ``pi_verify_command`` checked
-    even when PI_BIN was set but not exported.
+    not make the tag selectable by Pi. The eval command first
+    pins ``PI_BIN`` and a non-empty ``PI_CODING_AGENT_DIR`` to
+    absolute paths (see PI_PIN_SHELL) and exports them to the
+    harness, so the gate launches the executable and reads the
+    registry ``pi_verify_command`` checked -- even when PI_BIN
+    was set but not exported, and even when either override was
+    relative to the checkout while the trials run from fresh
+    directories.
     """
     tag = _valid_tag(model) or "<tier-model-tag>"
-    eval_cmd = (f"PI_BIN={PI_BIN_SHELL} "
+    eval_cmd = (f"{PI_PIN_SHELL}\n"
                 f"python3 -m eval.harness run --suite {EVAL_SUITE_PATH} "
                 f"--agent pi:ollama:{tag} --trials 2 "
                 "--out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$")

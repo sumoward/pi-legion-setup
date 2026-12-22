@@ -269,12 +269,12 @@ class PiRegistrationTests(unittest.TestCase):
         self.assertIn('register the exact tag with Pi', fix)
         self.assertIn('.pi/agent/models.json', fix)
         self.assertIn('http://127.0.0.1:11434/v1', fix)
-        self.assertIn('"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama', fix)
+        self.assertIn('"$PI_BIN" --list-models ollama', fix)
         self.assertIn('must list qwen2.5-coder:14b', fix)
         # Registration and verification precede the eval command.
         self.assertLess(fix.index('models.json'),
-                        fix.index('"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama'))
-        self.assertLess(fix.index('"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama'),
+                        fix.index('"$PI_BIN" --list-models ollama'))
+        self.assertLess(fix.index('"$PI_BIN" --list-models ollama'),
                         fix.index('eval.harness'))
 
     def test_pi_model_check_warns_unregistered_passes_registered(self):
@@ -282,7 +282,7 @@ class PiRegistrationTests(unittest.TestCase):
             pi_registered_models=('qwen3.5:9b',)))['pi-model']
         self.assertEqual(warn['status'], 'warn')
         self.assertIn('not registered in Pi', warn['detail'])
-        self.assertIn('"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama', warn['fix'])
+        self.assertIn('"$PI_BIN" --list-models ollama', warn['fix'])
         ok = report(pi_registered_models=('qwen2.5-coder:14b',))
         self.assertEqual(by_name(ok)['pi-model']['status'], 'pass')
         self.assertEqual(ok['warnings'], 0)
@@ -294,7 +294,7 @@ class PiRegistrationTests(unittest.TestCase):
                    pi_registered_models=('qwen2.5-coder:14b',))
         fix = by_name(r)['eval-gate']['fix']
         self.assertNotIn('register the exact tag', fix)
-        self.assertIn('"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama', fix)
+        self.assertIn('"$PI_BIN" --list-models ollama', fix)
         self.assertIn('pi:ollama:qwen2.5-coder:14b', fix)
 
     def test_registration_creates_preserves_and_is_idempotent(self):
@@ -368,15 +368,166 @@ class PiRegistrationTests(unittest.TestCase):
 
     def test_verify_and_gate_launch_the_same_pi_executable(self):
         # Harness: $PI_BIN else ~/.npm-global/bin/pi, never PATH pi.
+        # Both commands first pin PI_BIN/PI_CODING_AGENT_DIR to
+        # absolute paths (trials run from fresh directories, where
+        # a relative override would point somewhere else), then
+        # launch that same pinned executable.
         verify = doctor.pi_verify_command('qwen2.5-coder:14b')
-        self.assertTrue(verify.startswith(
-            '"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models'))
+        self.assertTrue(verify.startswith(doctor.PI_PIN_SHELL))
+        self.assertIn('\n"$PI_BIN" --list-models ollama', verify)
         eval_cmd, _ = doctor.eval_gate_commands('qwen2.5-coder:14b')
-        self.assertTrue(eval_cmd.startswith(
-            'PI_BIN="${PI_BIN-$HOME/.npm-global/bin/pi}" '
-            'python3 -m eval.harness'))
+        self.assertTrue(eval_cmd.startswith(doctor.PI_PIN_SHELL))
+        self.assertIn('\npython3 -m eval.harness run ', eval_cmd)
+        self.assertIn('export PI_BIN=', doctor.PI_PIN_SHELL)
+        self.assertIn('export PI_CODING_AGENT_DIR=',
+                      doctor.PI_PIN_SHELL)
         # A PATH-only pi must not be what either command runs.
         self.assertNotIn(' pi --list-models', verify)
+
+    def _write_pi_fixture(self, path):
+        # Lists the ollama models in the active profile's registry,
+        # like `pi --list-models ollama`, and echoes the pinned env.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, pathlib\n'
+            "agent = (os.environ.get('PI_CODING_AGENT_DIR')\n"
+            "         or str(pathlib.Path.home() / '.pi' / 'agent'))\n"
+            "data = json.loads((pathlib.Path(agent)"
+            " / 'models.json').read_text())\n"
+            "print('\\n'.join(m['id'] for m in"
+            " data['providers']['ollama']['models']))\n"
+            "print('PI_BIN=' + os.environ.get('PI_BIN', '<unset>'))\n"
+            "print('PI_CODING_AGENT_DIR='\n"
+            "      + os.environ.get('PI_CODING_AGENT_DIR', '<unset>'))\n")
+        path.chmod(0o755)
+
+    def _write_stub_harness(self, checkout):
+        # Simulates eval.harness run_trial: launch $PI_BIN from a
+        # fresh trial directory, inheriting the exported env.
+        pkg = checkout / 'eval'
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / '__init__.py').write_text('')
+        (pkg / 'harness.py').write_text(
+            'import os, subprocess, sys, tempfile\n'
+            'with tempfile.TemporaryDirectory() as trial:\n'
+            '    result = subprocess.run(\n'
+            "        [os.environ['PI_BIN'], '--list-models', 'ollama'],\n"
+            '        cwd=trial, env=os.environ,\n'
+            '        capture_output=True, text=True)\n'
+            "print(result.stdout, end='')\n"
+            "print(result.stderr, end='', file=sys.stderr)\n"
+            'sys.exit(result.returncode)\n')
+
+    def _run_shell(self, script, cwd, home, extra_env=None):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('PI_CODING_AGENT_DIR', 'PI_BIN')}
+        env.update({'HOME': str(home), 'USERPROFILE': str(home)})
+        env.update(extra_env or {})
+        return subprocess.run(['bash', '-c', script], cwd=cwd,
+                              capture_output=True, text=True,
+                              env=env, timeout=30)
+
+    def test_relative_pi_bin_and_profile_survive_trial_directory(self):
+        # Devin: PI_BIN=./pi and PI_CODING_AGENT_DIR=./profile
+        # verify in the checkout, but trials launch Pi from a
+        # fresh directory where both relative paths miss. The
+        # printed registration -> verify -> gate sequence must pin
+        # both absolute so the trial finds executable + registry.
+        with tempfile.TemporaryDirectory() as td:
+            checkout = Path(td).resolve() / 'checkout'
+            home = Path(td).resolve() / 'home'
+            checkout.mkdir(parents=True)
+            home.mkdir()
+            self._write_pi_fixture(checkout / 'pi')
+            self._write_stub_harness(checkout)
+            eval_cmd, _ = doctor.eval_gate_commands(
+                'qwen2.5-coder:14b')
+            script = '\n'.join([
+                doctor.pi_registration_command(
+                    'qwen2.5-coder:14b', 65536),
+                doctor.pi_verify_command('qwen2.5-coder:14b'),
+                eval_cmd])
+            result = self._run_shell(
+                script, checkout, home,
+                {'PI_BIN': './pi',
+                 'PI_CODING_AGENT_DIR': './profile'})
+            self.assertEqual(result.returncode, 0,
+                             result.stdout + result.stderr)
+            # Registered in the checkout profile, reported absolute.
+            self.assertIn(
+                'registered ollama/qwen2.5-coder:14b in '
+                f'{checkout}/profile/models.json', result.stdout)
+            self.assertTrue(
+                (checkout / 'profile/models.json').exists())
+            # Verify and the trial (fresh cwd) both list the tag
+            # via the pinned absolute executable and profile.
+            self.assertGreaterEqual(
+                result.stdout.count('qwen2.5-coder:14b'), 3)
+            self.assertIn(f'PI_BIN={checkout}/pi', result.stdout)
+            self.assertIn(
+                f'PI_CODING_AGENT_DIR={checkout}/profile',
+                result.stdout)
+        # The doctor's own probe resolves a relative profile the
+        # same way, against its working directory.
+        self.assertEqual(
+            doctor.resolve_pi_models_path(
+                {'PI_CODING_AGENT_DIR': './profile'}),
+            Path.cwd() / 'profile/models.json')
+
+    def test_bare_pi_bin_resolved_via_path_and_pinned_absolute(self):
+        # A bare PI_BIN name keeps PATH lookup, but is exported
+        # absolute so the trial directory cannot lose it.
+        with tempfile.TemporaryDirectory() as td:
+            checkout = Path(td).resolve() / 'checkout'
+            home = Path(td).resolve() / 'home'
+            checkout.mkdir(parents=True)
+            home.mkdir()
+            self._write_pi_fixture(checkout / 'bin/pi-fixture')
+            self._write_stub_harness(checkout)
+            profile = checkout / 'profile'
+            profile.mkdir()
+            (profile / 'models.json').write_text(json.dumps(
+                {'providers': {'ollama': {
+                    'models': [{'id': 'qwen2.5-coder:14b'}]}}}))
+            eval_cmd, _ = doctor.eval_gate_commands(
+                'qwen2.5-coder:14b')
+            script = '\n'.join([
+                doctor.pi_verify_command('qwen2.5-coder:14b'),
+                eval_cmd])
+            result = self._run_shell(
+                script, checkout, home,
+                {'PI_BIN': 'pi-fixture',
+                 'PI_CODING_AGENT_DIR': 'profile',
+                 'PATH': f"{checkout}/bin:{os.environ['PATH']}"})
+            self.assertEqual(result.returncode, 0,
+                             result.stdout + result.stderr)
+            self.assertIn(f'PI_BIN={checkout}/bin/pi-fixture',
+                          result.stdout)
+            self.assertIn(
+                f'PI_CODING_AGENT_DIR={checkout}/profile',
+                result.stdout)
+
+    def test_unset_overrides_default_pi_and_leave_profile_unset(self):
+        with tempfile.TemporaryDirectory() as td:
+            checkout = Path(td).resolve() / 'checkout'
+            home = Path(td).resolve() / 'home'
+            checkout.mkdir(parents=True)
+            self._write_pi_fixture(home / '.npm-global/bin/pi')
+            registry = home / '.pi/agent/models.json'
+            registry.parent.mkdir(parents=True)
+            registry.write_text(json.dumps({'providers': {'ollama': {
+                'models': [{'id': 'qwen2.5-coder:14b'}]}}}))
+            result = self._run_shell(
+                doctor.pi_verify_command('qwen2.5-coder:14b'),
+                checkout, home)
+            self.assertEqual(result.returncode, 0,
+                             result.stdout + result.stderr)
+            self.assertIn('qwen2.5-coder:14b', result.stdout)
+            self.assertIn(f'PI_BIN={home}/.npm-global/bin/pi',
+                          result.stdout)
+            self.assertIn('PI_CODING_AGENT_DIR=<unset>',
+                          result.stdout)
 
     def test_registration_uses_pi_coding_agent_dir_profile(self):
         with tempfile.TemporaryDirectory() as td:

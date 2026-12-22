@@ -816,7 +816,7 @@ case "$cmd" in
       echo "[ERROR] Role pane '$role' not found in session '$SESSION:wall'." >&2
       exit 1
     fi
-    tmux send-keys -t "$pane_id" -l "$msg"
+    tmux send-keys -t "$pane_id" -l -- "$msg"
     tmux send-keys -t "$pane_id" Enter
     echo "[OK] Sent to pane $role ($pane_id)"
     ;;

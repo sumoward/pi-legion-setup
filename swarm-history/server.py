@@ -52,7 +52,13 @@ slider.oninput=()=>{idx=+slider.value;render(true)};q.oninput=()=>{idx=0;render(
 load();setInterval(load,15000);
 </script></body></html>"""
 
-def make_handler(sessions, queue, logs='~/pi-logs'):
+LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
+
+def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
+    # Voice POSTs can dispatch text into swarm panes, so they are only
+    # served on a loopback bind. On any other bind they are refused
+    # outright (no unauthenticated dispatch/transcribe).
+    voice_allowed = host in LOOPBACK_HOSTS
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def send_body(self, body, ctype, status=200):
@@ -70,10 +76,30 @@ def make_handler(sessions, queue, logs='~/pi-logs'):
             else: self.send_response(404); self.end_headers()
         def do_POST(self):
             try:
-                length = int(self.headers.get('Content-Length') or 0)
+                if self.path.startswith('/api/voice/') and not voice_allowed:
+                    return self.send_json(
+                        {'error': 'voice endpoints are loopback-only; '
+                                  'refusing on non-loopback bind'}, 403)
+                raw_length = self.headers.get('Content-Length')
+                try:
+                    length = int(raw_length) if raw_length is not None else 0
+                except ValueError:
+                    return self.send_json(
+                        {'error': 'invalid Content-Length'}, 400)
+                if length < 0:
+                    return self.send_json(
+                        {'error': 'invalid Content-Length'}, 400)
                 if length > voice.MAX_AUDIO_BYTES:
                     return self.send_json({'error': 'audio too large'}, 413)
-                raw = self.rfile.read(length) if length else b''
+                # Read exactly length bytes, in chunks, never past the cap.
+                chunks, remaining = [], length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                raw = b''.join(chunks)
                 if self.path == '/api/voice/transcribe':
                     text, port = voice.transcribe(raw)
                     self.send_json({'text': text, 'port': port})
@@ -96,4 +122,4 @@ if __name__ == '__main__':
     a.add_argument('--logs', default='~/pi-logs')
     x = a.parse_args()
     print(f"Pi Swarm History http://{x.host}:{x.port}")
-    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs)).serve_forever()
+    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs, host=x.host)).serve_forever()

@@ -21,8 +21,13 @@ Open in Chrome on the Legion (outside Muse):
 
 Record → Stop & transcribe → check text → Send to swarm. Audio is
 16 kHz mono WAV, forwarded only to local Whisper, never stored.
-Dispatch runs `~/pi-swarm.sh send <lead|worker1|worker2|shell> <text>`;
-the Dry-run check button validates without sending.
+Dispatch is Herdr-aware: the role (lead|worker1|worker2|shell) is
+resolved in the active Herdr pi-swarm workspace first; tmux is only a
+fallback when Herdr is unavailable, and the page reports which
+backend/pane received the text. The Dry-run check button resolves the
+destination without sending. Voice POST endpoints are loopback-only:
+on a non-loopback bind they are refused (403), so dispatch is never
+unauthenticated off-loopback.
 
 ## Whisper while Basalt holds the GPU
 

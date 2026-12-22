@@ -7,11 +7,14 @@ microphone access, so in-space tap-to-speak is refused with no prompt).
 The page records 16 kHz mono WAV via getUserMedia, posts it here, and
 this module forwards it to the local Whisper service: GPU :8765 first,
 CPU :8766 fallback (CPU mode coexists with Basalt holding the GPU).
-Dispatch sends the transcript to a swarm pane via ~/pi-swarm.sh send.
+Dispatch is Herdr-aware: it resolves the role in the active Herdr
+pi-swarm workspace first and only falls back to the tmux session when
+Herdr is unavailable, reporting which backend/pane received the text.
 Loopback only; no audio is stored.
 """
 import json
 import os
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -20,6 +23,8 @@ import uuid
 WHISPER_PORTS = (8765, 8766)  # GPU service, then CPU fallback
 TARGETS = ("lead", "worker1", "worker2", "shell")
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+HERDR_WORKSPACE_LABEL = "pi-swarm"
+TMUX_SESSION = "pi"
 
 
 def whisper_status(timeout=2):
@@ -82,27 +87,114 @@ def transcribe(audio_bytes, filename="voice.wav", timeout=180):
     )
 
 
+def _run(cmd, timeout=30):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def _herdr_bin():
+    return (os.environ.get("HERDR_BIN") or shutil.which("herdr")
+            or os.path.expanduser("~/.local/bin/herdr"))
+
+
+def _herdr_json(args):
+    proc = _run([_herdr_bin()] + args)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[:200])
+    return json.loads(proc.stdout)["result"]
+
+
+def resolve_dispatch_target(target):
+    """Resolve role -> {backend, pane_id, workspace_id}.
+
+    Herdr is the default backend: if a pi-swarm workspace exists, the
+    role must resolve there (no silent tmux fallback into the wrong
+    panes). Tmux is used only when Herdr itself is unavailable (binary
+    missing, server unreachable, or no pi-swarm workspace).
+    """
+    herdr_error = None
+    try:
+        workspaces = _herdr_json(["workspace", "list"])["workspaces"]
+        swarm = [w for w in workspaces
+                 if w.get("label") == HERDR_WORKSPACE_LABEL]
+        if swarm:
+            # Prefer the focused pi-swarm workspace when several exist.
+            swarm.sort(key=lambda w: not w.get("focused"))
+            ws_ids = [w["workspace_id"] for w in swarm]
+            panes = _herdr_json(["pane", "list"])["panes"]
+            for ws_id in ws_ids:
+                for pane in panes:
+                    if (pane.get("workspace_id") == ws_id
+                            and pane.get("label") == target):
+                        return {"backend": "herdr",
+                                "pane_id": pane["pane_id"],
+                                "workspace_id": ws_id}
+            raise RuntimeError(
+                f"Herdr pi-swarm workspace has no '{target}' pane; "
+                "not falling back to tmux")
+        herdr_error = "no pi-swarm workspace"
+    except RuntimeError as e:
+        if "not falling back" in str(e):
+            raise
+        herdr_error = str(e)
+    except (OSError, ValueError, KeyError) as e:
+        herdr_error = f"{type(e).__name__}: {e}"
+    # Herdr unavailable: tmux fallback, resolved by immutable @pi_role
+    # first, then exact pane title (mirrors pi-swarm.sh find_pane_by_role).
+    try:
+        proc = _run(["tmux", "list-panes", "-t", f"{TMUX_SESSION}:wall",
+                     "-F", "#{pane_id}|#{@pi_role}|#{pane_title}"])
+    except OSError as e:
+        raise RuntimeError(
+            f"Herdr unavailable ({herdr_error}) and tmux unavailable ({e})")
+    if proc.returncode == 0:
+        rows = [line.split("|") for line in proc.stdout.splitlines()]
+        for col in (1, 2):  # @pi_role, then pane_title
+            for row in rows:
+                if len(row) > col and row[col].strip().lower() == target:
+                    return {"backend": "tmux", "pane_id": row[0],
+                            "workspace_id": f"{TMUX_SESSION}:wall"}
+    raise RuntimeError(
+        f"no '{target}' pane: Herdr unavailable ({herdr_error}) and "
+        f"tmux session '{TMUX_SESSION}:wall' has no such role")
+
+
 def dispatch(text, target="lead", dry_run=False):
-    """Send transcript to a swarm pane; dry_run only validates."""
+    """Send transcript to a swarm pane; dry_run resolves but sends nothing.
+
+    Always reports the backend and pane that received (or would
+    receive) the text, so success is never claimed for the wrong place.
+    """
     text = (text or "").strip()
     if target not in TARGETS:
         raise ValueError(f"target must be one of {', '.join(TARGETS)}")
     if not text:
         raise ValueError("empty text")
+    dest = resolve_dispatch_target(target)
     if dry_run:
-        return {"dry_run": True, "target": target, "text": text,
-                "would_run": f"~/pi-swarm.sh send {target} <text>"}
-    script = os.path.expanduser("~/pi-swarm.sh")
-    proc = subprocess.run(
-        [script, "send", target, text],
-        capture_output=True, text=True, timeout=60,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"pi-swarm.sh send failed: {(proc.stderr or proc.stdout).strip()[:300]}"
-        )
-    return {"dry_run": False, "target": target, "text": text,
-            "output": proc.stdout.strip()[:300]}
+        return {"dry_run": True, "target": target, "text": text, **dest,
+                "would_run": (f"{dest['backend']} pane {dest['pane_id']} "
+                              f"({target})")}
+    if dest["backend"] == "herdr":
+        # "--" so a transcript starting with "- " is text, not a flag.
+        cmds = [[_herdr_bin(), "pane", "send-text", dest["pane_id"],
+                 "--", text],
+                [_herdr_bin(), "pane", "send-keys", dest["pane_id"],
+                 "enter"]]
+    else:
+        # "-l --" sends literally; leading hyphens are not tmux options.
+        cmds = [["tmux", "send-keys", "-t", dest["pane_id"], "-l", "--",
+                 text],
+                ["tmux", "send-keys", "-t", dest["pane_id"], "Enter"]]
+    for cmd in cmds:
+        proc = _run(cmd, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"{dest['backend']} dispatch to {target} "
+                f"({dest['pane_id']}) failed: "
+                f"{(proc.stderr or proc.stdout).strip()[:300]}")
+    return {"dry_run": False, "target": target, "text": text, **dest,
+            "output": f"sent via {dest['backend']} to {target} "
+                      f"pane {dest['pane_id']}"}
 
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
@@ -174,8 +266,8 @@ async function send(dry){
     const r=await fetch('/api/voice/dispatch',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({text:$('text').value,target:$('target').value,dry_run:dry})});
     const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);
-    say(d.dry_run?('Dry-run OK: would send to '+d.target+': “'+d.text+'”')
-      :('Sent to '+d.target+' ✓ '+(d.output||'')));
+    say(d.dry_run?('Dry-run OK: would send via '+d.backend+' to '+d.target+' pane '+d.pane_id+': “'+d.text+'”')
+      :('Sent via '+d.backend+' to '+d.target+' pane '+d.pane_id+' ✓'));
   }catch(e){say('Dispatch failed: '+e.message,true)}
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);

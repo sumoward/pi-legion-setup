@@ -1,8 +1,43 @@
-import json, sys, threading, unittest, urllib.request
+import json, socket, sys, threading, types, unittest, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1] / 'swarm-history'))
+sys.modules.setdefault('history', types.SimpleNamespace(data=lambda *a: {}))
+import server
 import voice
+
+
+def proc(stdout='', returncode=0, stderr=''):
+    return types.SimpleNamespace(stdout=stdout, stderr=stderr,
+                                 returncode=returncode)
+
+
+HERDR_WS = json.dumps({'result': {'workspaces': [
+    {'workspace_id': 'w1', 'label': '~', 'focused': False},
+    {'workspace_id': 'w3', 'label': 'pi-swarm', 'focused': True}]}})
+HERDR_PANES = json.dumps({'result': {'panes': [
+    {'pane_id': 'w1:p1', 'workspace_id': 'w1', 'label': 'lead'},
+    {'pane_id': 'w3:p1', 'workspace_id': 'w3', 'label': 'lead'},
+    {'pane_id': 'w3:p2', 'workspace_id': 'w3', 'label': 'worker1'},
+    {'pane_id': 'w3:p4', 'workspace_id': 'w3', 'label': 'shell'}]}})
+TMUX_PANES = '%1|lead|pi\n%2|worker1|pi\n%4|shell|bash\n'
+
+
+class FakeRunner:
+    """Stand-in for voice._run recording every command."""
+    def __init__(self, herdr=True, herdr_panes=HERDR_PANES, tmux=True):
+        self.calls = []
+        self.herdr, self.herdr_panes, self.tmux = herdr, herdr_panes, tmux
+
+    def __call__(self, cmd, timeout=30):
+        self.calls.append(cmd)
+        if cmd[1:3] == ['workspace', 'list']:
+            return proc(HERDR_WS) if self.herdr else proc('', 1, 'no server')
+        if cmd[1:3] == ['pane', 'list']:
+            return proc(self.herdr_panes)
+        if cmd[0] == 'tmux' and cmd[1] == 'list-panes':
+            return proc(TMUX_PANES) if self.tmux else proc('', 1, 'no session')
+        return proc('ok')
 
 
 class FakeWhisper(BaseHTTPRequestHandler):
@@ -50,19 +85,118 @@ class T(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             voice.transcribe(b'RIFF' + b'\x00' * 10)
 
+    def with_runner(self, runner):
+        old = voice._run
+        voice._run = runner
+        self.addCleanup(setattr, voice, '_run', old)
+        return runner
+
     def test_dispatch_dry_run_and_validation(self):
+        self.with_runner(FakeRunner())
         out = voice.dispatch(' hello swarm ', 'lead', dry_run=True)
         self.assertTrue(out['dry_run'])
         self.assertEqual(out['text'], 'hello swarm')
+        self.assertEqual((out['backend'], out['pane_id']), ('herdr', 'w3:p1'))
         with self.assertRaises(ValueError):
             voice.dispatch('x', 'nobody', dry_run=True)
         with self.assertRaises(ValueError):
             voice.dispatch('  ', 'lead', dry_run=True)
 
+    def test_dispatch_herdr_preferred_over_tmux(self):
+        # Identically named lead panes in both backends: Herdr wins.
+        runner = self.with_runner(FakeRunner())
+        out = voice.dispatch('- Check status', 'lead')
+        self.assertEqual((out['backend'], out['pane_id']), ('herdr', 'w3:p1'))
+        send = [c for c in runner.calls if c[1:3] == ['pane', 'send-text']]
+        self.assertEqual(len(send), 1)
+        # Leading hyphen passed as literal text after '--', unchanged.
+        self.assertEqual(send[0][-3:], ['w3:p1', '--', '- Check status'])
+        self.assertFalse(any(c[0] == 'tmux' for c in runner.calls))
+
+    def test_dispatch_tmux_fallback_when_herdr_unavailable(self):
+        runner = self.with_runner(FakeRunner(herdr=False))
+        out = voice.dispatch('- Check status', 'worker1')
+        self.assertEqual((out['backend'], out['pane_id']), ('tmux', '%2'))
+        send = [c for c in runner.calls if c[:2] == ['tmux', 'send-keys']
+                and '-l' in c]
+        self.assertEqual(send[0][-4:], ['%2', '-l', '--', '- Check status'])
+
+    def test_dispatch_no_tmux_fallback_when_herdr_pane_missing(self):
+        # pi-swarm workspace exists but has no worker2: error, no tmux.
+        runner = self.with_runner(FakeRunner())
+        with self.assertRaises(RuntimeError):
+            voice.dispatch('hello', 'worker2')
+        self.assertFalse(any(c[0] == 'tmux' for c in runner.calls))
+
     def test_page_labels_fallback(self):
         self.assertIn('Win+H', voice.PAGE)
         self.assertIn('getUserMedia', voice.PAGE)
         self.assertIn('outside the Muse frame', voice.PAGE)
+
+
+class ServerGuard(unittest.TestCase):
+    def serve(self, host):
+        srv = ThreadingHTTPServer(
+            ('127.0.0.1', 0),
+            server.make_handler('s', 'q', host=host))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def post(self, port, path, body=b'{}'):
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{port}{path}', data=body, method='POST',
+            headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def raw_post(self, port, content_length):
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
+            s.sendall((f'POST /api/voice/dispatch HTTP/1.1\r\n'
+                       f'Host: 127.0.0.1\r\n'
+                       f'Content-Length: {content_length}\r\n'
+                       f'Connection: close\r\n\r\n').encode())
+            data = b''
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            return data.decode(errors='replace')
+
+    def test_voice_post_refused_on_non_loopback_bind(self):
+        port = self.serve('0.0.0.0')
+        for path in ('/api/voice/dispatch', '/api/voice/transcribe'):
+            status, body = self.post(port, path)
+            self.assertEqual(status, 403, path)
+            self.assertIn('loopback-only', body['error'])
+
+    def test_voice_post_allowed_on_loopback_bind(self):
+        old = voice._run
+        voice._run = FakeRunner()
+        self.addCleanup(setattr, voice, '_run', old)
+        port = self.serve('127.0.0.1')
+        status, body = self.post(
+            port, '/api/voice/dispatch',
+            json.dumps({'text': 'hi', 'target': 'lead',
+                        'dry_run': True}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(body['backend'], 'herdr')
+
+    def test_negative_and_invalid_content_length_rejected(self):
+        port = self.serve('127.0.0.1')
+        for bad in ('-1', '-99999999', 'banana'):
+            resp = self.raw_post(port, bad)
+            self.assertIn(' 400 ', resp.splitlines()[0], bad)
+            self.assertIn('invalid Content-Length', resp)
+
+    def test_oversize_content_length_rejected(self):
+        port = self.serve('127.0.0.1')
+        resp = self.raw_post(port, str(voice.MAX_AUDIO_BYTES + 1))
+        self.assertIn(' 413 ', resp.splitlines()[0])
 
 
 if __name__ == '__main__':

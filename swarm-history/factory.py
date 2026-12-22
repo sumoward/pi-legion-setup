@@ -649,15 +649,19 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
             # factory-style :vN id, and corrections may chain.
             factory_rows = [i for i in chain
                             if i[2].get("provenance") == "factory"]
-            if not factory_rows or active is max(
-                    factory_rows, key=lambda i: i[0])[2]:
+            # A backfilled/imported completion may lack factory
+            # provenance; its lineage root is still the baseline
+            # the factory values were emitted from.
+            baseline = (max(factory_rows, key=lambda i: i[0])[2]
+                        if factory_rows else
+                        min(chain, key=lambda i: i[0])[2])
+            if active is baseline:
                 merged = entry
             else:
                 # Carry corrected fields forward: apply only what
                 # the factory changed since its own last snapshot
                 # (outcome/commit/...), keep corrected values.
-                before = build_ledger.normalize(
-                    max(factory_rows, key=lambda i: i[0])[2], "factory")
+                before = build_ledger.normalize(baseline, "factory")
                 merged = {**stored, **{
                     k: v for k, v in entry.items()
                     if k not in ("id", "timestamp", "supersedes")

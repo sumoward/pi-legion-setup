@@ -281,6 +281,35 @@ class Factory(unittest.TestCase):
                 self.assertEqual(summary["builds"], 1)
                 self.assertEqual(summary["knownCostUsd"], 1.5)
 
+    def test_ledger_imported_completion_correction_kept(self):
+        # Devin review round 3: a backfilled completion without
+        # factory provenance (import) plus a linked correction
+        # must keep the corrected cost on mark-merged.
+        import build_ledger
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        feature = factory.complete_feature(state, "alpha-widget",
+                                           cost_usd=1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            imported = build_ledger.append_entry(
+                build_ledger.normalize(
+                    factory.ledger_entry(feature), "import"), ledger)
+            build_ledger.append_entry(build_ledger.normalize({
+                **imported, "id": "manual-correction-1",
+                "supersedes": imported["id"], "costUsd": 1.5},
+                "manual"), ledger)
+            factory.record_eval(state, "alpha-widget", passed=8, total=8)
+            factory.approve_merge(state, "alpha-widget",
+                                  approved_by="Brian")
+            factory.mark_merged(state, "alpha-widget", commit="abc1234")
+            merged = factory.record_ledger(feature, ledger,
+                                           outcome="merged")
+            self.assertEqual(merged["costUsd"], 1.5)
+            summary = self._summary(build_ledger, tmp, ledger)
+            self.assertEqual(summary["builds"], 1)
+            self.assertEqual(summary["knownCostUsd"], 1.5)
+
     def test_ledger_redacted_run_id_keeps_features_separate(self):
         # Devin review: run id "rotate-token" made redaction mask
         # the feature suffix, merging unrelated features.

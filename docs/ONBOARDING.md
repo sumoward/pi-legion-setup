@@ -64,16 +64,21 @@ separate live-service health check for a running Legion/WSL setup.)
 
    **Register the tag with Pi first.** Pulling a model into Ollama
    does not make it selectable by Pi: Pi uses its own registry
-   (`~/.pi/agent/models.json`), and the bundled registry only lists
+   (`$PI_CODING_AGENT_DIR/models.json` when that variable is set,
+   else `~/.pi/agent/models.json`), and the bundled registry only lists
    the 9B/27B rollback models under `ollama` — not your tier tag.
    Without this step the eval warms the model in Ollama, then Pi
    cannot select it and the gate never runs. The doctor's
    `pi-model` / `eval-gate` fixes print a ready-to-run registration
    command for your exact tag (idempotent; it preserves everything
-   already registered and writes nothing if the registry is
-   unreadable or its `ollama` provider points away from local
-   Ollama). Or add the entry by hand under `providers.ollama.models`
-   in `~/.pi/agent/models.json`, creating the provider block if it
+   already registered, replaces the registry atomically so a
+   failed write cannot corrupt it, and writes nothing if the
+   registry is unreadable or its `ollama` provider points away
+   from local Ollama — a loopback `baseUrl` spelled
+   `http://localhost:11434/v1` or `http://[::1]:11434/v1` is
+   fine and is preserved). Or add the entry by hand under
+   `providers.ollama.models` in that same `models.json`,
+   creating the provider block if it
    is absent (use your tier's context for `contextWindow`; the
    doctor fills it in for you):
 
@@ -105,16 +110,20 @@ separate live-service health check for a running Legion/WSL setup.)
    }
    ```
 
-   Then verify Pi can select the tag, and stop if it is not listed:
+   Then verify Pi can select the tag, and stop if it is not listed.
+   Use the executable the eval gate will launch — `$PI_BIN`, else
+   `~/.npm-global/bin/pi`, not whatever `pi` happens to be on
+   `PATH`. If your Pi lives elsewhere, `export PI_BIN=/path/to/pi`
+   first and use it for both commands:
 
    ```bash
-   pi --list-models ollama   # must list <tier-model-tag>
+   "${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama   # must list <tier-model-tag>
    ```
 
    Only then run the gate and the benchmark:
 
    ```bash
-   python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:ollama:<tier-model-tag> --trials 2 --out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$
+   PI_BIN="${PI_BIN-$HOME/.npm-global/bin/pi}" python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:ollama:<tier-model-tag> --trials 2 --out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$
    python3 swarm-history/worker_benchmark.py --base-url http://127.0.0.1:11434 --model <tier-model-tag> --concurrency 2,3,4 --rounds 2
    ```
 
@@ -158,11 +167,16 @@ separate live-service health check for a running Legion/WSL setup.)
   model in your tier; the plan states the gigabytes needed.
 - **Smoke test fails:** the model pulled but does not answer
   cleanly. Try the next tier down before blaming the swarm.
-- **Pi cannot select the tier model / `pi --list-models ollama`
+- **Pi cannot select the tier model / `--list-models ollama`
   does not list it:** the tag is pulled into Ollama but not
-  registered with Pi. Run the registration command from the
-  doctor's `pi-model` fix (or add the entry by hand, step 5), then
-  re-check `pi --list-models ollama` before running the gate.
+  registered with Pi (check you registered it in the active
+  profile: `$PI_CODING_AGENT_DIR/models.json` when set, else
+  `~/.pi/agent/models.json`). Run the registration command from
+  the doctor's `pi-model` fix (or add the entry by hand, step 5),
+  then re-check with
+  `"${PI_BIN-$HOME/.npm-global/bin/pi}" --list-models ollama`
+  before running the gate — that is the executable the gate
+  launches, which may not be the `pi` on your `PATH`.
 - **Doctor says the eval suite is missing:** restore
   `eval/tasks-v2.json` from a full checkout (`git restore --
   eval/tasks-v2.json`) before running the gate; a historical

@@ -27,6 +27,7 @@ machine, any tier, no services assumed running.
 """
 import argparse
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -50,7 +51,23 @@ EVAL_BASELINE_PATHS = (EVAL_BASELINE_PATH,)
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 # Pi selects models from its own registry, not from Ollama: pulling
 # a tier tag into Ollama does not make it selectable by the eval.
+# The registry lives in Pi's agent directory: $PI_CODING_AGENT_DIR
+# when set (non-empty), else ~/.pi/agent -- the same resolution Pi
+# itself and extensions/local-templates/free-mode.ts use.
 PI_MODELS_REL_PATH = ".pi/agent/models.json"
+# The eval harness launches $PI_BIN, else ~/.npm-global/bin/pi
+# (eval/harness.py agent_command) -- never a bare `pi` from PATH.
+# Verification and gate commands below pin that same executable.
+PI_BIN_SHELL = '"${PI_BIN-$HOME/.npm-global/bin/pi}"'
+
+
+def resolve_pi_models_path(environ=None):
+    """Path of the models.json Pi will actually load."""
+    env = os.environ if environ is None else environ
+    agent_dir = env.get("PI_CODING_AGENT_DIR")
+    if agent_dir:
+        return pathlib.Path(agent_dir) / "models.json"
+    return pathlib.Path.home() / PI_MODELS_REL_PATH
 _MODEL_TAG = re.compile(r"^[a-z0-9][a-z0-9._-]*(:[a-z0-9][a-z0-9._-]*)?$")
 
 
@@ -64,12 +81,20 @@ def pi_registration_command(model=None, context_tokens=None):
     The bundled Pi registry only lists the 9B/27B rollback models
     under ``ollama``, so a stock tier tag (e.g.
     ``qwen2.5-coder:14b``) is not selectable until it is added to
-    ``~/.pi/agent/models.json`` against the local Ollama endpoint.
-    The doctor stays read-only: it prints this command for the
-    operator to run. The command is idempotent, preserves every
-    other provider/model already registered, and refuses -- writing
-    nothing -- if the registry is unreadable or its ``ollama``
-    provider points somewhere other than local Ollama.
+    Pi's registry -- ``$PI_CODING_AGENT_DIR/models.json`` when that
+    variable is set, else ``~/.pi/agent/models.json`` -- against
+    the local Ollama endpoint. The doctor stays read-only: it
+    prints this command for the operator to run. The command is
+    idempotent, preserves every other provider/model already
+    registered (including a loopback ``baseUrl`` spelled
+    ``localhost`` or ``[::1]``), and refuses -- writing nothing --
+    if the registry is unreadable or its ``ollama`` provider
+    points somewhere other than local Ollama. The replacement is
+    written to a temporary file in the same directory and
+    atomically renamed over the registry (following a symlinked
+    registry to its target, preserving its permissions), so a
+    failed write leaves the original registry byte-for-byte
+    intact instead of truncating it into invalid JSON.
     """
     tag = _valid_tag(model) or "<tier-model-tag>"
     try:
@@ -81,11 +106,15 @@ def pi_registration_command(model=None, context_tokens=None):
     max_tokens = min(8192, max(1024, context // 2))
     lines = [
         "python3 - <<'PY'",
-        "import json, pathlib, sys",
+        "import json, os, pathlib, stat, sys, tempfile",
+        "from urllib.parse import urlparse",
         f"tag = {json.dumps(tag)}",
         f"context = {context}",
         f"max_tokens = {max_tokens}",
-        f"path = pathlib.Path.home() / {json.dumps(PI_MODELS_REL_PATH)}",
+        "agent_dir = (os.environ.get('PI_CODING_AGENT_DIR')",
+        "             or str(pathlib.Path.home() / '.pi' / 'agent'))",
+        "# $PI_CODING_AGENT_DIR/models.json, else ~/.pi/agent/models.json",
+        "path = pathlib.Path(agent_dir) / 'models.json'",
         "try:",
         "    data = json.loads(path.read_text()) if path.exists() else {}",
         "except (OSError, ValueError) as exc:",
@@ -103,9 +132,21 @@ def pi_registration_command(model=None, context_tokens=None):
         "    sys.exit(f'{path}: providers.ollama is not an object -- '",
         "             'nothing written')",
         f"base = ollama.setdefault('baseUrl', '{OLLAMA_BASE_URL}/v1')",
-        f"if base != '{OLLAMA_BASE_URL}/v1':",
+        "try:",
+        "    parsed = urlparse(base)",
+        "    local = (parsed.scheme == 'http'",
+        "             and parsed.hostname in ('127.0.0.1', 'localhost',",
+        "                                     'localhost.', '::1')",
+        "             and parsed.port == 11434",
+        "             and parsed.path.rstrip('/') == '/v1'",
+        "             and not parsed.username and not parsed.password",
+        "             and not parsed.query and not parsed.fragment)",
+        "except (AttributeError, TypeError, ValueError):",
+        "    local = False",
+        "if not local:",
         "    sys.exit(f'ollama provider in {path} points at {base}, '",
-        f"             'not local Ollama {OLLAMA_BASE_URL}/v1; '",
+        f"             'not local Ollama {OLLAMA_BASE_URL}/v1 '",
+        "             '(or the same endpoint via localhost/[::1]); '",
         "             'fix it first -- nothing written')",
         "ollama.setdefault('api', 'openai-completions')",
         "ollama.setdefault('apiKey', 'ollama')",
@@ -125,8 +166,43 @@ def pi_registration_command(model=None, context_tokens=None):
         "                   'maxTokens': max_tokens,",
         "                   'cost': {'input': 0, 'output': 0,",
         "                            'cacheRead': 0, 'cacheWrite': 0}})",
-        "    path.parent.mkdir(parents=True, exist_ok=True)",
-        "    path.write_text(json.dumps(data, indent=2) + '\\n')",
+        "    # Write through a symlinked registry to its target, and",
+        "    # replace atomically: a failed write must not truncate",
+        "    # the registry Pi loads every provider from.",
+        "    target = path.resolve() if path.is_symlink() else path",
+        "    tmp = None",
+        "    try:",
+        "        target.parent.mkdir(parents=True, exist_ok=True)",
+        "        mode = (stat.S_IMODE(target.stat().st_mode)",
+        "                if target.exists() else None)",
+        "        with tempfile.NamedTemporaryFile(",
+        "                'w', dir=target.parent, encoding='utf-8',",
+        "                prefix='.models.json.', suffix='.tmp',",
+        "                delete=False) as fh:",
+        "            tmp = pathlib.Path(fh.name)",
+        "            fh.write(json.dumps(data, indent=2) + '\\n')",
+        "            fh.flush()",
+        "            os.fsync(fh.fileno())",
+        "        if mode is not None:",
+        "            os.chmod(tmp, mode)",
+        "        os.replace(tmp, target)",
+        "        tmp = None",
+        "        try:",
+        "            dir_fd = os.open(target.parent, os.O_RDONLY)",
+        "            try:",
+        "                os.fsync(dir_fd)",
+        "            finally:",
+        "                os.close(dir_fd)",
+        "        except OSError:",
+        "            pass",
+        "    except OSError as exc:",
+        "        if tmp is not None:",
+        "            try:",
+        "                tmp.unlink()",
+        "            except OSError:",
+        "                pass",
+        "        sys.exit(f'cannot write {path} ({exc}); original '",
+        "                 'registry unchanged')",
         "    print(f'registered ollama/{tag} in {path}')",
         "PY",
     ]
@@ -134,10 +210,16 @@ def pi_registration_command(model=None, context_tokens=None):
 
 
 def pi_verify_command(model=None):
-    """Read-only proof Pi can select the tag before the gate runs."""
+    """Read-only proof Pi can select the tag before the gate runs.
+
+    Resolves Pi exactly as the eval harness does ($PI_BIN, else
+    ~/.npm-global/bin/pi): a bare `pi` from PATH could list the
+    tag while the gate launches a different, missing executable.
+    """
     tag = _valid_tag(model) or "<tier-model-tag>"
-    return (f"pi --list-models ollama  # must list {tag}; "
-            "stop if it does not")
+    return (f"{PI_BIN_SHELL} --list-models ollama  # must list "
+            f"{tag}; stop if it does not (same executable the "
+            "eval gate launches; set PI_BIN if Pi lives elsewhere)")
 
 
 def eval_gate_commands(model=None):
@@ -154,10 +236,15 @@ def eval_gate_commands(model=None):
     blocked at warmup -- never overwrites a prior run's results.
     The tag must also be registered with Pi first
     (``pi_registration_command``): Ollama holding the weights does
-    not make the tag selectable by Pi.
+    not make the tag selectable by Pi. The eval command pins
+    ``PI_BIN`` to the harness's own resolution ($PI_BIN, else
+    ~/.npm-global/bin/pi) and exports it to the harness, so the
+    gate launches the executable ``pi_verify_command`` checked
+    even when PI_BIN was set but not exported.
     """
     tag = _valid_tag(model) or "<tier-model-tag>"
-    eval_cmd = (f"python3 -m eval.harness run --suite {EVAL_SUITE_PATH} "
+    eval_cmd = (f"PI_BIN={PI_BIN_SHELL} "
+                f"python3 -m eval.harness run --suite {EVAL_SUITE_PATH} "
                 f"--agent pi:ollama:{tag} --trials 2 "
                 "--out ~/eval-results/gate-$(date +%Y%m%d%H%M%S)-$$")
     bench_cmd = ("python3 swarm-history/worker_benchmark.py "
@@ -179,7 +266,8 @@ def _check(name, status, detail, fix=""):
 def run_checks(*, python_version=None, which=None, disk_free_gb=None,
                detected=None, recommendation=None, installed_models=(),
                repo_root=None, path_exists=None, eval_baseline_present=None,
-               eval_suite_present=None, pi_registered_models=None):
+               eval_suite_present=None, pi_registered_models=None,
+               pi_models_path=None):
     """Build the onboarding report from injected probes (pure, testable).
 
     ``which`` maps a tool name to a path or None; ``path_exists`` maps
@@ -293,6 +381,9 @@ def run_checks(*, python_version=None, which=None, disk_free_gb=None,
     gate_model = _valid_tag(target or (recommendation or {}).get("model"))
     context_tokens = (recommendation or {}).get("contextTokens")
     pi_registered = None
+    registry_display = (str(pi_models_path) if pi_models_path
+                        else f"~/{PI_MODELS_REL_PATH} "
+                             "(or $PI_CODING_AGENT_DIR/models.json)")
     if pi_registered_models is not None and gate_model:
         pi_registered = gate_model in {
             str(m).strip() for m in pi_registered_models or ()}
@@ -300,12 +391,12 @@ def run_checks(*, python_version=None, which=None, disk_free_gb=None,
             checks.append(_check(
                 "pi-model", "pass",
                 f"ollama/{gate_model} registered in Pi "
-                f"(~/{PI_MODELS_REL_PATH})"))
+                f"({registry_display})"))
         else:
             checks.append(_check(
                 "pi-model", "warn",
                 f"ollama/{gate_model} is not registered in Pi "
-                f"(~/{PI_MODELS_REL_PATH}); pulling it into Ollama "
+                f"({registry_display}); pulling it into Ollama "
                 "does not make it selectable, so the eval gate "
                 "cannot run against it yet",
                 "Register the exact tag with Pi against local "
@@ -469,9 +560,11 @@ def main(argv=None, *, repo_root=None, pi_models_path=None):
     root = pathlib.Path(probes["repo_root"])
     probes["eval_suite_present"] = (root / EVAL_SUITE_PATH).exists()
     probes["eval_baseline_present"] = (root / EVAL_BASELINE_PATH).exists()
+    registry_path = (pathlib.Path(pi_models_path) if pi_models_path
+                     else resolve_pi_models_path())
     probes["pi_registered_models"] = _registered_ollama_models(
-        pi_models_path
-        or pathlib.Path.home() / PI_MODELS_REL_PATH)
+        registry_path)
+    probes["pi_models_path"] = str(registry_path)
     report = run_checks(**probes)
     if args.json:
         print(json.dumps(report, indent=2))

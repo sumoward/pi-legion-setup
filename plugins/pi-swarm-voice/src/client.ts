@@ -1079,9 +1079,9 @@ function updateVoiceButtonMode(): void {
   const hint = $("voiceModeHint");
   if (voiceBlockedByFrame) {
     btn.className = "btn btn-winh";
-    btn.innerHTML = `&#9000; Win+H Dictate`;
+    btn.innerHTML = `&#9000; Win+H Dictate (fallback \u2014 use this)`;
     hint.textContent =
-      "Browser mic blocked in sandboxed iframe — click here to focus the box and press Win+H for Windows OS dictation.";
+      "Browser mic blocked in this frame (no Windows prompt = frame refusal, not a Windows Settings problem). Fallback: click here to focus the box, then press Win+H for Windows OS dictation.";
   } else if (isListening) {
     btn.className = "btn btn-listening";
     btn.innerHTML = `&#9679; Listening (${SPEECH_LOCALES[localeIndex]}) — Tap to Stop`;
@@ -1089,7 +1089,7 @@ function updateVoiceButtonMode(): void {
   } else {
     btn.className = "btn btn-voice";
     btn.innerHTML = `&#127908; Push to Talk`;
-    hint.textContent = `Starts Web Speech directly on tap (${SPEECH_LOCALES[localeIndex]} -> en-GB -> en-US), or press Win+H anytime.`;
+    hint.textContent = `Push to Talk tries the browser mic (${SPEECH_LOCALES[localeIndex]} -> en-GB -> en-US); if the frame blocks it this switches to Win+H. Fallback anytime: focus the box and press Win+H.`;
   }
 }
 
@@ -1105,7 +1105,7 @@ async function refreshMicDiagnostics(): Promise<void> {
     permState = "not queryable in this frame";
   }
 
-  if (info.frameAllowsMic.startsWith("no")) {
+  if (info.frameAllowsMic.startsWith("no") || permState === "denied") {
     voiceBlockedByFrame = true;
     updateVoiceButtonMode();
   }
@@ -1185,7 +1185,7 @@ function handleVoiceButtonClick(): void {
       isListening = false;
 
       // Promptless refusal inside sandboxed iframe -> switch permanently to Win+H
-      if ((err === "not-allowed" || err === "service-not-allowed") && elapsed < 1200) {
+      if (err === "not-allowed" || err === "service-not-allowed") { void elapsed;
         voiceBlockedByFrame = true;
         updateVoiceButtonMode();
         input.focus();
@@ -1531,11 +1531,17 @@ async function callSaveSettings(e?: Event): Promise<void> {
     ollamaUrl: ($("setOllama") as HTMLInputElement).value.trim() || "http://localhost:11434",
   };
 
+  const saveBtn = $("saveSettingsBtn") as HTMLButtonElement;
+  const saveStatus = $("settingsSaveStatus");
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving...";
+  saveStatus.textContent = "Saving...";
   try {
     const res = await app.callServerTool({
       name: "update_settings",
       arguments: payload,
     });
+    if (!res.structuredContent) throw new Error("server returned no settings snapshot");
     if (res.structuredContent) {
       snap = res.structuredContent as unknown as SwarmSnapshot;
       renderAll();
@@ -1543,10 +1549,20 @@ async function callSaveSettings(e?: Event): Promise<void> {
       const banner = $("settingsSavedBanner");
       banner.textContent = `Saved connection settings (${payload.mode} · session '${payload.tmuxSession}') at ${new Date().toLocaleTimeString()}`;
       banner.style.display = "block";
+      saveStatus.textContent = `\u2713 Saved at ${new Date().toLocaleTimeString()}`;
+      saveBtn.textContent = "\u2713 Saved";
+      banner.scrollIntoView({ block: "nearest", behavior: "smooth" });
       showToast("Settings saved");
     }
   } catch (err) {
+    saveStatus.textContent = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+    saveBtn.textContent = "Save Connection Settings";
     showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, true);
+  } finally {
+    saveBtn.disabled = false;
+    if (saveBtn.textContent === "\u2713 Saved") {
+      window.setTimeout(() => { saveBtn.textContent = "Save Connection Settings"; }, 4000);
+    }
   }
 }
 

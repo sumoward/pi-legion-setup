@@ -1194,7 +1194,7 @@ const html = `<!DOCTYPE html>
           <button class="role-pill-btn" data-target="shell" type="button">shell</button>
         </div>
       </div>
-      <div class="voice-hint" id="voiceModeHint"></div>
+      <div class="voice-hint" id="voiceModeHint"><strong>Fallback (reliable):</strong> click the task box and press <code>Win+H</code> for Windows dictation. Push to Talk uses the browser mic, which the host frame may block — it is not proven working until a transcript appears in the box.</div>
 
       <div class="swarm-opts-row" id="swarmOptsRow" style="display:none;">
         <label>Repo <code>~/code/</code><input id="swarmRepoInput" type="text" placeholder="auto-from-spec (e.g. swarm-test-stats)" style="width:200px;" /></label>
@@ -1362,7 +1362,7 @@ const html = `<!DOCTYPE html>
           <div class="small muted" id="micTestStatus" style="margin-bottom:10px;">Idle</div>
           <button class="btn" id="micTestBtn" type="button">Test Microphone (Live Level Meter)</button>
           <div class="banner banner-warn" style="margin-top:12px; margin-bottom:0;">
-            <span><strong>Frame limit note:</strong> Sandboxed plugin iframes often refuse browser mic access before Windows is asked. Pressing <code>Win+H</code> types directly at the OS level and works reliably on the Legion.</span>
+            <span><strong>Frame limit note:</strong> Sandboxed plugin iframes often refuse browser mic access before Windows is asked. Pressing <code>Win+H</code> types directly at the OS level and works reliably on the Legion — treat it as the primary route, not a last resort. Local Whisper stays off while Basalt is serving, so do not rely on it for dictation.</span>
           </div>
         </div>
       </div>
@@ -1418,7 +1418,7 @@ const html = `<!DOCTYPE html>
             </div>
           </div>
           <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-primary" type="submit">Save Connection Settings</button>
+            <span style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;"><button class="btn btn-primary" id="saveSettingsBtn" type="submit">Save Connection Settings</button><span id="settingsSaveStatus" role="status" aria-live="polite" style="font-weight:700;"></span></span>
             <button class="btn btn-danger" id="killSwarmBtn" type="button">Stop tmux Session (kill-all)</button>
           </div>
         </form>

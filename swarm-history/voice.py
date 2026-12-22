@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 
 WHISPER_PORTS = (8765, 8766)  # GPU service, then CPU fallback
-TARGETS = ("lead", "worker1", "worker2", "shell")
+TARGETS = ("lead", "worker1", "worker2", "worker3", "shell")
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 HERDR_WORKSPACE_LABEL = "pi-swarm"
 
@@ -278,7 +278,7 @@ Audio goes only to local Whisper on this machine and is not stored.</div>
 <button id=stop class=secondary disabled>■ Stop &amp; transcribe</button>
 <p><textarea id=text placeholder="Transcript appears here. You can also click here and dictate with Win+H, or type."></textarea></p>
 <label>Send to <select id=target><option>lead</option><option>worker1</option>
-<option>worker2</option><option>shell</option></select></label>
+<option>worker2</option><option>worker3</option><option>shell</option></select></label>
 <button id=send>Send to swarm</button>
 <button id=dry class=secondary>Dry-run check</button>
 <script>

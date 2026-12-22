@@ -21,7 +21,7 @@ Open in Chrome on the Legion (outside Muse):
 
 Record → Stop & transcribe → check text → Send to swarm. Audio is
 16 kHz mono WAV, forwarded only to local Whisper, never stored.
-Dispatch is Herdr-aware: the role (lead|worker1|worker2|shell) is
+Dispatch is Herdr-aware: the role (lead|worker1|worker2|worker3|shell) is
 resolved in the active Herdr pi-swarm workspace first; tmux is only a
 fallback when Herdr is unavailable, and the page reports which
 backend/pane received the text. The Dry-run check button resolves the

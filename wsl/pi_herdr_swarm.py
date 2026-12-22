@@ -48,11 +48,11 @@ def workspace_panes():
     workspaces = herdr("workspace", "list")["result"]["workspaces"]
     ws = next((w for w in workspaces if w.get("label") == WORKSPACE_LABEL), None)
     if ws is None:
-        return None, {}
+        return None, {}, []
     panes = herdr("pane", "list")["result"]["panes"]
-    mine = {p["label"]: p for p in panes
-            if p.get("workspace_id") == ws["workspace_id"] and p.get("label")}
-    return ws, mine
+    mine = [p for p in panes if p.get("workspace_id") == ws["workspace_id"]]
+    labelled = {p["label"]: p for p in mine if p.get("label")}
+    return ws, labelled, mine
 
 
 def main():
@@ -63,9 +63,12 @@ def main():
                     default=int(os.environ.get("PI_WORKER_COUNT", "3")))
     args = ap.parse_args()
     want = roles(args.workers)
-    ws, panes = workspace_panes()
+    ws, panes, all_panes = workspace_panes()
     if ws is None:
         print(f"workspace {WORKSPACE_LABEL!r} not found; start Herdr and create it first")
+        return 1
+    if not all_panes:
+        print(f"workspace {WORKSPACE_LABEL!r} has no panes; open a shell pane in it first")
         return 1
     missing = [r for r in want if r not in panes]
     for role in want:
@@ -76,7 +79,18 @@ def main():
     if not missing:
         print("layout already lead + %d workers + shell; nothing to do" % args.workers)
         return 0
-    anchor = (panes.get("shell") or next(iter(panes.values())))["pane_id"]
+    # Fresh workspace: adopt an unlabeled starter pane as the shell.
+    if "shell" in missing:
+        starter = next((p for p in all_panes if not p.get("label")), None)
+        if starter is not None:
+            if args.dry_run:
+                print(f"would adopt unlabeled pane {starter['pane_id']} as shell")
+            else:
+                herdr("pane", "rename", starter["pane_id"], "shell")
+                print(f"adopted {starter['pane_id']} as shell")
+            panes["shell"] = starter
+            missing.remove("shell")
+    anchor = (panes.get("shell") or all_panes[0])["pane_id"]
     for role in missing:
         if args.dry_run:
             print(f"would create {role} by splitting {anchor}, cwd={role_cwd(role)}")

@@ -1,4 +1,4 @@
-import contextlib, io, json, sys, tempfile, unittest
+import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -181,7 +181,7 @@ class EvalGateTests(unittest.TestCase):
         self.assertEqual(gate['status'], 'pass')
         self.assertIn('suite and baseline present', gate['detail'])
 
-    def _main_gate(self, root):
+    def _main_checks(self, root, pi_models_path=None):
         probes = {
             'which': lambda name: f'/usr/bin/{name}',
             'disk_free_gb': 200.0,
@@ -197,8 +197,13 @@ class EvalGateTests(unittest.TestCase):
         with mock.patch.object(doctor, '_live_probes',
                                return_value=probes):
             with contextlib.redirect_stdout(out):
-                doctor.main(['--json'], repo_root=root)
-        return by_name(json.loads(out.getvalue()))['eval-gate']
+                doctor.main(['--json'], repo_root=root,
+                            pi_models_path=pi_models_path
+                            or Path(root) / 'no-models.json')
+        return by_name(json.loads(out.getvalue()))
+
+    def _main_gate(self, root):
+        return self._main_checks(root)['eval-gate']
 
     def test_main_baseline_only_does_not_pass(self):
         with tempfile.TemporaryDirectory() as td:
@@ -238,6 +243,144 @@ class EvalGateTests(unittest.TestCase):
         self.assertTrue(r['ok'])  # warn, not fail
         self.assertFalse(r['proven'])
         self.assertIn('nothing was installed', r['note'])
+
+
+class PiRegistrationTests(unittest.TestCase):
+    """A pulled Ollama tag is not selectable by Pi until registered."""
+
+    def _run_registration(self, home, model='qwen2.5-coder:14b',
+                          context=65536):
+        env = {**os.environ, 'HOME': str(home),
+               'USERPROFILE': str(home)}
+        return subprocess.run(
+            ['bash', '-c',
+             doctor.pi_registration_command(model, context)],
+            capture_output=True, text=True, env=env, timeout=30)
+
+    def test_gate_fix_registers_and_verifies_before_eval(self):
+        r = report(eval_baseline_present=False, eval_suite_present=True,
+                   pi_registered_models=('qwen3.5:9b', 'qwen3.8:27b'))
+        fix = by_name(r)['eval-gate']['fix']
+        self.assertIn('register the exact tag with Pi', fix)
+        self.assertIn('.pi/agent/models.json', fix)
+        self.assertIn('http://127.0.0.1:11434/v1', fix)
+        self.assertIn('pi --list-models ollama', fix)
+        self.assertIn('must list qwen2.5-coder:14b', fix)
+        # Registration and verification precede the eval command.
+        self.assertLess(fix.index('models.json'),
+                        fix.index('pi --list-models ollama'))
+        self.assertLess(fix.index('pi --list-models ollama'),
+                        fix.index('eval.harness'))
+
+    def test_pi_model_check_warns_unregistered_passes_registered(self):
+        warn = by_name(report(
+            pi_registered_models=('qwen3.5:9b',)))['pi-model']
+        self.assertEqual(warn['status'], 'warn')
+        self.assertIn('not registered in Pi', warn['detail'])
+        self.assertIn('pi --list-models ollama', warn['fix'])
+        ok = report(pi_registered_models=('qwen2.5-coder:14b',))
+        self.assertEqual(by_name(ok)['pi-model']['status'], 'pass')
+        self.assertEqual(ok['warnings'], 0)
+        # Not probed: no check, existing reports unchanged.
+        self.assertNotIn('pi-model', by_name(report()))
+
+    def test_gate_fix_omits_registration_when_already_registered(self):
+        r = report(eval_baseline_present=False, eval_suite_present=True,
+                   pi_registered_models=('qwen2.5-coder:14b',))
+        fix = by_name(r)['eval-gate']['fix']
+        self.assertNotIn('register the exact tag', fix)
+        self.assertIn('pi --list-models ollama', fix)
+        self.assertIn('pi:ollama:qwen2.5-coder:14b', fix)
+
+    def test_registration_creates_preserves_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            registry = home / '.pi/agent/models.json'
+            registry.parent.mkdir(parents=True)
+            registry.write_text(json.dumps({'providers': {
+                'basalt': {'baseUrl': 'http://127.0.0.1:8080/v1',
+                           'models': [{'id': 'qwen4'}]},
+                'ollama': {'baseUrl': 'http://127.0.0.1:11434/v1',
+                           'models': [{'id': 'qwen3.5:9b'}]}}}))
+            first = self._run_registration(home)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn('registered ollama/qwen2.5-coder:14b',
+                          first.stdout)
+            second = self._run_registration(home)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn('already registered', second.stdout)
+            data = json.loads(registry.read_text())
+            self.assertEqual(
+                data['providers']['basalt']['models'],
+                [{'id': 'qwen4'}])
+            models = data['providers']['ollama']['models']
+            self.assertEqual([m['id'] for m in models],
+                             ['qwen3.5:9b', 'qwen2.5-coder:14b'])
+            entry = models[1]
+            self.assertEqual(entry['contextWindow'], 65536)
+            self.assertEqual(entry['cost'],
+                             {'input': 0, 'output': 0,
+                              'cacheRead': 0, 'cacheWrite': 0})
+            self.assertEqual(data['providers']['ollama']['api'],
+                             'openai-completions')
+        # Fresh machine: no registry file at all.
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            result = self._run_registration(home, 'qwen3:4b', 16384)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(
+                (home / '.pi/agent/models.json').read_text())
+            ollama = data['providers']['ollama']
+            self.assertEqual(ollama['baseUrl'],
+                             'http://127.0.0.1:11434/v1')
+            self.assertEqual([m['id'] for m in ollama['models']],
+                             ['qwen3:4b'])
+
+    def test_registration_refuses_wrong_endpoint_and_bad_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            registry = home / '.pi/agent/models.json'
+            registry.parent.mkdir(parents=True)
+            original = json.dumps({'providers': {'ollama': {
+                'baseUrl': 'http://192.0.2.1:11434/v1',
+                'models': []}}})
+            registry.write_text(original)
+            result = self._run_registration(home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('nothing written', result.stderr)
+            self.assertEqual(registry.read_text(), original)
+            registry.write_text('{not json')
+            result = self._run_registration(home)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('nothing written', result.stderr)
+            self.assertEqual(registry.read_text(), '{not json')
+
+    def test_registration_placeholder_for_unknown_or_bad_model(self):
+        for model in (None, 'bad; rm -rf /'):
+            cmd = doctor.pi_registration_command(model)
+            self.assertIn('<tier-model-tag>', cmd)
+            self.assertNotIn('rm -rf', cmd)
+
+    def test_main_reads_pi_registry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'eval').mkdir()
+            (root / doctor.EVAL_SUITE_PATH).write_text('{}')
+            registry = root / 'models.json'
+            registry.write_text(json.dumps({'providers': {'ollama': {
+                'models': [{'id': 'qwen3.5:9b'}]}}}))
+            checks = EvalGateTests()._main_checks(
+                root, pi_models_path=registry)
+            self.assertEqual(checks['pi-model']['status'], 'warn')
+            self.assertIn('register the exact tag',
+                          checks['eval-gate']['fix'])
+            registry.write_text(json.dumps({'providers': {'ollama': {
+                'models': [{'id': 'qwen2.5-coder:14b'}]}}}))
+            checks = EvalGateTests()._main_checks(
+                root, pi_models_path=registry)
+            self.assertEqual(checks['pi-model']['status'], 'pass')
+            self.assertNotIn('register the exact tag',
+                             checks['eval-gate']['fix'])
 
 
 if __name__ == '__main__':

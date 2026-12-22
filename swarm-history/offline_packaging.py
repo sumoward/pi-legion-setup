@@ -36,6 +36,7 @@ import hashlib
 import json
 import shutil
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -71,7 +72,8 @@ def load_manifest(path):
         return json.load(fh)
 
 
-def plan(manifest, commercial=False, max_download_mb=DEFAULT_MAX_DOWNLOAD_MB):
+def plan(manifest, commercial=False, max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
+         enforce_cap=True):
     """Dry-run plan: validate, total exact bytes, describe the layout.
 
     Pure: no filesystem writes, no network. ``ok`` is False when the
@@ -105,8 +107,14 @@ def plan(manifest, commercial=False, max_download_mb=DEFAULT_MAX_DOWNLOAD_MB):
             "layoutPath": "%s/%s" % (layout_dir(pack),
                                      pack.get("filename")),
         })
+    seen_paths = set()
+    for entry in entries:
+        if entry["layoutPath"] in seen_paths:
+            errors.append("duplicate layout path %s: packs would "
+                          "overwrite each other" % entry["layoutPath"])
+        seen_paths.add(entry["layoutPath"])
     cap_bytes = int(max_download_mb * 1000 * 1000)
-    if total > cap_bytes:
+    if enforce_cap and total > cap_bytes:
         errors.append("total %d bytes exceeds download cap %d bytes "
                       "(--max-download-mb %s); report the size and get "
                       "a go-ahead before raising it"
@@ -142,12 +150,29 @@ def verify_file(path, pack):
     return True, "ok"
 
 
-def _default_fetcher(url, dest):
+def _default_fetcher(url, dest, max_bytes=None):
+    """Stream a download, aborting as soon as it exceeds max_bytes."""
     request = urllib.request.Request(
         url, headers={"User-Agent": "pi-swarm-offline-packaging"})
-    with urllib.request.urlopen(request, timeout=120) as response, \
-            open(dest, "wb") as fh:
-        shutil.copyfileobj(response, fh, length=1024 * 1024)
+    with urllib.request.urlopen(request, timeout=120) as response:
+        declared = response.headers.get("Content-Length")
+        if max_bytes is not None and declared and declared.isdigit() \
+                and int(declared) > max_bytes:
+            raise ValueError("download %s declares %s bytes, over the "
+                             "%d-byte manifest size; refusing"
+                             % (url, declared, max_bytes))
+        written = 0
+        with open(dest, "wb") as fh:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if max_bytes is not None and written > max_bytes:
+                    raise ValueError(
+                        "download %s exceeded the %d-byte manifest "
+                        "size; aborted" % (url, max_bytes))
+                fh.write(chunk)
 
 
 def build(manifest, out_dir, cache_dir=None, fetch=False,
@@ -155,7 +180,7 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
           fetcher=None):
     """Produce the layout under out_dir from verified artefacts only."""
     planned = plan(manifest, commercial=commercial,
-                   max_download_mb=max_download_mb)
+                   max_download_mb=max_download_mb, enforce_cap=fetch)
     if not planned["ok"]:
         return dict(planned, dryRun=False, built=False)
     if not fetch and cache_dir is None:
@@ -163,10 +188,13 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
             "build needs --fetch or --from-cache DIR; refusing to "
             "guess a source"])
     out_dir = Path(out_dir)
-    staging = out_dir.with_name(out_dir.name + ".staging")
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    if out_dir.exists():
+        return dict(planned, dryRun=False, built=False, errors=[
+            "output %s already exists; refusing to delete or replace "
+            "it - choose a new --out" % out_dir])
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(
+        prefix=out_dir.name + ".staging-", dir=str(out_dir.parent)))
     try:
         for pack in manifest["packs"]:
             dest = staging / layout_dir(pack) / pack["filename"]
@@ -175,7 +203,8 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
                 if not pack.get("downloadUrl"):
                     raise ValueError("pack %s has no downloadUrl"
                                      % pack["id"])
-                (fetcher or _default_fetcher)(pack["downloadUrl"], dest)
+                (fetcher or _default_fetcher)(pack["downloadUrl"], dest,
+                                         max_bytes=pack["sizeBytes"])
             else:
                 source = Path(cache_dir) / pack["filename"]
                 if source.is_file():
@@ -205,8 +234,6 @@ def build(manifest, out_dir, cache_dir=None, fetch=False,
         shutil.rmtree(staging, ignore_errors=True)
         return dict(planned, dryRun=False, built=False,
                     errors=[str(exc)])
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
     staging.rename(out_dir)
     return dict(planned, dryRun=False, built=True, out=str(out_dir))
 

@@ -94,7 +94,9 @@ class Packaging(unittest.TestCase):
             self.assertFalse(result["built"])
             self.assertIn('mismatch', result["errors"][0])
             self.assertFalse(out.exists())
-            self.assertFalse(Path(str(out) + '.staging').exists())
+            self.assertEqual(
+                [p.name for p in Path(tmp).iterdir()
+                 if 'staging' in p.name], [])
 
     def test_download_cap_and_nc_commercial_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,7 +115,7 @@ class Packaging(unittest.TestCase):
             manifest = demo_manifest(tmp)
             seen = []
 
-            def fake_fetch(url, dest):
+            def fake_fetch(url, dest, max_bytes=None):
                 seen.append(url)
                 Path(dest).write_bytes(b'offline essentials demo\n')
 
@@ -132,6 +134,48 @@ class Packaging(unittest.TestCase):
             joined = ' '.join(result["errors"])
             self.assertIn('sizeBytes', joined)
             self.assertIn('filename', joined)
+
+    def test_existing_output_is_never_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+            out = Path(tmp) / 'usb'
+            out.mkdir()
+            (out / 'notes.txt').write_text('keep me')
+            result = pkg.build(manifest, out, cache_dir=tmp)
+            self.assertFalse(result["built"])
+            self.assertEqual((out / 'notes.txt').read_text(), 'keep me')
+
+    def test_duplicate_layout_paths_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+            twin = dict(manifest["packs"][0], id='twin-pack')
+            manifest["packs"].append(twin)
+            result = pkg.plan(manifest)
+            self.assertFalse(result["ok"])
+            self.assertIn('duplicate layout path',
+                          ' '.join(result["errors"]))
+
+    def test_cache_build_not_blocked_by_download_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+            out = Path(tmp) / 'usb'
+            result = pkg.build(manifest, out, cache_dir=tmp,
+                               max_download_mb=0.000001)
+            self.assertTrue(result["built"], result)
+
+    def test_oversized_fetch_aborts_at_manifest_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = demo_manifest(tmp)
+
+            def greedy_fetch(url, dest, max_bytes=None):
+                self.assertEqual(max_bytes,
+                                 manifest["packs"][0]["sizeBytes"])
+                raise ValueError('download exceeded manifest size')
+
+            result = pkg.build(manifest, Path(tmp) / 'usb',
+                               fetch=True, fetcher=greedy_fetch)
+            self.assertFalse(result["built"])
+            self.assertIn('exceeded', result["errors"][0])
 
     def test_cli_plan_is_dry_run_json(self):
         proc = subprocess.run(

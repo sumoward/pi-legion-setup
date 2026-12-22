@@ -112,6 +112,6 @@ shows the layout, writing and downloading nothing. `build` only
 places artefacts whose size and SHA-256 match the manifest (a
 mismatch blocks the build and cleans up staging - re-record a
 mutable upstream file deliberately, never force it), refuses totals
-over `--max-download-mb` (default 100) before fetching, and writes
+over `--max-download-mb` (default 100) before fetching (the cap applies to downloads only, not cache copies; fetches also abort mid-stream past the manifest size), refuses an `--out` that already exists rather than deleting anything, rejects duplicate layout paths, and writes
 `manifest.json`, `SHA256SUMS` and `ATTRIBUTION.txt` beside
 `services/` (GPL) and `content/zim|library|maps/`.

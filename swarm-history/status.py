@@ -142,6 +142,11 @@ def _queue_item(state, path, data):
         "updatedAt": _ts(data.get("updatedAt") or data.get("updated_at")
                          or result.get("at"), _mtime_iso(path)),
     }
+    if state == "queued":
+        # Pre-dispatch expectations; None means unknown, never guessed.
+        item["expectedCostUsd"] = _num(data.get("expectedCostUsd",
+                                                data.get("expectedCost")))
+        item["expectedMinutes"] = _num(data.get("expectedMinutes"))
     if reason:
         item["reason"] = reason
     # A conflicting_payloads receipt is not a live hold by itself:
@@ -514,7 +519,8 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         for record in reversed(job["handoffs"]):
             if record["status"] == "stopped" and record["summary"]:
                 return record["summary"]
-        return "job blocked"
+        # Plain and honest: no recorded reason is unknown, not a guess.
+        return "blocked: no recorded reason (unknown)"
 
     blocked = (
         [{"kind": "job", "id": j["id"], "title": j["title"],
@@ -605,14 +611,19 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
     except Exception:
         factory = None
 
+    generated = (now or datetime.now(timezone.utc)).isoformat()
     return {
         "factory": factory,
         "buildLedger": build_ledger,
         "schemaVersion": SCHEMA_VERSION,
-        "generatedAt": (now or datetime.now(timezone.utc)).isoformat(),
+        "generatedAt": generated,
         "state": state,
         "control": control,
         "summary": {
+            # Honest numbers: stamped as-of time plus a verified flag;
+            # missing roots or warnings mean unverified, never green.
+            "asOf": generated,
+            "verified": not (roots_missing or warnings),
             "queued": len(queue["queued"]),
             "claimed": len(claimed),
             "done": len(queue["done"]),

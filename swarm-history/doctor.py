@@ -592,6 +592,10 @@ def main(argv=None, *, repo_root=None, pi_models_path=None):
                         help="exit non-zero on warnings too")
     parser.add_argument("--no-probe", action="store_true",
                         help="do not query Ollama for installed models")
+    parser.add_argument("--cache-dir", default=None,
+                        help="exact-match cache dir for this report "
+                             "(keyed by commit + probe facts; no semantic "
+                             "cache, near-miss is a miss)")
     args = parser.parse_args(argv)
     probes = _live_probes(args.no_probe)
     if repo_root is not None:
@@ -605,6 +609,22 @@ def main(argv=None, *, repo_root=None, pi_models_path=None):
         registry_path)
     probes["pi_models_path"] = str(registry_path)
     report = run_checks(**probes)
+    cache_meta = None
+    if args.cache_dir:
+        import hashlib
+        import exact_cache
+        cache = exact_cache.ExactCache(args.cache_dir)
+        facts = {k: probes.get(k) for k in (
+            'disk_free_gb', 'detected', 'recommendation',
+            'installed_models', 'repo_root', 'eval_suite_present',
+            'eval_baseline_present', 'pi_registered_models',
+            'pi_models_path')}
+        key = (f"{exact_cache.git_commit(str(root))}:"
+               f"{hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode()).hexdigest()[:16]}")
+        report, hit = exact_cache.cached(cache, 'doctor', key,
+                                         lambda: run_checks(**probes))
+        cache_meta = {"hit": hit, **cache.stats()}
+    report["cache"] = cache_meta
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -616,6 +636,12 @@ def main(argv=None, *, repo_root=None, pi_models_path=None):
                   f"{check['name']}: {check['detail']}")
             if check["fix"]:
                 print(f"     fix: {check['fix']}")
+        if cache_meta:
+            rate = cache_meta["hitRate"]
+            print(f"[cache] {'hit' if cache_meta['hit'] else 'miss'}; "
+                  f"hit rate {rate if rate is not None else 'n/a'} "
+                  f"({cache_meta['hits']} hits / {cache_meta['misses']} "
+                  "misses)")
         print("Next steps:")
         for i, step in enumerate(report["nextSteps"], 1):
             print(f"  {i}. {step}")

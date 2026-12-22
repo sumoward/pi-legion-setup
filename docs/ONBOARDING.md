@@ -46,7 +46,18 @@ separate live-service health check for a running Legion/WSL setup.)
 
    This pulls the model and smoke-tests it (`SWARM-OK`).
 5. **Prove the tier.** Run the benchmark/eval gate on this machine.
-   Until it passes, your tier is an estimate; a failure demotes the
+   The doctor's `eval-gate` check reports where you stand: pass when
+   an eval baseline is present (`eval/BASELINE-V2-2026-12-21.md` or
+   `eval/tasks-v2.json`), warn with the exact commands when none is
+   found yet (the doctor only looks — it never runs the gate itself).
+   The two commands are:
+
+   ```bash
+   python3 -m eval.harness run --suite eval/tasks-v2.json --agent pi:basalt:qwen4 --trials 2 --out ~/eval-results/gate
+   python3 swarm-history/worker_benchmark.py --concurrency 2,3,4 --rounds 2
+   ```
+
+   Until the gate passes, your tier is an estimate; a failure demotes the
    model for this hardware (smaller model, shorter context, fewer
    workers — see the degradation ladder in
    [HARDWARE-MODEL-TIERS.md](HARDWARE-MODEL-TIERS.md)).

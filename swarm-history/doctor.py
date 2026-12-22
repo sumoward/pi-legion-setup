@@ -12,7 +12,9 @@ what is missing, and the exact next step for each gap:
 The doctor never installs, downloads, writes, or phones home. It
 checks the toolchain (Python, git, Ollama, Pi), free disk, the
 hardware tier from ``hardware.py``, whether the tier's model is
-already pulled, and that the repo layout it expects is present.
+already pulled, whether an eval baseline exists for the gate, and
+that the repo layout it expects is present. It only looks for the
+baseline; it never runs the benchmark or eval itself.
 Missing optional pieces warn with a fix pointer instead of failing,
 so a CPU-only control-plane machine (Dell class) still gets a
 useful report and a remote-worker next step.
@@ -36,6 +38,15 @@ EXPECTED_PATHS = (
     "docs/HARDWARE-INSTALL.md",
     "docs/ONBOARDING.md",
 )
+EVAL_BASELINE_PATHS = (
+    "eval/BASELINE-V2-2026-12-21.md",
+    "eval/tasks-v2.json",
+)
+EVAL_GATE_CMD = ("python3 -m eval.harness run --suite eval/tasks-v2.json "
+                 "--agent pi:basalt:qwen4 --trials 2 "
+                 "--out ~/eval-results/gate")
+WORKER_BENCH_CMD = ("python3 swarm-history/worker_benchmark.py "
+                    "--concurrency 2,3,4 --rounds 2")
 
 
 def _check(name, status, detail, fix=""):
@@ -44,7 +55,7 @@ def _check(name, status, detail, fix=""):
 
 def run_checks(*, python_version=None, which=None, disk_free_gb=None,
                detected=None, recommendation=None, installed_models=(),
-               repo_root=None, path_exists=None):
+               repo_root=None, path_exists=None, eval_baseline_present=None):
     """Build the onboarding report from injected probes (pure, testable).
 
     ``which`` maps a tool name to a path or None; ``path_exists`` maps
@@ -172,6 +183,18 @@ def run_checks(*, python_version=None, which=None, disk_free_gb=None,
             "Run the doctor from a full pi-legion-setup checkout."
             if missing else ""))
 
+    if eval_baseline_present is True:
+        checks.append(_check(
+            "eval-gate", "pass",
+            "eval baseline present; the tier can be proven against "
+            "the gate"))
+    elif eval_baseline_present is False:
+        checks.append(_check(
+            "eval-gate", "warn",
+            "no eval baseline found yet; the tier is an estimate",
+            f"Run the eval gate: {EVAL_GATE_CMD} then the worker "
+            f"benchmark: {WORKER_BENCH_CMD}"))
+
     failures = [c for c in checks if c["status"] == "fail"]
     warnings = [c for c in checks if c["status"] == "warn"]
     next_steps = [c["fix"] for c in failures + warnings if c["fix"]]
@@ -232,7 +255,11 @@ def main(argv=None):
     parser.add_argument("--no-probe", action="store_true",
                         help="do not query Ollama for installed models")
     args = parser.parse_args(argv)
-    report = run_checks(**_live_probes(args.no_probe))
+    probes = _live_probes(args.no_probe)
+    root = pathlib.Path(probes["repo_root"])
+    probes["eval_baseline_present"] = any(
+        (root / rel).exists() for rel in EVAL_BASELINE_PATHS)
+    report = run_checks(**probes)
     if args.json:
         print(json.dumps(report, indent=2))
     else:

@@ -100,5 +100,42 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn('model', by_name(r))
 
 
+class EvalGateTests(unittest.TestCase):
+    """eval_baseline_present drives the eval-gate check (read-only)."""
+
+    def test_true_adds_pass_check_mentioning_baseline(self):
+        r = report(eval_baseline_present=True)
+        gate = by_name(r)['eval-gate']
+        self.assertEqual(gate['status'], 'pass')
+        self.assertIn('eval baseline present', gate['detail'])
+
+    def test_false_warns_with_exact_commands(self):
+        r = report(eval_baseline_present=False)
+        gate = by_name(r)['eval-gate']
+        self.assertEqual(gate['status'], 'warn')
+        self.assertIn('no eval baseline found yet', gate['detail'])
+        self.assertIn(
+            'python3 -m eval.harness run --suite eval/tasks-v2.json '
+            '--agent pi:basalt:qwen4 --trials 2 --out ~/eval-results/gate',
+            gate['fix'])
+        self.assertIn(
+            'python3 swarm-history/worker_benchmark.py '
+            '--concurrency 2,3,4 --rounds 2',
+            gate['fix'])
+        self.assertIn(gate['fix'], r['nextSteps'])
+
+    def test_none_adds_no_eval_gate_check(self):
+        r = report()  # default: eval_baseline_present=None
+        self.assertNotIn('eval-gate', by_name(r))
+        self.assertNotIn('eval-gate', by_name(
+            report(eval_baseline_present=None)))
+
+    def test_warn_does_not_fail_report_and_nothing_runs(self):
+        r = report(eval_baseline_present=False)
+        self.assertTrue(r['ok'])  # warn, not fail
+        self.assertFalse(r['proven'])
+        self.assertIn('nothing was installed', r['note'])
+
+
 if __name__ == '__main__':
     unittest.main()

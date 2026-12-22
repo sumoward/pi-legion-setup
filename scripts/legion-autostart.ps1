@@ -109,7 +109,7 @@ if tmux has-session -t pi 2>/dev/null; then
   ~/pi-swarm.sh tag-panes >/dev/null 2>&1 || true
   echo "TMUX_ACTION=ALREADY_RUNNING (re-tagged @pi_role, sourced ~/.tmux.conf)"
 else
-  PI_LEAD_MODEL='@BACKEND_MODEL@' PI_WORKER1_MODEL='@BACKEND_MODEL@' PI_WORKER2_MODEL='@BACKEND_MODEL@' \
+  PI_LEAD_MODEL='@BACKEND_MODEL@' PI_WORKER1_MODEL='@BACKEND_MODEL@' PI_WORKER2_MODEL='@BACKEND_MODEL@' PI_WORKER3_MODEL='@BACKEND_MODEL@' \
     ~/pi-swarm.sh start "$HOME/code" default >/dev/null
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
   echo "TMUX_ACTION=STARTED"

@@ -19,8 +19,9 @@ HERDR_PANES = json.dumps({'result': {'panes': [
     {'pane_id': 'w1:p1', 'workspace_id': 'w1', 'label': 'lead'},
     {'pane_id': 'w3:p1', 'workspace_id': 'w3', 'label': 'lead'},
     {'pane_id': 'w3:p2', 'workspace_id': 'w3', 'label': 'worker1'},
-    {'pane_id': 'w3:p4', 'workspace_id': 'w3', 'label': 'shell'}]}})
-TMUX_PANES = '%1|lead|pi\n%2|worker1|pi\n%4|shell|bash\n'
+    {'pane_id': 'w3:p4', 'workspace_id': 'w3', 'label': 'shell'},
+    {'pane_id': 'w3:p5', 'workspace_id': 'w3', 'label': 'worker3'}]}})
+TMUX_PANES = '%1|lead|pi\n%2|worker1|pi\n%4|shell|bash\n%5|worker3|pi\n'
 
 
 class FakeRunner:
@@ -182,10 +183,39 @@ class T(unittest.TestCase):
         self.assertEqual(voice._herdr_socket_path(),
                          '/reported/herdr.sock')
 
+    def test_dispatch_worker3_target(self):
+        # lead+3 layout: worker3 is a dispatch target in both backends.
+        self.assertEqual(voice.TARGETS,
+                         ('lead', 'worker1', 'worker2', 'worker3', 'shell'))
+        self.with_runner(FakeRunner())
+        out = voice.dispatch('hello worker3', 'worker3', dry_run=True)
+        self.assertEqual((out['backend'], out['pane_id']),
+                         ('herdr', 'w3:p5'))
+        self.with_runner(FakeRunner(herdr=False))
+        out = voice.dispatch('hello worker3', 'worker3', dry_run=True)
+        self.assertEqual((out['backend'], out['pane_id']), ('tmux', '%5'))
+
+    def test_tmux_launcher_provisions_worker3(self):
+        # The tmux fallback must actually create the worker3 pane the
+        # voice page offers (Devin PR #56): default WORKER_COUNT=3.
+        script = (Path(__file__).parents[1] / 'wsl' / 'pi-swarm.sh').read_text()
+        create = script.split('create_wall_session()', 1)[1].split(
+            'respawn_wall_in_place()', 1)[0]
+        self.assertIn('WORKER_COUNT" -ge 3', create)
+        self.assertIn('@pi_role "worker3"', create)
+        self.assertIn('pane_launch_cmd worker3', create)
+        self.assertIn('PI_WORKER3_MODEL:-$m_w2', create)
+        self.assertIn('wall_reset_model worker3', script)
+        autostart = (Path(__file__).parents[1] / 'scripts'
+                     / 'legion-autostart.ps1').read_text()
+        self.assertIn("PI_WORKER3_MODEL='@BACKEND_MODEL@'", autostart)
+
     def test_page_labels_fallback(self):
         self.assertIn('Win+H', voice.PAGE)
         self.assertIn('getUserMedia', voice.PAGE)
         self.assertIn('outside the Muse frame', voice.PAGE)
+        for target in voice.TARGETS:
+            self.assertIn(f'<option>{target}</option>', voice.PAGE)
 
 
 class ServerGuard(unittest.TestCase):

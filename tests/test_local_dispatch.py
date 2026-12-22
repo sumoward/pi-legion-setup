@@ -62,10 +62,16 @@ printf 'tmux %s\n' "$*" >> "$CALLS"
 case "$1" in
   has-session) [[ "${MOCK_OLLAMA_WALL:-}" == 1 ]] ;;
   list-panes)
-    if [[ "$*" == *'#{@pi_local_profile}'* ]]; then
-      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nshell|\n'
+    if [[ "${MOCK_LEGACY_WALL:-}" == 1 ]]; then
+      if [[ "$*" == *'#{@pi_local_profile}'* ]]; then
+        printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nshell|\n'
+      else
+        printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%4|shell\n'
+      fi
+    elif [[ "$*" == *'#{@pi_local_profile}'* ]]; then
+      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nworker3|ollama\nshell|\n'
     else
-      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%4|shell\n'
+      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%5|worker3\n%%4|shell\n'
     fi
     ;;
   new-session|split-window|new-window) echo %1 ;;
@@ -100,7 +106,7 @@ esac
         commands = self.calls.read_text().splitlines()
         check = commands.index("runner basalt --check")
         launches = [i for i, line in enumerate(commands) if "--system-prompt-file" in line]
-        self.assertEqual(len(launches), 3)
+        self.assertEqual(len(launches), 4)  # lead + 3 workers
         self.assertTrue(all(i > check and str(self.runner) in commands[i] for i in launches))
         self.assertIn("--lead-strict", commands[launches[0]])
         self.assertNotIn("--lead-strict", commands[launches[1]])
@@ -121,6 +127,16 @@ esac
     def test_reset_keeps_ollama_wall_without_an_explicit_override(self):
         result = self.launch("pi-swarm.sh", "reset-wall", str(self.repo), "fresh", "all",
                              PI_LOCAL_PROFILE="", MOCK_OLLAMA_WALL="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.calls.read_text()
+        self.assertIn("runner ollama --check", commands)
+        self.assertNotIn("runner basalt --check", commands)
+        self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 4)  # lead + 3 workers keep Ollama
+
+    def test_reset_legacy_wall_without_worker3_skips_its_backend(self):
+        result = self.launch("pi-swarm.sh", "reset-wall", str(self.repo), "fresh", "all",
+                             PI_LOCAL_PROFILE="", MOCK_OLLAMA_WALL="1",
+                             MOCK_LEGACY_WALL="1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         commands = self.calls.read_text()
         self.assertIn("runner ollama --check", commands)

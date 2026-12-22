@@ -28,7 +28,7 @@ def trunc(s, n=220):
 
 def agent_of(text):
     c = str(text or '').lower()
-    for a in ('worker1', 'worker2', 'lead', 'shell'):
+    for a in ('worker1', 'worker2', 'worker3', 'lead', 'shell'):
         if a in c:
             return a
     if 'review' in c:

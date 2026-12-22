@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pi-swarm.sh — WSL2 tmux multi-agent swarm launcher & orchestrator for Pi Legion
 # Repos live under ~/code (WSL ext4, backward-compatible with ~/repos). Real git worktrees per worker.
-# Uses immutable tmux pane option `@pi_role` (lead|worker1|worker2|shell|ops) so Pi OSC
+# Uses immutable tmux pane option `@pi_role` (lead|worker1|worker2|worker3|shell|ops) so Pi OSC
 # title rewrites never break routing, even when pane indices are swapped.
 # Supports Swarm Task Mode: job-init, bounded delegate, job-done,
 # human-only approve-merge, state, and 12 GB VRAM guard.
@@ -29,6 +29,9 @@ fi
 LEAD_MODEL="${PI_LEAD_MODEL:-local/$LOCAL_PROFILE}"
 WORKER1_MODEL="${PI_WORKER1_MODEL:-local/$LOCAL_PROFILE}"
 WORKER2_MODEL="${PI_WORKER2_MODEL:-local/$LOCAL_PROFILE}"
+WORKER3_MODEL="${PI_WORKER3_MODEL:-local/$LOCAL_PROFILE}"
+# Default layout lead + 3 workers (Basalt 4 slots) + plain shell.
+WORKER_COUNT="${PI_WORKER_COUNT:-3}"
 DEFAULT_MODEL="${PI_DEFAULT_MODEL:-local/$LOCAL_PROFILE}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
 DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
@@ -39,7 +42,7 @@ if [[ -z "$DAILY_BUDGET_CAP" ]]; then
 elif [[ ! "$DAILY_BUDGET_CAP" =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ ]]; then
   DAILY_BUDGET_CAP=0
 fi
-MAX_PARALLEL="${PI_MAX_PARALLEL:-2}"
+MAX_PARALLEL="${PI_MAX_PARALLEL:-3}"
 
 if [[ "${PI_FREE_MODE:-0}" == "1" || "$BUDGET_CAP" =~ ^0+(\.0+)?$ ]]; then
   unset MOONSHOT_API_KEY MISTRAL_API_KEY
@@ -163,7 +166,7 @@ Usage:
   ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> free 0 "<purpose>"
       Initialize structured local work with one writer (worker1).
 
-  ~/pi-swarm.sh delegate <lead|worker1|worker2|shell> "<subtask or JSON test argv>" [task-id]
+  ~/pi-swarm.sh delegate <lead|worker1|worker2|worker3|shell> "<subtask or JSON test argv>" [task-id]
       Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
 
   ~/pi-swarm.sh job-freeze [task-id]
@@ -185,8 +188,8 @@ Usage:
   ~/pi-swarm.sh check-vram <model>
       Check Windows Ollama (:11434) VRAM state and warn if 27B risks thrashing warm 9B.
 
-  ~/pi-swarm.sh send <lead|worker1|worker2|shell> "<message>"
-  ~/pi-swarm.sh peek <lead|worker1|worker2|shell> [lines]
+  ~/pi-swarm.sh send <lead|worker1|worker2|worker3|shell> "<message>"
+  ~/pi-swarm.sh peek <lead|worker1|worker2|worker3|shell> [lines]
   ~/pi-swarm.sh state [task-id] [status] [cost_usd]
   ~/pi-swarm.sh dispatch <repo-path> <task-id> [purpose]
   ~/pi-swarm.sh spawn <repo-path> <task-id> [model] [purpose]
@@ -266,7 +269,7 @@ find_pane_by_role() {
   [[ -n "$pid" ]] && { echo "$pid"; return 0; }
 
   # 3. Fallback by path/title for worker1 / worker2
-  if [[ "$role" == "worker1" || "$role" == "worker2" ]]; then
+  if [[ "$role" == "worker1" || "$role" == "worker2" || "$role" == "worker3" ]]; then
     pid="$(tmux list-panes -t "$SESSION:wall" -F "#{pane_id}|#{pane_title}|#{pane_current_path}" 2>/dev/null | awk -F'|' -v r="$role" 'tolower($2) ~ r || tolower($3) ~ r {print $1; exit}')"
     [[ -n "$pid" ]] && { echo "$pid"; return 0; }
   fi
@@ -279,7 +282,7 @@ find_pane_by_role() {
 
   # 5. Fallback for lead (wall pane that is neither worker1, worker2, nor shell)
   if [[ "$role" == "lead" ]]; then
-    pid="$(tmux list-panes -t "$SESSION:wall" -F "#{pane_id}|#{pane_title}|#{pane_current_path}|#{pane_current_command}" 2>/dev/null | awk -F'|' 'tolower($2) !~ /worker[12]/ && tolower($3) !~ /worker[12]/ && tolower($2) != "shell" && $4 != "bash" && $4 != "zsh" {print $1; exit}')"
+    pid="$(tmux list-panes -t "$SESSION:wall" -F "#{pane_id}|#{pane_title}|#{pane_current_path}|#{pane_current_command}" 2>/dev/null | awk -F'|' 'tolower($2) !~ /worker[123]/ && tolower($3) !~ /worker[123]/ && tolower($2) != "shell" && $4 != "bash" && $4 != "zsh" {print $1; exit}')"
     [[ -n "$pid" ]] && { echo "$pid"; return 0; }
   fi
 
@@ -290,7 +293,7 @@ tag_existing_panes() {
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
     return 0
   fi
-  for role in lead worker1 worker2 shell ops; do
+  for role in lead worker1 worker2 worker3 shell ops; do
     local pid
     pid="$(find_pane_by_role "$role" || true)"
     if [[ -n "$pid" ]]; then

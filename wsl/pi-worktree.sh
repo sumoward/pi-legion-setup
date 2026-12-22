@@ -27,7 +27,7 @@ sanitize_id() {
   local raw="$1"
   local cleaned
   cleaned="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
-  if [[ "$cleaned" =~ ^(.+)-(worker[12])$ ]]; then
+  if [[ "$cleaned" =~ ^(.+)-(worker[123])$ ]]; then
     local base="${BASH_REMATCH[1]}"
     local suffix="${BASH_REMATCH[2]}"
     base="$(printf '%s' "$base" | cut -c1-31 | sed -E 's/-+$//')"

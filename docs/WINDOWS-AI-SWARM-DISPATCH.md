@@ -58,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role worker
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role shell -TaskId "feat-cli" `
   -Prompt "python3 -m unittest discover -v"
 
-# 6. Peek live pane output or send ad-hoc follow-ups by role (lead|worker1|worker2|shell|ops)
+# 6. Peek live pane output or send ad-hoc follow-ups by role (lead|worker1|worker2|worker3|shell|ops)
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm peek worker1 -Lines 80
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm send lead "Check worker1 and worker2 commits, then run job-done."
 

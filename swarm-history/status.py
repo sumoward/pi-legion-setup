@@ -340,7 +340,7 @@ def _job_item(path, job):
     stages = handoffs.get(str(revision)) if isinstance(handoffs.get(str(revision)), dict) else {}
     workers = job.get("workers") if isinstance(job.get("workers"), dict) else {}
     roles = {}
-    for role in ("lead", "worker1", "worker2", "shell"):
+    for role in ("lead", "worker1", "worker2", "worker3", "shell"):
         worker = workers.get(role) if isinstance(workers.get(role), dict) else {}
         job_roles = job.get("roles") if isinstance(job.get("roles"), dict) else {}
         model = _text(worker.get("model") or job_roles.get(role), 80)

@@ -15,6 +15,7 @@ Loopback only; no audio is stored.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import urllib.error
 import urllib.request
@@ -100,6 +101,35 @@ def _herdr_bin():
             or os.path.expanduser("~/.local/bin/herdr"))
 
 
+def _herdr_socket_path():
+    config = os.environ.get("HERDR_CONFIG_PATH")
+    base = (os.path.dirname(os.path.expanduser(config)) if config
+            else os.path.expanduser("~/.config/herdr"))
+    return os.path.join(base, "herdr.sock")
+
+
+def _herdr_send_input(pane_id, text):
+    """Structured pane.send_input: text travels as a JSON field, never
+    as a CLI argument, so standalone flags (--session, --remote) and
+    leading hyphens reach the pane exactly as written."""
+    req = {"id": "voice-dispatch", "method": "pane.send_input",
+           "params": {"pane_id": pane_id, "text": text, "keys": ["enter"]}}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(30)
+        sock.connect(_herdr_socket_path())
+        sock.sendall((json.dumps(req) + "\n").encode())
+        data = b""
+        while b"\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    resp = json.loads(data.decode() or "{}")
+    if "error" in resp:
+        raise RuntimeError(str(resp["error"])[:300])
+    return resp
+
+
 def _herdr_json(args):
     proc = _run([_herdr_bin()] + args)
     if proc.returncode != 0:
@@ -180,13 +210,15 @@ def dispatch(text, target="lead", dry_run=False):
                 "would_run": (f"{dest['backend']} pane {dest['pane_id']} "
                               f"({target})")}
     if dest["backend"] == "herdr":
-        # No "--" separator: Herdr joins args after the pane id into
-        # the text, so a separator would land in the pane. A leading
-        # hyphen is already plain text to its parser.
-        cmds = [[_herdr_bin(), "pane", "send-text", dest["pane_id"],
-                 text],
-                [_herdr_bin(), "pane", "send-keys", dest["pane_id"],
-                 "enter"]]
+        try:
+            _herdr_send_input(dest["pane_id"], text)
+        except (OSError, ValueError, RuntimeError) as e:
+            raise RuntimeError(
+                f"herdr dispatch to {target} ({dest['pane_id']}) "
+                f"failed: {e}")
+        return {"dry_run": False, "target": target, "text": text, **dest,
+                "output": f"sent via herdr to {target} "
+                          f"pane {dest['pane_id']}"}
     else:
         # "-l --" sends literally; leading hyphens are not tmux options.
         cmds = [["tmux", "send-keys", "-t", dest["pane_id"], "-l", "--",

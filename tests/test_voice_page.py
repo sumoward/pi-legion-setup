@@ -105,14 +105,17 @@ class T(unittest.TestCase):
     def test_dispatch_herdr_preferred_over_tmux(self):
         # Identically named lead panes in both backends: Herdr wins.
         runner = self.with_runner(FakeRunner())
-        out = voice.dispatch('- Check status', 'lead')
+        sent = []
+        old = voice._herdr_send_input
+        voice._herdr_send_input = lambda pane, text: sent.append((pane, text))
+        self.addCleanup(setattr, voice, '_herdr_send_input', old)
+        # Standalone global flag: must travel as structured text field,
+        # never as a CLI argument Herdr would parse as its own option.
+        out = voice.dispatch('--session', 'lead')
         self.assertEqual((out['backend'], out['pane_id']), ('herdr', 'w3:p1'))
-        send = [c for c in runner.calls if c[1:3] == ['pane', 'send-text']]
-        self.assertEqual(len(send), 1)
-        # Exact text argument, no '--' separator (Herdr joins args after
-        # the pane id into the pane text, so '--' would be submitted).
-        self.assertEqual(send[0][-2:], ['w3:p1', '- Check status'])
+        self.assertEqual(sent, [('w3:p1', '--session')])
         self.assertFalse(any(c[0] == 'tmux' for c in runner.calls))
+        self.assertFalse(any('send-text' in c for c in runner.calls))
 
     def test_dispatch_tmux_fallback_when_herdr_unavailable(self):
         runner = self.with_runner(FakeRunner(herdr=False))

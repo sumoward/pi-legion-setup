@@ -24,3 +24,127 @@ describe("voice UI honesty + save feedback", () => {
     expect(client).not.toContain('permState === "denied") {\n    voiceBlockedByFrame = true');
   });
 });
+
+// Behavioral harness: extract the real blocker state, classification,
+// diagnostics, button-mode and mic-test code from client.ts and run it
+// against mocked browser APIs, so the denied -> granted -> retest sequence
+// is exercised rather than pattern-matched.
+function sliceBetween(start: string, end: string): string {
+  const a = client.indexOf(start);
+  const b = client.indexOf(end, a);
+  if (a < 0 || b < 0) throw new Error(`slice markers not found: ${start} .. ${end}`);
+  return client.slice(a, b);
+}
+
+function makeVoiceHarness() {
+  const elements = new Map<string, any>();
+  const $ = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { textContent: "", innerHTML: "", className: "", style: {} });
+    return elements.get(id);
+  };
+  const env = { frameAllowsMic: true, permState: "denied", micError: null as Error | null };
+  const windowObj: any = {
+    isSecureContext: true,
+    SpeechRecognition: class {},
+    AudioContext: class {
+      createMediaStreamSource() { return { connect() {} }; }
+      createAnalyser() {
+        return { fftSize: 0, frequencyBinCount: 128, getByteTimeDomainData(arr: Uint8Array) { arr.fill(128); } };
+      }
+      async close() {}
+    },
+  };
+  windowObj.self = windowObj;
+  windowObj.top = {};
+  const documentObj: any = {
+    permissionsPolicy: { allowsFeature: () => env.frameAllowsMic },
+  };
+  const navigatorObj: any = {
+    permissions: { query: async () => ({ state: env.permState }) },
+    mediaDevices: {
+      getUserMedia: async () => {
+        if (env.micError) throw env.micError;
+        return { getTracks: () => [{ stop() {} }] };
+      },
+    },
+  };
+  const code = [
+    sliceBetween("let voiceBlockedByFrame", "let isListening"),
+    "let isListening = false; let activeRecognition: any = null;",
+    'const SPEECH_LOCALES = ["en-IE", "en-GB", "en-US"]; let localeIndex = 0;',
+    "let micStream: any = null; let audioCtx: any = null; let meterRaf: any = null;",
+    sliceBetween("function detectFrameMicPolicy", "async function transcribeRecordingOrTyping"),
+    sliceBetween("async function toggleMicTest", "// --- Server Tool Calls ---"),
+    "return { voiceBlocked, refreshMicDiagnostics, toggleMicTest, recordNotAllowedBlock,",
+    "  flags: () => ({ frame: voiceBlockedByFrame, permission: voiceBlockedByPermission,",
+    "    speech: voiceBlockedBySpeechService, micFailure: voiceBlockedByMicTestFailure }) };",
+  ].join("\n");
+  const transformed = new (globalThis as any).Bun.Transpiler({ loader: "ts" }).transformSync(code);
+  const transpiled = typeof transformed === "string" ? transformed : transformed.code;
+  const factory = new Function("window", "document", "navigator", "$", "requestAnimationFrame", "cancelAnimationFrame", transpiled);
+  const api = factory(windowObj, documentObj, navigatorObj, $, () => 1, () => {});
+  return { ...api, env, elements };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const notAllowed = () => Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
+
+describe("mic test failure classification (behavioral)", () => {
+  test("failed test while denied, then grant + successful retest restores Push to Talk", async () => {
+    const h = makeVoiceHarness(); // frame allows mic, permission denied
+    h.env.micError = notAllowed();
+    await h.toggleMicTest();
+    await flush(); // let the diagnostics refresh settle
+    expect(h.flags()).toEqual({ frame: false, permission: true, speech: false, micFailure: false });
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+
+    h.env.permState = "granted";
+    h.env.micError = null;
+    await h.toggleMicTest(); // successful retest, no diagnostics re-check first
+    await flush();
+    expect(h.flags()).toEqual({ frame: false, permission: false, speech: false, micFailure: false });
+    expect(h.voiceBlocked()).toBe(false);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
+  });
+
+  test("successful mic test retains an independent speech-service block", async () => {
+    const h = makeVoiceHarness();
+    h.env.permState = "granted";
+    await h.recordNotAllowedBlock("speech"); // frame allows + granted => speech service
+    expect(h.flags().speech).toBe(true);
+    await h.toggleMicTest(); // meter works
+    await flush();
+    expect(h.flags()).toEqual({ frame: false, permission: false, speech: true, micFailure: false });
+    expect(h.voiceBlocked()).toBe(true);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Win+H");
+  });
+
+  test("confirmed frame policy block latches frame, not permission", async () => {
+    const h = makeVoiceHarness();
+    h.env.frameAllowsMic = false;
+    h.env.permState = "prompt";
+    h.env.micError = notAllowed();
+    await h.toggleMicTest();
+    await flush();
+    expect(h.flags().frame).toBe(true);
+    expect(h.flags().permission).toBe(false);
+    expect(h.voiceBlocked()).toBe(true);
+  });
+
+  test("non-permission mic failure clears only on a successful retest", async () => {
+    const h = makeVoiceHarness();
+    h.env.permState = "granted";
+    h.env.micError = Object.assign(new Error("no device"), { name: "NotFoundError" });
+    await h.toggleMicTest();
+    await flush();
+    expect(h.flags()).toEqual({ frame: false, permission: false, speech: false, micFailure: true });
+    await h.refreshMicDiagnostics(); // diagnostics alone must not clear it
+    expect(h.voiceBlocked()).toBe(true);
+    h.env.micError = null;
+    await h.toggleMicTest();
+    await flush();
+    expect(h.voiceBlocked()).toBe(false);
+    expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
+  });
+});

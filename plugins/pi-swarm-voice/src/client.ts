@@ -206,12 +206,24 @@ let refreshTimer: number | null = null;
 let countdownTimer: number | null = null;
 let nextRefreshAt = 0;
 
-// Voice & Mic state
+// Voice & Mic state. Each blocker is tracked separately so clearing one
+// (e.g. a permission grant or a successful mic retest) never clears or
+// latches another:
+// - frame: confirmed iframe policy block (or a promptless refusal where the
+//   policy is not queryable and permission was not denied);
+// - permission: retryable browser permission denial, recomputed on every
+//   diagnostics check so denied -> granted restores Push to Talk;
+// - speech service: Web Speech itself unavailable/refusing, independent of
+//   microphone access, so a successful mic test must not clear it;
+// - mic test failure: a non-permission getUserMedia failure (no device,
+//   device busy, insecure context, ...), cleared only by a successful retest.
 let voiceBlockedByFrame = false;
-// Permission-derived block, tracked separately so a later grant (re-check
-// diagnostics) restores Push to Talk when no frame/speech blocker remains.
 let voiceBlockedByPermission = false;
-function voiceBlocked(): boolean { return voiceBlockedByFrame || voiceBlockedByPermission; }
+let voiceBlockedBySpeechService = false;
+let voiceBlockedByMicTestFailure = false;
+function voiceBlocked(): boolean {
+  return voiceBlockedByFrame || voiceBlockedByPermission || voiceBlockedBySpeechService || voiceBlockedByMicTestFailure;
+}
 let isListening = false;
 let activeRecognition: any = null;
 const SPEECH_LOCALES = ["en-IE", "en-GB", "en-US"];
@@ -1078,6 +1090,45 @@ function detectFrameMicPolicy(): { inFrame: boolean; frameAllowsMic: string; has
   };
 }
 
+async function queryMicPermissionState(): Promise<string> {
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const st = await navigator.permissions.query({ name: "microphone" as PermissionName });
+      return st.state;
+    }
+  } catch {
+    return "not queryable in this frame";
+  }
+  return "unknown";
+}
+
+// Classify a NotAllowed-style refusal into exactly one blocker. A retryable
+// permission denial must never latch the frame flag: when the frame allows
+// microphone access, or permission is explicitly denied, the block is
+// permission-derived and a later grant (plus a successful retest) restores
+// Push to Talk. Only a confirmed policy block, or a promptless refusal with
+// unqueryable policy and no denial, counts as a frame block. For speech
+// recognition, a refusal despite frame access and granted permission is a
+// speech-service block, which a successful mic test must retain.
+async function recordNotAllowedBlock(source: "mic-test" | "speech"): Promise<void> {
+  const info = detectFrameMicPolicy();
+  if (info.frameAllowsMic.startsWith("no")) {
+    voiceBlockedByFrame = true;
+    return;
+  }
+  const permState = await queryMicPermissionState();
+  if (permState === "denied") {
+    voiceBlockedByPermission = true;
+    return;
+  }
+  if (info.frameAllowsMic === "yes") {
+    if (source === "speech" && permState === "granted") voiceBlockedBySpeechService = true;
+    else voiceBlockedByPermission = true;
+    return;
+  }
+  voiceBlockedByFrame = true;
+}
+
 function updateVoiceButtonMode(): void {
   const btn = $("voiceBtn");
   const hint = $("voiceModeHint");
@@ -1099,17 +1150,12 @@ function updateVoiceButtonMode(): void {
 
 async function refreshMicDiagnostics(): Promise<void> {
   const info = detectFrameMicPolicy();
-  let permState = "unknown";
-  try {
-    if (navigator.permissions && navigator.permissions.query) {
-      const st = await navigator.permissions.query({ name: "microphone" as PermissionName });
-      permState = st.state;
-    }
-  } catch {
-    permState = "not queryable in this frame";
-  }
+  const permState = await queryMicPermissionState();
 
+  // Frame block follows confirmed policy only; an explicit "yes" clears it.
+  // Speech-service and mic-test-failure blocks are independent and retained.
   if (info.frameAllowsMic.startsWith("no")) voiceBlockedByFrame = true;
+  else if (info.frameAllowsMic === "yes") voiceBlockedByFrame = false;
   // Recomputed every check: denied -> granted clears the permission block.
   voiceBlockedByPermission = permState === "denied";
   updateVoiceButtonMode();
@@ -1153,7 +1199,7 @@ function handleVoiceButtonClick(): void {
 
   const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   if (!SpeechRec) {
-    voiceBlockedByFrame = true;
+    voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
     showToast("Web Speech unavailable — switched to Win+H Dictate");
@@ -1188,13 +1234,18 @@ function handleVoiceButtonClick(): void {
       const elapsed = Date.now() - startTime;
       isListening = false;
 
-      // Promptless refusal inside sandboxed iframe -> switch permanently to Win+H
+      // Refusal -> switch to Win+H, classified so a retryable permission
+      // denial does not latch the frame flag and a speech-service refusal
+      // is retained even if a later mic test succeeds.
       if (err === "not-allowed" || err === "service-not-allowed") { void elapsed;
-        voiceBlockedByFrame = true;
-        updateVoiceButtonMode();
-        input.focus();
-        showToast("Iframe blocked mic — switched to Win+H Dictate", true);
-        void refreshMicDiagnostics();
+        void (async () => {
+          if (err === "service-not-allowed") voiceBlockedBySpeechService = true;
+          else await recordNotAllowedBlock("speech");
+          updateVoiceButtonMode();
+          input.focus();
+          showToast("Mic blocked — switched to Win+H Dictate", true);
+          void refreshMicDiagnostics();
+        })();
         return;
       }
 
@@ -1218,7 +1269,7 @@ function handleVoiceButtonClick(): void {
     rec.start();
   } catch (err) {
     isListening = false;
-    voiceBlockedByFrame = true;
+    voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
     showToast(`Speech start blocked — use Win+H (${err instanceof Error ? err.message : String(err)})`, true);
@@ -1257,7 +1308,12 @@ async function toggleMicTest(): Promise<void> {
 
     btn.textContent = "Stop Microphone Test";
     status.textContent = "Microphone active! Speak to verify input level.";
+    // A working meter proves frame + permission + device are fine, so those
+    // blocks clear and Push to Talk is restored. An independent
+    // speech-service block is retained: mic access alone does not fix it.
+    voiceBlockedByFrame = false;
     voiceBlockedByPermission = false;
+    voiceBlockedByMicTestFailure = false;
     updateVoiceButtonMode();
 
     const loop = () => {
@@ -1276,7 +1332,15 @@ async function toggleMicTest(): Promise<void> {
     loop();
   } catch (err) {
     status.textContent = `Blocked or unavailable: ${err instanceof Error ? err.message : String(err)}. Use Win+H OS dictation.`;
-    voiceBlockedByFrame = true;
+    // Classify instead of latching the frame flag for every failure: a
+    // denied permission in a frame that allows mic access is retryable, so
+    // granting access and retesting must restore Push to Talk.
+    const errName = err instanceof Error ? err.name : "";
+    if ((errName === "NotAllowedError" || errName === "SecurityError") && window.isSecureContext) {
+      await recordNotAllowedBlock("mic-test");
+    } else {
+      voiceBlockedByMicTestFailure = true;
+    }
     updateVoiceButtonMode();
     void refreshMicDiagnostics();
   }

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trace Annotation Queue</title>
+<style>
+  body { font-family: monospace; background: #111; color: #eee; margin: 2rem; }
+  h1 { font-size: 1.2rem; }
+  #trace { white-space: pre-wrap; background: #1c1c1c; padding: 1rem; border: 1px solid #333; min-height: 10em; }
+  #progress { font-weight: bold; margin: 1rem 0; }
+  .verdict-pass { color: #4c4; } .verdict-fail { color: #e66; }
+  select, textarea, button, input { font-family: inherit; background: #222; color: #eee; border: 1px solid #555; padding: 4px; margin: 4px 0; }
+  textarea { width: 100%; height: 5em; }
+  button { cursor: pointer; }
+  .key { border: 1px solid #888; padding: 0 4px; border-radius: 3px; }
+  .done { color: #4c4; } .pending { color: #888; }
+</style>
+</head>
+<body>
+<h1>Keyboard trace annotation (p = pass, f = fail, n = next)</h1>
+<p>Load the outlier queue JSON exported from swarm-history/feedback_eval.py
+(outlier_queue). Keys: <span class="key">p</span> pass, <span class="key">f</span> fail,
+<span class="key">n</span> next trace. Nothing leaves this page; export downloads a JSON file.</p>
+
+<input type="file" id="file" accept=".json,application/json">
+<div id="progress">No queue loaded.</div>
+
+<div id="trace">Load a queue JSON file to begin.</div>
+
+<label>First failure:
+  <select id="firstFailure">
+    <option value="">(none)</option>
+    <option>false_completion</option><option>stale_state</option><option>wrong_machine</option>
+    <option>missing_tests</option><option>scope_creep</option><option>handoff_context_loss</option>
+    <option>rate_limit_or_eviction</option><option>merge_before_review</option>
+    <option>unproven_zero_cost</option><option>ui_not_verified</option><option>other</option>
+  </select>
+</label>
+<textarea id="critique" placeholder="critique (required for fail)"></textarea>
+<div>
+  <button id="btnP">Pass (p)</button>
+  <button id="btnF">Fail (f)</button>
+  <button id="btnNext">Next (n)</button>
+  <button id="btnExport">Export verdicts JSON</button>
+</div>
+<div id="list"></div>
+
+<script>
+"use strict";
+const TAXONOMY = ["false_completion","stale_state","wrong_machine","missing_tests",
+  "scope_creep","handoff_context_loss","rate_limit_or_eviction","merge_before_review",
+  "unproven_zero_cost","ui_not_verified","other"];
+let queue = [], idx = 0, verdicts = {};
+
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+function render() {
+  const done = Object.keys(verdicts).length;
+  document.getElementById("progress").textContent =
+    queue.length ? ("Trace " + (idx+1) + " / " + queue.length +
+      "  —  annotated: " + done + " / " + queue.length) : "No queue loaded.";
+  const t = queue[idx];
+  document.getElementById("trace").textContent = t
+    ? (t.trace_id + "  (score " + (t.score != null ? t.score : "?") + ")\n" + JSON.stringify(t, null, 1))
+    : "Load a queue JSON file to begin.";
+  const v = verdicts[t && t.trace_id];
+  document.getElementById("firstFailure").value = v ? (v.first_failure || "") : "";
+  document.getElementById("critique").value = v ? (v.critique || "") : "";
+  document.getElementById("list").innerHTML = queue.map(function(q, i) {
+    const vv = verdicts[q.trace_id];
+    const cls = vv ? (vv.verdict === "pass" ? "done" : "verdict-fail") : "pending";
+    const label = vv ? vv.verdict : "—";
+    return '<div class="' + cls + '"><span class="key">' + (i+1) + '</span> ' +
+      esc(q.trace_id) + ' [' + label + ']</div>';
+  }).join("");
+}
+function setVerdict(v) {
+  const t = queue[idx];
+  if (!t) return;
+  if (v === "fail") {
+    const ff = document.getElementById("firstFailure").value;
+    const cr = document.getElementById("critique").value.trim();
+    if (!ff || !cr) { alert("fail requires a first_failure tag and critique"); return; }
+  }
+  verdicts[t.trace_id] = {
+    trace_id: t.trace_id, verdict: v,
+    first_failure: document.getElementById("firstFailure").value || null,
+    critique: document.getElementById("critique").value,
+    reviewer: "brian",
+  };
+  idx = Math.min(idx + 1, queue.length - 1);
+  render();
+}
+document.getElementById("btnP").addEventListener("click", function(){ setVerdict("pass"); });
+document.getElementById("btnF").addEventListener("click", function(){ setVerdict("fail"); });
+document.getElementById("btnNext").addEventListener("click", function(){
+  const t = queue[idx];
+  if (t && !verdicts[t.trace_id]) {
+    verdicts[t.trace_id] = { trace_id: t.trace_id, verdict: "unannotated",
+      first_failure: document.getElementById("firstFailure").value || null,
+      critique: document.getElementById("critique").value, reviewer: "brian" };
+  }
+  idx = Math.min(idx + 1, Math.max(queue.length - 1, 0));
+  render();
+});
+document.getElementById("btnExport").addEventListener("click", function(){
+  const blob = new Blob([JSON.stringify({reviewer:"brian", verdicts: verdicts}, null, 1)],
+    {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "annotations-" + new Date().toISOString().slice(0,10) + ".json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+document.getElementById("file").addEventListener("change", function(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = function() {
+    try {
+      const data = JSON.parse(r.result);
+      queue = Array.isArray(data) ? data : (data.queue || data.traces || []);
+      idx = 0; verdicts = {};
+      render();
+    } catch (err) { alert("Invalid queue JSON: " + err); }
+  };
+  r.readAsText(f);
+});
+document.addEventListener("keydown", function(e) {
+  if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "p") setVerdict("pass");
+  else if (e.key === "f") setVerdict("fail");
+  else if (e.key === "n") document.getElementById("btnNext").click();
+});
+</script>
+</body>
+</html>

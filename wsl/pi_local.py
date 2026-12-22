@@ -217,65 +217,110 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
     return Handler
 
 
-def workspace_mask_args(workspace):
-    """Scan workspace for denied entries and return bubblewrap mask args.
-    
-    Masks files with --ro-bind /dev/null and directories with --tmpfs.
-    Returns sorted, deterministic args. Empty workspace -> [].
+# Deny-read classifier mirrored from swarm-history/sandbox_policy.py
+# (DENY_DIR_NAMES / DENY_BASENAME_GLOBS / _TEMPLATE_SUFFIXES). The installed
+# launcher cannot rely on importing that module, so the constants live here
+# too; tests/test_pi_local.py checks parity against the policy when present.
+# ".config/gcloud" is the one policy entry omitted: it is nested, and this
+# scan only masks top-level workspace entries.
+_DENY_DIR_NAMES = frozenset({
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+    "keyrings", ".password-store",
+})
+_DENY_BASENAME_GLOBS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
+    "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*",
+    "credentials*", "*secret*", "*.netrc", ".netrc", ".npmrc", ".pypirc",
+    "auth.json", "cookies.sqlite", "login data", "*.kdbx",
+    "*_token", "*_token.*", "token.json", ".git-credentials",
+)
+_ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+
+
+def _is_denied_name(name):
+    """Case-insensitive parity with sandbox_policy.is_denied_read's basename
+    and directory-name checks (env templates like .env.dist are allowed)."""
+    lowered = name.lower()
+    if lowered in _DENY_DIR_NAMES:
+        return True
+    if lowered.startswith(".env") and lowered.endswith(_ENV_TEMPLATE_SUFFIXES):
+        return False
+    return any(fnmatch.fnmatchcase(lowered, glob) for glob in _DENY_BASENAME_GLOBS)
+
+
+def _mask_destination(workspace, workspace_resolved, entry):
+    """Return (in-sandbox destination, is_dir) to mask for a denied entry,
+    or None when no mount is needed or safe.
+
+    Bubblewrap follows destination symlinks while setting up a bind mount,
+    so mounting over a symlink either aborts startup (target not mounted in
+    the sandbox) or masks whatever unchecked path the link points at. A
+    denied symlink is therefore never mounted through: if its resolved
+    target lives inside the workspace, that validated destination is masked
+    instead (reading through the link then sees the mask); otherwise the
+    link dangles inside the sandbox -- its target is not mounted there --
+    and needs no mask.
+    """
+    if not entry.is_symlink():
+        return f"/workspace/{entry.name}", entry.is_dir()
+    try:
+        resolved = entry.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    if resolved == workspace_resolved:
+        return None  # the workspace itself; masks on its real paths still apply
+    if not resolved.is_relative_to(workspace_resolved):
+        # Absolute links written for the sandbox view (e.g. /workspace/x)
+        # dangle on the host but resolve inside; validate that destination.
+        target = os.readlink(entry)
+        if target.startswith("/workspace/"):
+            candidate = (workspace / target[len("/workspace/"):]).resolve(strict=False)
+            if candidate != workspace_resolved and candidate.is_relative_to(workspace_resolved):
+                resolved = candidate
+            else:
+                return None
+        else:
+            return None
+    if not resolved.exists():
+        return None  # dangling inside the sandbox too; nothing to mask
+    relative = resolved.relative_to(workspace_resolved).as_posix()
+    return f"/workspace/{relative}", resolved.is_dir()
+
+
+def workspace_mask_args(workspace, mask_file):
+    """Scan the workspace top level for denied entries; return bubblewrap
+    mask args to place after the workspace bind.
+
+    Directories are masked with --tmpfs, files with a read-only bind of
+    ``mask_file`` -- a zero-length regular file the caller keeps alive for
+    the sandbox's lifetime (launch() puts it in its private temp dir).
+    /dev/null cannot serve as the source: bubblewrap mounts binds nodev,
+    so opening the masked device fails with EACCES instead of reading as
+    an empty file. Returns sorted, deterministic args; an absent or empty
+    workspace yields [].
     """
     workspace = Path(workspace)
     if not workspace.exists():
         return []
-    
-    # Patterns to deny (from sandbox_policy.py)
-    denied_patterns = [
-        '*.pem', '*.key', '*.p12', 'id_rsa*', 'id_ed25519*',
-        'credentials*', '*secret*', '.netrc', '.npmrc', '.pypirc',
-        'auth.json', '*.kdbx'
-    ]
-    
-    # Environment file patterns (except templates)
-    env_allow_templates = ['.example', '.sample', '.template']
-    
-    mask_args = []
-    
-    # Scan top level entries
     try:
         entries = sorted(workspace.iterdir(), key=lambda p: p.name)
     except (OSError, PermissionError):
         return []
-    
+    workspace_resolved = workspace.resolve()
+    mask_args = []
+    seen = set()
     for entry in entries:
-        name = entry.name
-        is_dir = entry.is_dir()
-        
-        # Check if this is an .env file
-        if name.startswith('.env'):
-            # Allow templates: .env.example, .env.sample, .env.template
-            if not any(name.endswith(suffix) for suffix in env_allow_templates):
-                if is_dir:
-                    mask_args.extend(['--tmpfs', f'/workspace/{name}'])
-                else:
-                    mask_args.extend(['--ro-bind', '/dev/null', f'/workspace/{name}'])
+        if not _is_denied_name(entry.name):
             continue
-        
-        # Check denied directory names
-        if name in ('.ssh', '.aws', '.gnupg'):
-            if is_dir:
-                mask_args.extend(['--tmpfs', f'/workspace/{name}'])
+        destination = _mask_destination(workspace, workspace_resolved, entry)
+        if destination is None or destination[0] in seen:
             continue
-        
-        # Check file/directory patterns
-        for pattern in denied_patterns:
-            if fnmatch.fnmatch(name, pattern):
-                if is_dir:
-                    mask_args.extend(['--tmpfs', f'/workspace/{name}'])
-                else:
-                    mask_args.extend(['--ro-bind', '/dev/null', f'/workspace/{name}'])
-                break
-    
+        seen.add(destination[0])
+        if destination[1]:
+            mask_args.extend(["--tmpfs", destination[0]])
+        else:
+            mask_args.extend(["--ro-bind", str(mask_file), destination[0]])
     return mask_args
-
 
 def linked_git_mount(workspace):
     gitfile = workspace / ".git"
@@ -369,12 +414,14 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
     if workspace in {Path("/"), Path.home(), Path("/home"), Path("/run"), Path("/tmp")}:
         raise ValueError("run from a dedicated WSL worktree")
     git_mount = linked_git_mount(workspace)
-    masks = workspace_mask_args(workspace)
     with tempfile.TemporaryDirectory(prefix="pi-local-", dir="/tmp") as private:
         root = Path(private)
         bridge = root / "bridge"
         bridge.mkdir(mode=0o700)
         sock = bridge / "backend.sock"
+        mask_file = root / "empty-mask"
+        mask_file.write_bytes(b"")
+        masks = workspace_mask_args(workspace, mask_file)
         config = root / "models.json"
         config.write_text(json.dumps({} if test_only else select_model(profile)), encoding="utf-8")
         if test_only:

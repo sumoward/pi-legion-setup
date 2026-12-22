@@ -1,7 +1,9 @@
 import http.client
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import shutil
 import socket
 from socketserver import ThreadingUnixStreamServer
 import subprocess
@@ -171,19 +173,127 @@ f.check("repeated tool failure");
     def test_workspace_mask_args_masks_denied_entries_only(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
-            self.assertEqual(pi_local.workspace_mask_args(workspace), [])
+            self.assertEqual(pi_local.workspace_mask_args(workspace, "/private/empty-mask"), [])
             (workspace / ".ssh").mkdir()
             (workspace / ".env").write_text("TOKEN=real")
             (workspace / ".env.example").write_text("TOKEN=")
             (workspace / "server.pem").write_text("PRIVATE KEY")
             (workspace / "notes.txt").touch()
-            self.assertEqual(pi_local.workspace_mask_args(workspace),
-                             ["--ro-bind", "/dev/null", "/workspace/.env",
+            self.assertEqual(pi_local.workspace_mask_args(workspace, "/private/empty-mask"),
+                             ["--ro-bind", "/private/empty-mask", "/workspace/.env",
                               "--tmpfs", "/workspace/.ssh",
-                              "--ro-bind", "/dev/null", "/workspace/server.pem"])
+                              "--ro-bind", "/private/empty-mask", "/workspace/server.pem"])
+
+    def test_workspace_mask_args_match_sandbox_policy_classifier(self):
+        # Allowed env templates and lookalikes stay visible; every policy-
+        # denied top-level name is masked, case-insensitively.
+        allowed = [".env.dist", ".env.EXAMPLE", ".env.sample", ".env.template",
+                   ".envrc", ".envfoo", "notes.txt", ".config"]
+        denied_files = [".env", ".ENV", ".env.local", "server.pem", "SERVER.PEM",
+                        "id_rsa", "id_ecdsa.pub", "credentials.json", "mysecret.txt",
+                        ".netrc", "host.netrc", ".npmrc", ".pypirc", "auth.json",
+                        "cookies.sqlite", "login data", "vault.kdbx", "cert.pfx",
+                        "store.keystore", "api_token", "api_token.txt", "token.json",
+                        ".git-credentials"]
+        denied_dirs = [".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+                       "keyrings", ".password-store"]
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            for name in allowed + denied_files:
+                (workspace / name).touch()
+            for name in denied_dirs:
+                (workspace / name).mkdir()
+            masks = pi_local.workspace_mask_args(workspace, "/private/empty-mask")
+            masked, index = set(), 0
+            while index < len(masks):
+                if masks[index] == "--tmpfs":
+                    masked.add(masks[index + 1]); index += 2
+                else:
+                    self.assertEqual(masks[index:index + 2],
+                                     ["--ro-bind", "/private/empty-mask"])
+                    masked.add(masks[index + 2]); index += 3
+            self.assertEqual(masked, {f"/workspace/{name}"
+                                      for name in denied_files + denied_dirs})
+            # Parity with the policy module itself, when it is in the tree.
+            policy_path = pi_local.ROOT / "swarm-history" / "sandbox_policy.py"
+            if policy_path.is_file():
+                spec = importlib.util.spec_from_file_location("sandbox_policy", policy_path)
+                policy = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = policy  # dataclasses look the module up
+                try:
+                    spec.loader.exec_module(policy)
+                finally:
+                    sys.modules.pop(spec.name, None)
+                for name in allowed + denied_files + denied_dirs:
+                    with self.subTest(name=name):
+                        self.assertEqual(policy.is_denied_read(workspace / name)[0],
+                                         f"/workspace/{name}" in masked)
+
+    def test_workspace_mask_args_never_mount_through_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "tree"
+            workspace.mkdir()
+            outside = root / "outside.env"
+            outside.write_text("TOKEN=real")
+            (workspace / ".env").symlink_to(outside)          # target unmounted: dangles, no mask
+            (workspace / ".ssh").symlink_to(root)             # ditto for a directory link
+            (workspace / ".env.local").symlink_to("missing")  # dangling everywhere: no mask
+            (workspace / "config.txt").write_text("TOKEN=real")
+            (workspace / "credentials").symlink_to("config.txt")  # mask validated destination
+            (workspace / "realdir").mkdir()
+            (workspace / ".docker").symlink_to("realdir")
+            self.assertEqual(pi_local.workspace_mask_args(workspace, "/private/empty-mask"),
+                             ["--tmpfs", "/workspace/realdir",
+                              "--ro-bind", "/private/empty-mask", "/workspace/config.txt"])
+
+    def test_masked_files_read_empty_and_env_symlink_does_not_block_bwrap(self):
+        bwrap = shutil.which("bwrap", path="/usr/bin")
+        if not bwrap:
+            self.skipTest("bwrap not installed")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "tree"
+            workspace.mkdir()
+            (workspace / ".env").write_text("TOKEN=real")
+            (workspace / ".env.dist").write_text("TOKEN=template")
+            outside = root / "outside.env"
+            outside.write_text("TOKEN=real")
+            (workspace / ".env.local").symlink_to(outside)
+            (workspace / "config.txt").write_text("TOKEN=real")
+            (workspace / "credentials").symlink_to("config.txt")
+            (workspace / ".docker").mkdir()
+            (workspace / ".docker" / "config.json").write_text("{}")
+            mask_file = root / "empty-mask"
+            mask_file.write_bytes(b"")
+            masks = pi_local.workspace_mask_args(workspace, mask_file)
+            script = (
+                "import os\n"
+                "assert open('/workspace/.env').read() == ''\n"
+                "assert open('/workspace/.env.dist').read() == 'TOKEN=template'\n"
+                "assert open('/workspace/config.txt').read() == ''\n"
+                "assert os.listdir('/workspace/.docker') == []\n"
+                "try:\n"
+                "    open('/workspace/.env.local').read()\n"
+                "except OSError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('outside env symlink readable')\n"
+            )
+            argv = [bwrap, "--unshare-user", "--clearenv", "--dev", "/dev",
+                    "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+                    "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+                    "--tmpfs", "/tmp", "--bind", str(workspace), "/workspace", *masks,
+                    "--chdir", "/workspace", "--", "/usr/bin/python3", "-c", script]
+            probe = subprocess.run([*argv[:argv.index("--bind")], "--", "/usr/bin/true"],
+                                   capture_output=True, text=True)
+            if probe.returncode:
+                self.skipTest(f"bwrap cannot run here: {probe.stderr.strip()}")
+            result = subprocess.run(argv, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_sandbox_mask_args_sit_after_workspace_bind(self):
-        masks = ["--ro-bind", "/dev/null", "/workspace/.env", "--tmpfs", "/workspace/.ssh"]
+        masks = ["--ro-bind", "/private/empty-mask", "/workspace/.env", "--tmpfs", "/workspace/.ssh"]
         argv = pi_local.sandbox("bwrap", "/trusted/pi", "/trusted/node", "/worktree",
                                 "/bridge", "/models.json", "basalt", False, mask_args=masks)
         bind = argv.index("/workspace")

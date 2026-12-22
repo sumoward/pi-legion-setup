@@ -82,10 +82,19 @@ the parallel hardware/T3/eval-runner/CLI-proxy/Omarchy work. Each is a few
 lines at an existing boundary:
 
 1. **Dispatch** (`wsl/pi_local.py`): workspace masking is wired — `launch()`
-   scans the workspace once with `workspace_mask_args()` and passes the
-   masks to every sandbox invocation (pi, verify, test-only), placed after
-   the workspace bind and before `--chdir`; empty masks leave argv
-   unchanged. The existing mount set already excludes the host Pi agent
+   scans the workspace top level once with `workspace_mask_args()` and
+   passes the masks to every sandbox invocation (pi, verify, test-only),
+   placed after the workspace bind and before `--chdir`; empty masks leave
+   argv unchanged. The classifier mirrors `sandbox_policy.py` exactly
+   (case-insensitive, env templates like `.env.dist` allowed, `.docker/`
+   and `.git-credentials` denied), with a parity test against the policy.
+   Files are masked by a zero-length regular file from the launcher's
+   private temp directory — not `/dev/null`, which bubblewrap's nodev
+   binds make unreadable (`EACCES`) instead of empty. Denied symlinks are
+   never mounted through (bubblewrap follows destination links and aborts
+   when the target is unmounted): a link whose resolved target is inside
+   the workspace masks that validated destination, and a link to anywhere
+   else dangles inside the sandbox, where its target is not mounted. The existing mount set already excludes the host Pi agent
    directory; masks are defence-in-depth for anything else mounted. Still
    open at this boundary: `scrub_env(os.environ)` at spawn and
    `policy.decide(...)` gating of push/merge/egress actions.

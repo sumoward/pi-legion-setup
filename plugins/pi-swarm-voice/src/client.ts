@@ -206,8 +206,36 @@ let refreshTimer: number | null = null;
 let countdownTimer: number | null = null;
 let nextRefreshAt = 0;
 
-// Voice & Mic state
+// Voice & Mic state. Each blocker is tracked separately so clearing one
+// (e.g. a permission grant or a successful mic retest) never clears or
+// latches another:
+// - frame: confirmed iframe policy block (or a promptless refusal where the
+//   policy is not queryable and permission was not denied);
+// - permission: the Permissions API snapshot, recomputed on every
+//   diagnostics check so denied -> granted restores Push to Talk;
+// - refusal: a NotAllowed refusal the snapshot alone cannot represent, e.g.
+//   the user dismissed the prompt and permission is still "prompt" (or the
+//   state is unreadable). It is separate from the snapshot so the automatic
+//   diagnostics refresh after a refusal cannot clear it on an unchanged
+//   "prompt"/unreadable result and make the Win+H fallback disappear. It
+//   clears only on a confirmed permission recovery (a later "granted" when
+//   the refusal happened without a grant) or a successful mic retest;
+// - speech service: Web Speech itself unavailable/refusing, independent of
+//   microphone access, so a successful mic test must not clear it;
+// - mic test failure: a non-permission getUserMedia failure (no device,
+//   device busy, insecure context, ...), cleared only by a successful retest.
 let voiceBlockedByFrame = false;
+let voiceBlockedByPermission = false;
+let voiceBlockedByRefusal = false;
+// Whether a later "granted" snapshot counts as recovery from the refusal.
+// False when the refusal happened despite an existing grant (mic test), so
+// an unchanged "granted" refresh cannot clear it; only a retest can.
+let refusalClearsOnGrant = false;
+let voiceBlockedBySpeechService = false;
+let voiceBlockedByMicTestFailure = false;
+function voiceBlocked(): boolean {
+  return voiceBlockedByFrame || voiceBlockedByPermission || voiceBlockedByRefusal || voiceBlockedBySpeechService || voiceBlockedByMicTestFailure;
+}
 let isListening = false;
 let activeRecognition: any = null;
 const SPEECH_LOCALES = ["en-IE", "en-GB", "en-US"];
@@ -1074,14 +1102,58 @@ function detectFrameMicPolicy(): { inFrame: boolean; frameAllowsMic: string; has
   };
 }
 
+async function queryMicPermissionState(): Promise<string> {
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const st = await navigator.permissions.query({ name: "microphone" as PermissionName });
+      return st.state;
+    }
+  } catch {
+    return "not queryable in this frame";
+  }
+  return "unknown";
+}
+
+// Classify a NotAllowed-style refusal into exactly one blocker. A retryable
+// permission denial must never latch the frame flag. An explicit denial is
+// the permission snapshot (a later grant restores Push to Talk). A refusal
+// while permission is still "prompt"/unreadable, or a mic-test refusal
+// despite a grant, latches the separate refusal blocker: the snapshot alone
+// would not show it, and the automatic diagnostics refresh after the
+// refusal must not clear it. Only a confirmed policy block, or a promptless
+// refusal with unqueryable policy and no denial, counts as a frame block.
+// For speech recognition, a refusal despite frame access and granted
+// permission is a speech-service block, which a successful mic test retains.
+async function recordNotAllowedBlock(source: "mic-test" | "speech"): Promise<void> {
+  const info = detectFrameMicPolicy();
+  if (info.frameAllowsMic.startsWith("no")) {
+    voiceBlockedByFrame = true;
+    return;
+  }
+  const permState = await queryMicPermissionState();
+  if (permState === "denied") {
+    voiceBlockedByPermission = true;
+    return;
+  }
+  if (info.frameAllowsMic === "yes") {
+    if (source === "speech" && permState === "granted") voiceBlockedBySpeechService = true;
+    else {
+      voiceBlockedByRefusal = true;
+      refusalClearsOnGrant = permState !== "granted";
+    }
+    return;
+  }
+  voiceBlockedByFrame = true;
+}
+
 function updateVoiceButtonMode(): void {
   const btn = $("voiceBtn");
   const hint = $("voiceModeHint");
-  if (voiceBlockedByFrame) {
+  if (voiceBlocked()) {
     btn.className = "btn btn-winh";
-    btn.innerHTML = `&#9000; Win+H Dictate`;
+    btn.innerHTML = `&#9000; Win+H Dictate (fallback \u2014 use this)`;
     hint.textContent =
-      "Browser mic blocked in sandboxed iframe — click here to focus the box and press Win+H for Windows OS dictation.";
+      "Browser mic blocked in this frame (no Windows prompt = frame refusal, not a Windows Settings problem). Fallback: click here to focus the box, then press Win+H for Windows OS dictation.";
   } else if (isListening) {
     btn.className = "btn btn-listening";
     btn.innerHTML = `&#9679; Listening (${SPEECH_LOCALES[localeIndex]}) — Tap to Stop`;
@@ -1089,26 +1161,31 @@ function updateVoiceButtonMode(): void {
   } else {
     btn.className = "btn btn-voice";
     btn.innerHTML = `&#127908; Push to Talk`;
-    hint.textContent = `Starts Web Speech directly on tap (${SPEECH_LOCALES[localeIndex]} -> en-GB -> en-US), or press Win+H anytime.`;
+    hint.textContent = `Push to Talk tries the browser mic (${SPEECH_LOCALES[localeIndex]} -> en-GB -> en-US); if the frame blocks it this switches to Win+H. Fallback anytime: focus the box and press Win+H.`;
   }
 }
 
 async function refreshMicDiagnostics(): Promise<void> {
   const info = detectFrameMicPolicy();
-  let permState = "unknown";
-  try {
-    if (navigator.permissions && navigator.permissions.query) {
-      const st = await navigator.permissions.query({ name: "microphone" as PermissionName });
-      permState = st.state;
-    }
-  } catch {
-    permState = "not queryable in this frame";
-  }
+  const permState = await queryMicPermissionState();
 
-  if (info.frameAllowsMic.startsWith("no")) {
-    voiceBlockedByFrame = true;
-    updateVoiceButtonMode();
+  // Frame block follows confirmed policy only; an explicit "yes" clears it.
+  // Speech-service and mic-test-failure blocks are independent and retained.
+  if (info.frameAllowsMic.startsWith("no")) voiceBlockedByFrame = true;
+  else if (info.frameAllowsMic === "yes") voiceBlockedByFrame = false;
+  // Permission snapshot recomputed every check: denied -> granted clears it.
+  voiceBlockedByPermission = permState === "denied";
+  // A refusal blocker is NOT recomputed from the snapshot: an unchanged
+  // "prompt" or unreadable result after a refusal is not a recovery, so the
+  // Win+H fallback the user was just told to use stays. Only a confirmed
+  // grant (when the refusal happened without one) clears it here; a
+  // successful mic retest clears it in toggleMicTest. An independent
+  // speech-service block is retained either way.
+  if (permState === "granted" && refusalClearsOnGrant) {
+    voiceBlockedByRefusal = false;
+    refusalClearsOnGrant = false;
   }
+  updateVoiceButtonMode();
 
   $("diagInFrame").textContent = info.inFrame ? "Yes (embedded iframe)" : "No (top-level)";
   $("diagFrameAllow").textContent = info.frameAllowsMic;
@@ -1130,7 +1207,7 @@ void transcribeRecordingOrTyping;
 function handleVoiceButtonClick(): void {
   const input = $("dispatchInput") as HTMLTextAreaElement;
 
-  if (voiceBlockedByFrame) {
+  if (voiceBlocked()) {
     input.focus();
     showToast("Task box focused — press Win+H to dictate with Windows voice typing");
     return;
@@ -1149,7 +1226,7 @@ function handleVoiceButtonClick(): void {
 
   const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   if (!SpeechRec) {
-    voiceBlockedByFrame = true;
+    voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
     showToast("Web Speech unavailable — switched to Win+H Dictate");
@@ -1184,13 +1261,18 @@ function handleVoiceButtonClick(): void {
       const elapsed = Date.now() - startTime;
       isListening = false;
 
-      // Promptless refusal inside sandboxed iframe -> switch permanently to Win+H
-      if ((err === "not-allowed" || err === "service-not-allowed") && elapsed < 1200) {
-        voiceBlockedByFrame = true;
-        updateVoiceButtonMode();
-        input.focus();
-        showToast("Iframe blocked mic — switched to Win+H Dictate", true);
-        void refreshMicDiagnostics();
+      // Refusal -> switch to Win+H, classified so a retryable permission
+      // denial does not latch the frame flag and a speech-service refusal
+      // is retained even if a later mic test succeeds.
+      if (err === "not-allowed" || err === "service-not-allowed") { void elapsed;
+        void (async () => {
+          if (err === "service-not-allowed") voiceBlockedBySpeechService = true;
+          else await recordNotAllowedBlock("speech");
+          updateVoiceButtonMode();
+          input.focus();
+          showToast("Mic blocked — switched to Win+H Dictate", true);
+          void refreshMicDiagnostics();
+        })();
         return;
       }
 
@@ -1214,7 +1296,7 @@ function handleVoiceButtonClick(): void {
     rec.start();
   } catch (err) {
     isListening = false;
-    voiceBlockedByFrame = true;
+    voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
     showToast(`Speech start blocked — use Win+H (${err instanceof Error ? err.message : String(err)})`, true);
@@ -1253,6 +1335,16 @@ async function toggleMicTest(): Promise<void> {
 
     btn.textContent = "Stop Microphone Test";
     status.textContent = "Microphone active! Speak to verify input level.";
+    // A working meter proves frame + permission + device are fine, so those
+    // blocks (including a refusal the snapshot could not clear) clear and
+    // Push to Talk is restored. An independent speech-service block is
+    // retained: mic access alone does not fix it.
+    voiceBlockedByFrame = false;
+    voiceBlockedByPermission = false;
+    voiceBlockedByRefusal = false;
+    refusalClearsOnGrant = false;
+    voiceBlockedByMicTestFailure = false;
+    updateVoiceButtonMode();
 
     const loop = () => {
       if (!micStream) return;
@@ -1270,7 +1362,15 @@ async function toggleMicTest(): Promise<void> {
     loop();
   } catch (err) {
     status.textContent = `Blocked or unavailable: ${err instanceof Error ? err.message : String(err)}. Use Win+H OS dictation.`;
-    voiceBlockedByFrame = true;
+    // Classify instead of latching the frame flag for every failure: a
+    // denied permission in a frame that allows mic access is retryable, so
+    // granting access and retesting must restore Push to Talk.
+    const errName = err instanceof Error ? err.name : "";
+    if ((errName === "NotAllowedError" || errName === "SecurityError") && window.isSecureContext) {
+      await recordNotAllowedBlock("mic-test");
+    } else {
+      voiceBlockedByMicTestFailure = true;
+    }
     updateVoiceButtonMode();
     void refreshMicDiagnostics();
   }
@@ -1531,11 +1631,17 @@ async function callSaveSettings(e?: Event): Promise<void> {
     ollamaUrl: ($("setOllama") as HTMLInputElement).value.trim() || "http://localhost:11434",
   };
 
+  const saveBtn = $("saveSettingsBtn") as HTMLButtonElement;
+  const saveStatus = $("settingsSaveStatus");
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving...";
+  saveStatus.textContent = "Saving...";
   try {
     const res = await app.callServerTool({
       name: "update_settings",
       arguments: payload,
     });
+    if (!res.structuredContent) throw new Error("server returned no settings snapshot");
     if (res.structuredContent) {
       snap = res.structuredContent as unknown as SwarmSnapshot;
       renderAll();
@@ -1543,10 +1649,20 @@ async function callSaveSettings(e?: Event): Promise<void> {
       const banner = $("settingsSavedBanner");
       banner.textContent = `Saved connection settings (${payload.mode} · session '${payload.tmuxSession}') at ${new Date().toLocaleTimeString()}`;
       banner.style.display = "block";
+      saveStatus.textContent = `\u2713 Saved at ${new Date().toLocaleTimeString()}`;
+      saveBtn.textContent = "\u2713 Saved";
+      banner.scrollIntoView({ block: "nearest", behavior: "smooth" });
       showToast("Settings saved");
     }
   } catch (err) {
+    saveStatus.textContent = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+    saveBtn.textContent = "Save Connection Settings";
     showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, true);
+  } finally {
+    saveBtn.disabled = false;
+    if (saveBtn.textContent === "\u2713 Saved") {
+      window.setTimeout(() => { saveBtn.textContent = "Save Connection Settings"; }, 4000);
+    }
   }
 }
 

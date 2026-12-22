@@ -63,9 +63,9 @@ case "$1" in
   has-session) [[ "${MOCK_OLLAMA_WALL:-}" == 1 ]] ;;
   list-panes)
     if [[ "$*" == *'#{@pi_local_profile}'* ]]; then
-      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nshell|\n'
+      printf 'lead|ollama\nworker1|ollama\nworker2|ollama\nworker3|ollama\nshell|\n'
     else
-      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%4|shell\n'
+      printf '%%1|lead\n%%2|worker1\n%%3|worker2\n%%5|worker3\n%%4|shell\n'
     fi
     ;;
   new-session|split-window|new-window) echo %1 ;;
@@ -125,7 +125,7 @@ esac
         commands = self.calls.read_text()
         self.assertIn("runner ollama --check", commands)
         self.assertNotIn("runner basalt --check", commands)
-        self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 3)
+        self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 4)  # lead + 3 workers keep Ollama
 
     def test_github_host_git_and_headless_runner_have_separate_paths(self):
         result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="mock-dispatch")

@@ -204,7 +204,11 @@ class T(unittest.TestCase):
         self.assertIn('WORKER_COUNT" -ge 3', create)
         self.assertIn('@pi_role "worker3"', create)
         self.assertIn('pane_launch_cmd worker3', create)
-        self.assertIn('WORKER3_MODEL', create)
+        self.assertIn('PI_WORKER3_MODEL:-$m_w2', create)
+        self.assertIn('wall_reset_model worker3', script)
+        autostart = (Path(__file__).parents[1] / 'scripts'
+                     / 'legion-autostart.ps1').read_text()
+        self.assertIn("PI_WORKER3_MODEL='@BACKEND_MODEL@'", autostart)
 
     def test_page_labels_fallback(self):
         self.assertIn('Win+H', voice.PAGE)

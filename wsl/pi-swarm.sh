@@ -147,7 +147,7 @@ tag_pane_profile() {
 
 wall_reset_model() {
   local role="$1" profile
-  profile="$(printf '%s\n' "$wall_profiles" | awk -F'|' -v role="$role" '$1 == role {print $2; exit}')"
+  profile="$(printf '%s\n' "${wall_profiles:-}" | awk -F'|' -v role="$role" '$1 == role {print $2; exit}')"
   case "$profile" in
     basalt|ollama) ;;
     *) profile="$LOCAL_PROFILE" ;;
@@ -489,7 +489,7 @@ create_wall_session() {
   # lead + 3 workers is the default (Basalt 4 slots); PI_WORKER_COUNT=2
   # keeps the legacy 4-pane wall. worker3 gets its own worktree when one
   # exists (mirrors pi_herdr_swarm.py role_cwd), else the repo.
-  local m_w3="$WORKER3_MODEL"
+  local m_w3="${PI_WORKER3_MODEL:-$m_w2}"
   local wt3="$CODE_DIR/.worktrees/$(basename "$repo")/swarm-worker3"
   [[ -d "$wt3" ]] || wt3="$repo"
 
@@ -637,11 +637,18 @@ respawn_wall_in_place() {
     if [[ -n "$pid_w3" ]]; then
       local wt3="$CODE_DIR/.worktrees/$(basename "$repo")/swarm-worker3"
       [[ -d "$wt3" ]] || wt3="$repo"
-      local p_w3 cmd_w3
+      local p_w3 cmd_w3 m_w3
+      # Preserve worker3's existing profile on reset (Devin PR #56);
+      # outside reset-wall, follow worker2 unless overridden.
+      if [[ -n "${wall_profiles:-}" ]]; then
+        m_w3="$(wall_reset_model worker3)"
+      else
+        m_w3="${PI_WORKER3_MODEL:-$m_w2}"
+      fi
       p_w3="$(role_prompt_file worker3 "$task_id")"
-      cmd_w3="$(pane_launch_cmd worker3 "$task_id" "$WORKER3_MODEL" "$p_w3" "$wt3" "$mode" "$budget" "$purpose" "0")"
+      cmd_w3="$(pane_launch_cmd worker3 "$task_id" "$m_w3" "$p_w3" "$wt3" "$mode" "$budget" "$purpose" "0")"
       tmux respawn-pane -k -t "$pid_w3" -c "$wt3" "$cmd_w3"
-      tag_pane_profile "$pid_w3" "$WORKER3_MODEL" "$mode" "$budget"
+      tag_pane_profile "$pid_w3" "$m_w3" "$mode" "$budget"
       tmux set-option -p -t "$pid_w3" @pi_role "worker3"
     fi
     tmux respawn-pane -k -t "$pid_shell" -c "$wt1" "$cmd_shell"
@@ -665,7 +672,7 @@ case "$cmd" in
     task_id="$(sanitize_id "$raw_id" 40)"
     [[ -z "$task_id" ]] && task_id="default"
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL"
+      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_WORKER3_MODEL:-$WORKER2_MODEL}"
     fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "Interactive Pi Swarm" "hybrid" "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_LEAD_STRICT:-0}"
     if [[ -t 1 ]]; then
@@ -692,10 +699,11 @@ case "$cmd" in
     lead_model="$(wall_reset_model lead)"
     w1_model="$(wall_reset_model worker1)"
     w2_model="$(wall_reset_model worker2)"
+    w3_model="$(wall_reset_model worker3)"
     if [[ "$scope" == lead && -n "$wall_profiles" ]]; then
       check_wall_profiles free 0 "$lead_model"
     else
-      check_wall_profiles free 0 "$lead_model" "$w1_model" "$w2_model"
+      check_wall_profiles free 0 "$lead_model" "$w1_model" "$w2_model" "$w3_model"
     fi
     mkdir -p "$repo"
     respawn_wall_in_place "$repo" "$task_id" "$repo" "$repo" "Interactive local project" free 0 \
@@ -927,7 +935,7 @@ case "$cmd" in
     profile="$(requested_profile "$model" "$launch_mode")"
     check_local_profile "$profile"
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL"
+      check_wall_profiles hybrid "$BUDGET_CAP" "$LEAD_MODEL" "$WORKER1_MODEL" "$WORKER2_MODEL" "${PI_WORKER3_MODEL:-$WORKER2_MODEL}"
     fi
     create_wall_session "$repo" "$task_id" "$repo" "$repo" "$purpose"
 

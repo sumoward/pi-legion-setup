@@ -2,11 +2,18 @@
 
 All notable changes to Pi Swarm (`sumoward/pi-legion-setup`) are
 documented here. Format follows Keep a Changelog; versioning follows
-Semantic Versioning once Brian approves the first tagged release
-(see `docs/RELEASE-PREP.md`). No release has been tagged yet —
-everything below is **Unreleased** until Brian approves a tag.
+Semantic Versioning (see `docs/RELEASE-PREP.md`).
 
 ## [Unreleased]
+
+Work merged after the v0.1.0 cut belongs here.
+
+## [0.1.0] - 2026-12-22
+
+First tagged release (pre-1.0: interfaces may still change).
+Free + local first: the default lane is the free local Basalt Qwen
+model, paid lanes are optional escalation, and $0 is claimed only
+where the ledger proves it.
 
 ### Added
 
@@ -34,8 +41,35 @@ everything below is **Unreleased** until Brian approves a tag.
   PR #34, ledger zero-cost proof test PR #35, status factory
   summary PR #36) and 5 Spot Ghost Buses features in
   `sumoward/spot-ghost-buses` (PRs #4–#7).
-- Showcase, blog, and release-prep drafts (this change; drafts only,
-  nothing published).
+- Showcase, blog draft, and release-prep documentation (PR #43).
+- T3 lanes, approvals, and worktree-per-thread support (PR #38),
+  plus T3 scale-up and Dell-proof live-state documentation with
+  exact Brian-present pairing/default steps (PR #46; Legion T3
+  verified live, phone pairing and UI defaults still outstanding).
+- Hardware install/benchmark flow and onboarding/doctor checks,
+  dry-run by default (PR #40).
+- Sandbox hardening for worker dispatch (PR #41; runner wiring
+  hooks and hard network-namespace enforcement documented, not yet
+  wired).
+- Legion live deployment: status API on loopback port 8791 under
+  systemd, Basalt-only CLI proxy on loopback port 8317, and eval
+  v2 results (Basalt 24/24, pass^k 8/8, $0) (PR #42).
+- Dell-to-Legion Basalt access design, code, and tunnel proof,
+  with Omarchy-on-Dell verification checklist (PR #39; Dell-side
+  proof still unverified — the Dell was offline).
+- Offline/prepper pack manifest, validator, tier planner, and
+  citation gate (PR #44), plus the real-checksum Essentials slice
+  with packaging dry-run/build (PR #47).
+- Voice save feedback visible beside the Save button and Win+H
+  labelled as the reliable fallback; mic blockers classified so
+  permission recovery restores Push to Talk (PR #45; native mic
+  remains host-frame-blocked, not claimed working).
+- Unattended-trust factory features, $0 proven, eval gate 16/16
+  with 0% false completion: sandbox dispatch secret-mask wiring
+  (PR #48), eval sandbox-policy record (PR #49), and doctor
+  eval-gate wiring with tier-model registration/commands (PR #50).
+- IteraCoder-9B-v2 vs Basalt benchmark report: slower, 7/8 eval,
+  no default switch (PR #51).
 
 ### Changed
 
@@ -46,9 +80,15 @@ everything below is **Unreleased** until Brian approves a tag.
 
 - CI secret-scan false positive from a literal CGNAT address in a
   comment (PR #32).
+- Housekeeping: `socat` dependency and `.worktrees` handling
+  (PR #37).
+- Real tailnet addresses removed from docs and code after the CI
+  leak scan caught them; placeholders in docs, numeric CGNAT range
+  check, tests derive the tailnet host at runtime (PR #39).
 
 ## Versioning note
 
-Proposed first tag: `v0.1.0` (pre-1.0: interfaces may still change).
-Brian to confirm the number, the release commit, and the notes in
-`docs/RELEASE-PREP.md` before any tag or GitHub Release is created.
+`v0.1.0` is the first tag (pre-1.0: interfaces may still change).
+The tag should point at the merge commit of the changelog PR that
+introduces this section, once Brian approves tagging; anything
+merged after that commit belongs under Unreleased above.

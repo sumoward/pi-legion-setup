@@ -109,8 +109,9 @@ class T(unittest.TestCase):
         self.assertEqual((out['backend'], out['pane_id']), ('herdr', 'w3:p1'))
         send = [c for c in runner.calls if c[1:3] == ['pane', 'send-text']]
         self.assertEqual(len(send), 1)
-        # Leading hyphen passed as literal text after '--', unchanged.
-        self.assertEqual(send[0][-3:], ['w3:p1', '--', '- Check status'])
+        # Exact text argument, no '--' separator (Herdr joins args after
+        # the pane id into the pane text, so '--' would be submitted).
+        self.assertEqual(send[0][-2:], ['w3:p1', '- Check status'])
         self.assertFalse(any(c[0] == 'tmux' for c in runner.calls))
 
     def test_dispatch_tmux_fallback_when_herdr_unavailable(self):
@@ -120,6 +121,20 @@ class T(unittest.TestCase):
         send = [c for c in runner.calls if c[:2] == ['tmux', 'send-keys']
                 and '-l' in c]
         self.assertEqual(send[0][-4:], ['%2', '-l', '--', '- Check status'])
+
+    def test_tmux_fallback_uses_configured_session(self):
+        import os
+        old = os.environ.get('PI_TMUX_SESSION')
+        os.environ['PI_TMUX_SESSION'] = 'pi-fresh'
+        self.addCleanup(
+            lambda: os.environ.pop('PI_TMUX_SESSION', None)
+            if old is None else os.environ.__setitem__(
+                'PI_TMUX_SESSION', old))
+        runner = self.with_runner(FakeRunner(herdr=False))
+        out = voice.dispatch('hello', 'lead', dry_run=True)
+        self.assertEqual(out['workspace_id'], 'pi-fresh:wall')
+        listed = [c for c in runner.calls if c[:2] == ['tmux', 'list-panes']]
+        self.assertIn('pi-fresh:wall', listed[0])
 
     def test_dispatch_no_tmux_fallback_when_herdr_pane_missing(self):
         # pi-swarm workspace exists but has no worker2: error, no tmux.

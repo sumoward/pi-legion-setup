@@ -24,7 +24,11 @@ WHISPER_PORTS = (8765, 8766)  # GPU service, then CPU fallback
 TARGETS = ("lead", "worker1", "worker2", "shell")
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 HERDR_WORKSPACE_LABEL = "pi-swarm"
-TMUX_SESSION = "pi"
+
+
+def _tmux_session():
+    # Match wsl/pi-swarm.sh: PI_TMUX_SESSION names the swarm session.
+    return os.environ.get("PI_TMUX_SESSION") or "pi"
 
 
 def whisper_status(timeout=2):
@@ -140,8 +144,9 @@ def resolve_dispatch_target(target):
         herdr_error = f"{type(e).__name__}: {e}"
     # Herdr unavailable: tmux fallback, resolved by immutable @pi_role
     # first, then exact pane title (mirrors pi-swarm.sh find_pane_by_role).
+    session = _tmux_session()
     try:
-        proc = _run(["tmux", "list-panes", "-t", f"{TMUX_SESSION}:wall",
+        proc = _run(["tmux", "list-panes", "-t", f"{session}:wall",
                      "-F", "#{pane_id}|#{@pi_role}|#{pane_title}"])
     except OSError as e:
         raise RuntimeError(
@@ -152,10 +157,10 @@ def resolve_dispatch_target(target):
             for row in rows:
                 if len(row) > col and row[col].strip().lower() == target:
                     return {"backend": "tmux", "pane_id": row[0],
-                            "workspace_id": f"{TMUX_SESSION}:wall"}
+                            "workspace_id": f"{session}:wall"}
     raise RuntimeError(
         f"no '{target}' pane: Herdr unavailable ({herdr_error}) and "
-        f"tmux session '{TMUX_SESSION}:wall' has no such role")
+        f"tmux session '{session}:wall' has no such role")
 
 
 def dispatch(text, target="lead", dry_run=False):
@@ -175,9 +180,11 @@ def dispatch(text, target="lead", dry_run=False):
                 "would_run": (f"{dest['backend']} pane {dest['pane_id']} "
                               f"({target})")}
     if dest["backend"] == "herdr":
-        # "--" so a transcript starting with "- " is text, not a flag.
+        # No "--" separator: Herdr joins args after the pane id into
+        # the text, so a separator would land in the pane. A leading
+        # hyphen is already plain text to its parser.
         cmds = [[_herdr_bin(), "pane", "send-text", dest["pane_id"],
-                 "--", text],
+                 text],
                 [_herdr_bin(), "pane", "send-keys", dest["pane_id"],
                  "enter"]]
     else:

@@ -670,10 +670,12 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
                 # Explicit merge facts beat correction defaults
                 # (a cost-only correction stores outcome "recorded"
                 # and no commit); corrected cost still carries.
+                # Commit/PR link only fill blanks, so a corrected
+                # commit or PR link is never reverted.
                 if outcome:
                     merged["outcome"] = entry["outcome"]
                 for key in ("commit", "prUrl"):
-                    if entry.get(key):
+                    if entry.get(key) and not merged.get(key):
                         merged[key] = entry[key]
             if _same_ledger_entry(merged, stored):
                 return stored  # identical retry; already recorded

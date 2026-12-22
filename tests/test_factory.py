@@ -342,6 +342,37 @@ class Factory(unittest.TestCase):
             self.assertGreater(merged["timestamp"],
                                "2026-12-20T00:00:00Z")
 
+    def test_ledger_merge_keeps_corrected_pr_link(self):
+        # Devin review round 5: recording the merge must not
+        # revert an operator-corrected PR link (or commit).
+        import build_ledger
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        feature = factory.complete_feature(
+            state, "alpha-widget", cost_usd=1.0,
+            pr_url="https://github.com/example/repo/pull/1")
+        factory.record_eval(state, "alpha-widget", passed=8, total=8)
+        factory.approve_merge(state, "alpha-widget", approved_by="Brian")
+        factory.mark_merged(state, "alpha-widget", commit="abc1234")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            imported = build_ledger.append_entry(
+                build_ledger.normalize(
+                    factory.ledger_entry(feature, outcome="merged"),
+                    "import"), ledger)
+            build_ledger.append_entry(build_ledger.normalize({
+                "id": "manual-correction-1",
+                "supersedes": imported["id"], "title": imported["title"],
+                "taskId": imported["taskId"], "costUsd": 1.0,
+                "outcome": "merged", "commit": "def5678",
+                "prUrl": "https://github.com/example/repo/pull/2",
+                "timestamp": "2026-12-20T00:00:00Z"}, "manual"), ledger)
+            merged = factory.record_ledger(feature, ledger,
+                                           outcome="merged")
+            self.assertEqual(merged["prUrl"],
+                             "https://github.com/example/repo/pull/2")
+            self.assertEqual(merged["commit"], "def5678")
+
     def test_ledger_redacted_run_id_keeps_features_separate(self):
         # Devin review: run id "rotate-token" made redaction mask
         # the feature suffix, merging unrelated features.

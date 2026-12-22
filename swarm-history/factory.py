@@ -662,10 +662,19 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
                 # the factory changed since its own last snapshot
                 # (outcome/commit/...), keep corrected values.
                 before = build_ledger.normalize(baseline, "factory")
-                merged = {**stored, **{
-                    k: v for k, v in entry.items()
-                    if k not in ("id", "timestamp", "supersedes")
-                    and before.get(k) != v}}
+                merged = {**stored, "timestamp": entry["timestamp"],
+                          **{k: v for k, v in entry.items()
+                             if k not in ("id", "timestamp",
+                                          "supersedes")
+                             and before.get(k) != v}}
+                # Explicit merge facts beat correction defaults
+                # (a cost-only correction stores outcome "recorded"
+                # and no commit); corrected cost still carries.
+                if outcome:
+                    merged["outcome"] = entry["outcome"]
+                for key in ("commit", "prUrl"):
+                    if entry.get(key):
+                        merged[key] = entry[key]
             if _same_ledger_entry(merged, stored):
                 return stored  # identical retry; already recorded
             candidate = {**merged, "id": f"{base}:v{version + 1}",

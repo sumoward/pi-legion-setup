@@ -310,6 +310,38 @@ class Factory(unittest.TestCase):
             self.assertEqual(summary["builds"], 1)
             self.assertEqual(summary["knownCostUsd"], 1.5)
 
+    def test_ledger_cost_correction_keeps_confirmed_merge(self):
+        # Devin review round 4: cost-only correction (outcome
+        # "recorded", no commit) over an imported merged row must
+        # not hide the confirmed merge; new row is freshly dated.
+        import build_ledger
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        feature = factory.complete_feature(state, "alpha-widget",
+                                           cost_usd=1.0)
+        factory.record_eval(state, "alpha-widget", passed=8, total=8)
+        factory.approve_merge(state, "alpha-widget", approved_by="Brian")
+        factory.mark_merged(state, "alpha-widget", commit="abc1234")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            imported = build_ledger.append_entry(
+                build_ledger.normalize(
+                    factory.ledger_entry(feature, outcome="merged"),
+                    "import"), ledger)
+            build_ledger.append_entry(build_ledger.normalize({
+                "id": "manual-correction-1",
+                "supersedes": imported["id"], "title": imported["title"],
+                "taskId": imported["taskId"], "costUsd": 1.5,
+                "outcome": "recorded", "commit": "",
+                "timestamp": "2026-12-20T00:00:00Z"}, "manual"), ledger)
+            merged = factory.record_ledger(feature, ledger,
+                                           outcome="merged")
+            self.assertEqual(merged["outcome"], "merged")
+            self.assertEqual(merged["commit"], "abc1234")
+            self.assertEqual(merged["costUsd"], 1.5)
+            self.assertGreater(merged["timestamp"],
+                               "2026-12-20T00:00:00Z")
+
     def test_ledger_redacted_run_id_keeps_features_separate(self):
         # Devin review: run id "rotate-token" made redaction mask
         # the feature suffix, merging unrelated features.

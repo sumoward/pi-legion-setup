@@ -1,4 +1,4 @@
-# Offline build slice 1: pack manifest, validator, storage planner
+# Offline build: pack manifest, validator, storage planner, Essentials slice
 
 First concrete slice of [OFFLINE-PREPPER-TRACK.md](OFFLINE-PREPPER-TRACK.md),
 from the 2026-12-21 offline/prepper research. It describes and checks
@@ -64,17 +64,54 @@ the tier does not fit, or the safety gate fails.
 
 - No downloads, no kiwix-serve process management, no RAG/index, no
   installer/USB sneakernet pack builder, no auth/pairing changes.
-- No real checksums yet: they can only come from downloaded artefacts,
-  which need Brian's go-ahead per pack (sizes above are honest up
-  front, per the track doc).
+- The planning catalogue above still has null checksums (estimates);
+  the small Essentials slice below has real ones. Larger packs still
+  need a size report and a go-ahead before downloading.
 - Eval threshold 0.8 is a placeholder default until the emergency
   question set exists; it is config, not a safety claim.
 
 ## Next slices (queued)
 
 1. Emergency safety-eval question set + runner feeding the gate.
-2. kiwix-serve as a separate GPL service + small starter ZIM pack,
-   checksums recorded in a real manifest.
+2. Grow the Essentials slice pack by pack (sizes reported first):
+   medicine mini ZIM (~166 MB), Wikivoyage Europe nopic (~85 MB),
+   survival library and a local model are all deferred, not fetched.
 3. Offline-mode proof: swarm + dashboard + ledger with networking
    disabled, accidental network calls documented.
 4. USB sneakernet update pack (manifest + checksums + signatures).
+
+
+## Slice 2 (2026-12-21): Essentials manifest with real checksums
+
+`swarm-history/offline-essentials-manifest.json` is a small, real
+Essentials proof slice: every `sha256`/`sizeBytes` was recorded from
+the actual artefact after a HEAD size check. Total download
+**38,755,637 bytes (38.76 MB)**; artefacts are not committed to the
+repo. No non-commercial content is included, so the slice also passes
+`--commercial` validation; the one copyleft item (kiwix-tools,
+GPL-3.0) is a separate service, laid out under `services/`.
+
+| Pack | Bytes | Licence |
+|---|---:|---|
+| kiwix-tools 3.8.2 linux-x86_64 tar.gz | 21,661,067 | GPL-3.0, separate service |
+| NHS Medicines A to Z ZIM 2026-09b (safety-critical, citations required, source date 2026-09-18) | 15,322,705 | Open Government Licence, attribution, no endorsement |
+| GeoNames Ireland gazetteer IE.zip | 818,843 | CC BY 4.0, attribution; upstream rebuilds daily, so the checksum pins the 2026-12-21 artefact |
+| Project Gutenberg #1342 plain text | 738,046 | Public domain (USA); check local law/PG terms before commercial redistribution |
+| Natural Earth 110m countries | 214,976 | Public domain |
+
+`swarm-history/offline_packaging.py` packages a manifest:
+
+```text
+python swarm-history/offline_packaging.py plan --dry-run
+python swarm-history/offline_packaging.py build --from-cache DIR --out DIR
+python swarm-history/offline_packaging.py build --fetch --out DIR [--commercial]
+```
+
+`plan` is always a dry run: it validates, totals exact bytes and
+shows the layout, writing and downloading nothing. `build` only
+places artefacts whose size and SHA-256 match the manifest (a
+mismatch blocks the build and cleans up staging - re-record a
+mutable upstream file deliberately, never force it), refuses totals
+over `--max-download-mb` (default 100) before fetching, and writes
+`manifest.json`, `SHA256SUMS` and `ATTRIBUTION.txt` beside
+`services/` (GPL) and `content/zim|library|maps/`.

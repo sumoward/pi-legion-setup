@@ -605,6 +605,12 @@ def payload(**kwargs):
             "warnings": shown_warnings}
 
 
+def read_entries(ledger="~/pi-logs/build-ledger.jsonl"):
+    """Raw explicit ledger rows in file order (malformed rows skipped)."""
+    rows, _warnings = _read_jsonl(ledger)
+    return rows
+
+
 def append_entry(entry, ledger="~/pi-logs/build-ledger.jsonl"):
     """Append one explicit record; refuses duplicate ids."""
     path = Path(os.path.expanduser(str(ledger)))

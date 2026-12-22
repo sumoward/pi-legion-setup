@@ -246,6 +246,10 @@ class T(unittest.TestCase):
         with mock.patch.object(voice, 'available_targets',
                                return_value=['lead', 'worker3']):
             self.assertEqual(voice.default_target(), 'worker3')
+        with mock.patch.object(voice, 'available_targets', return_value=['shell']):
+            self.assertIsNone(voice.default_target())
+            with self.assertRaises(ValueError):
+                voice.dispatch('hello', dry_run=True)
         self.assertIn("if(!dry){$('confirm')", voice.PAGE)
 
 class ServerGuard(unittest.TestCase):

@@ -242,10 +242,10 @@ def available_targets():
     return []
 
 def default_target():
-    avail=available_targets()
+    avail=[t for t in available_targets() if t != "shell"]
     if DEFAULT_TARGET in avail: return DEFAULT_TARGET
     if "lead" in avail: return "lead"
-    return avail[0] if avail else DEFAULT_TARGET
+    return avail[0] if avail else None
 
 def dispatch(text, target=None, dry_run=False):
     """Send transcript to a swarm pane; dry_run resolves but sends nothing.
@@ -256,6 +256,8 @@ def dispatch(text, target=None, dry_run=False):
     text = (text or "").strip()
     if target is None:
         target = default_target()
+        if target is None:
+            raise ValueError("no agent pane available; choose a target explicitly")
     if target not in TARGETS:
         raise ValueError(f"target must be one of {', '.join(TARGETS)}")
     if not text:

@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 import history
+import voice
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8><title>Pi Swarm History</title>
 <style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0}header{padding:20px 28px;border-bottom:3px solid #990f3d}
@@ -54,15 +55,37 @@ load();setInterval(load,15000);
 def make_handler(sessions, queue, logs='~/pi-logs'):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
-        def send_body(self, body, ctype):
+        def send_body(self, body, ctype, status=200):
             b = body.encode() if isinstance(body, str) else body
-            self.send_response(200); self.send_header('Content-Type', ctype)
+            self.send_response(status); self.send_header('Content-Type', ctype)
             self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+        def send_json(self, obj, status=200):
+            self.send_body(json.dumps(obj), 'application/json', status)
         def do_GET(self):
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
+            elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
+            elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
+        def do_POST(self):
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                if length > voice.MAX_AUDIO_BYTES:
+                    return self.send_json({'error': 'audio too large'}, 413)
+                raw = self.rfile.read(length) if length else b''
+                if self.path == '/api/voice/transcribe':
+                    text, port = voice.transcribe(raw)
+                    self.send_json({'text': text, 'port': port})
+                elif self.path == '/api/voice/dispatch':
+                    req = json.loads(raw.decode() or '{}')
+                    self.send_json(voice.dispatch(
+                        req.get('text', ''), req.get('target', 'lead'),
+                        bool(req.get('dry_run'))))
+                else:
+                    self.send_response(404); self.end_headers()
+            except (ValueError, RuntimeError) as e:
+                self.send_json({'error': str(e)}, 400)
     return H
 
 if __name__ == '__main__':

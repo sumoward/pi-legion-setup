@@ -1,6 +1,8 @@
 """Launch a fresh Pi Free Mode session with only the selected Legion backend reachable."""
 import argparse
+from collections import deque
 import fcntl
+import fnmatch
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -216,6 +218,189 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
     return Handler
 
 
+# Deny-read classifier mirrored from swarm-history/sandbox_policy.py
+# (DENY_DIR_NAMES / DENY_BASENAME_GLOBS / _TEMPLATE_SUFFIXES). The installed
+# launcher cannot rely on importing that module, so the constants live here
+# too; tests/test_pi_local.py checks parity against the policy when present.
+# ".config/gcloud" is the one policy entry omitted: it is nested, and this
+# scan only masks top-level workspace entries.
+_DENY_DIR_NAMES = frozenset({
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
+    "keyrings", ".password-store",
+})
+_DENY_BASENAME_GLOBS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
+    "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*",
+    "credentials*", "*secret*", "*.netrc", ".netrc", ".npmrc", ".pypirc",
+    "auth.json", "cookies.sqlite", "login data", "*.kdbx",
+    "*_token", "*_token.*", "token.json", ".git-credentials",
+)
+_ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+
+
+def _is_denied_name(name):
+    """Case-insensitive parity with sandbox_policy.is_denied_read's basename
+    and directory-name checks (env templates like .env.dist are allowed)."""
+    lowered = name.lower()
+    if lowered in _DENY_DIR_NAMES:
+        return True
+    if lowered.startswith(".env") and lowered.endswith(_ENV_TEMPLATE_SUFFIXES):
+        return False
+    return any(fnmatch.fnmatchcase(lowered, glob) for glob in _DENY_BASENAME_GLOBS)
+
+
+# Sandbox mount layout from sandbox(), for resolving denied symlinks the
+# way the sandbox itself will: the worktree is bound at /workspace, /tmp
+# and /home/pi are fresh, and only the listed roots exist. Children of
+# the fresh mounts are enumerated; /usr, /lib and /lib64 are host-backed.
+_SANDBOX_ROOTS = frozenset({
+    "workspace", "usr", "bin", "lib", "lib64", "etc", "tmp", "home",
+    "pi-package", "pi-node", "bridge", "proc", "dev",
+})
+_SANDBOX_CHILDREN = {
+    ("tmp",): frozenset(),
+    ("home",): frozenset({"pi"}),
+    ("home", "pi"): frozenset({"agent", "role.txt", "role-limits.mjs"}),
+    ("home", "pi", "agent"): frozenset({"models.json"}),
+    ("etc",): frozenset({"ld.so.cache"}),
+    ("pi-node",): frozenset({"node"}),
+    ("bridge",): frozenset({"backend.sock"}),
+}
+_SANDBOX_FILES = frozenset({
+    ("etc", "ld.so.cache"), ("pi-node", "node"), ("bridge", "backend.sock"),
+    ("home", "pi", "role.txt"), ("home", "pi", "role-limits.mjs"),
+    ("home", "pi", "agent", "models.json"),
+})
+
+
+def _sandbox_link_parts(workspace, entry):
+    """Resolve a denied top-level symlink against the sandbox mount layout.
+
+    Returns the workspace-relative path parts the link reaches inside the
+    sandbox, or None when it does not confidently reach a workspace path.
+
+    Host resolution is the wrong test: an absolute link storing the host
+    worktree path (``.docker -> /tmp/my-worktree/build/docker``) resolves
+    inside the workspace on the host, but inside the sandbox that path is
+    unmounted -- the worktree sits at /workspace and /tmp is fresh -- so
+    the link dangles and masking /workspace/build/docker would only hide
+    an allowed directory from direct reads. Relative links and links
+    written for the sandbox view (``/workspace/...``) do reach their
+    target, as do chains through workspace links, so those destinations
+    are masked. Anything leaving the modelled mounts is treated as
+    dangling: masking on a guess hides allowed files, while an unmasked
+    target that is directly readable anyway leaks nothing extra.
+    """
+    current = []  # resolved sandbox-absolute prefix, as path parts
+    pending = deque(["workspace", entry.name])
+    follows = 0
+    while pending:
+        part = pending.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if current:
+                current.pop()
+            continue
+        parent = tuple(current)
+        current.append(part)
+        if not parent:
+            if part not in _SANDBOX_ROOTS:
+                return None
+            if part == "bin":  # sandbox() symlinks /bin to usr/bin
+                current = ["usr", "bin"]
+            continue
+        if current[0] == "workspace":
+            host = workspace.joinpath(*current[1:])
+        elif current[0] in ("usr", "lib", "lib64"):
+            host = Path("/", *current)
+        else:
+            known = _SANDBOX_CHILDREN.get(parent)
+            if known is None or part not in known:
+                return None  # fresh or unmodelled mount: path dangles
+            if pending and tuple(current) in _SANDBOX_FILES:
+                return None  # a file cannot be traversed, even via ".."
+            continue
+        try:
+            mode = host.lstat().st_mode
+        except OSError:
+            return None  # missing component: dangling, ".." cannot revive it
+        if stat.S_ISLNK(mode):
+            follows += 1
+            if follows > 40:  # kernel symlink limit; ELOOP reads nothing
+                return None
+            try:
+                target = os.readlink(host)
+            except OSError:
+                return None
+            current.pop()
+            if os.path.isabs(target):
+                current = []
+            pending.extendleft(reversed(target.split("/")))
+        elif pending and not stat.S_ISDIR(mode):
+            return None  # a file cannot be traversed, even via ".."
+    if len(current) < 2 or current[0] != "workspace":
+        return None  # workspace itself or outside it: nothing to mask
+    return current[1:]
+
+
+def _mask_destination(workspace, workspace_resolved, entry):
+    """Return (in-sandbox destination, is_dir) to mask for a denied entry,
+    or None when no mount is needed or safe.
+
+    Bubblewrap follows destination symlinks while setting up a bind mount,
+    so mounting over a symlink either aborts startup (target not mounted in
+    the sandbox) or masks whatever unchecked path the link points at. A
+    denied symlink is therefore never mounted through: if the link reaches
+    a workspace path inside the sandbox (see _sandbox_link_parts), that
+    validated destination is masked instead (reading through the link then
+    sees the mask); otherwise the link dangles inside the sandbox and
+    needs no mask, and its would-be target stays directly readable.
+    """
+    if not entry.is_symlink():
+        return f"/workspace/{entry.name}", entry.is_dir()
+    parts = _sandbox_link_parts(workspace, entry)
+    if parts is None:
+        return None
+    resolved = workspace_resolved.joinpath(*parts)
+    return "/workspace/" + "/".join(parts), resolved.is_dir()
+
+
+def workspace_mask_args(workspace, mask_file):
+    """Scan the workspace top level for denied entries; return bubblewrap
+    mask args to place after the workspace bind.
+
+    Directories are masked with --tmpfs, files with a read-only bind of
+    ``mask_file`` -- a zero-length regular file the caller keeps alive for
+    the sandbox's lifetime (launch() puts it in its private temp dir).
+    /dev/null cannot serve as the source: bubblewrap mounts binds nodev,
+    so opening the masked device fails with EACCES instead of reading as
+    an empty file. Returns sorted, deterministic args; an absent or empty
+    workspace yields [].
+    """
+    workspace = Path(workspace)
+    if not workspace.exists():
+        return []
+    try:
+        entries = sorted(workspace.iterdir(), key=lambda p: p.name)
+    except (OSError, PermissionError):
+        return []
+    workspace_resolved = workspace.resolve()
+    mask_args = []
+    seen = set()
+    for entry in entries:
+        if not _is_denied_name(entry.name):
+            continue
+        destination = _mask_destination(workspace, workspace_resolved, entry)
+        if destination is None or destination[0] in seen:
+            continue
+        seen.add(destination[0])
+        if destination[1]:
+            mask_args.extend(["--tmpfs", destination[0]])
+        else:
+            mask_args.extend(["--ro-bind", str(mask_file), destination[0]])
+    return mask_args
+
 def linked_git_mount(workspace):
     gitfile = workspace / ".git"
     if not gitfile.is_file():
@@ -237,7 +422,8 @@ def linked_git_mount(workspace):
 
 
 def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git_mount=(),
-            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None, socat=None):
+            *, system_prompt=None, lead_strict=False, prompt=None, verify=None, budget=None,
+            socat=None, mask_args=()):
     port, model = target(profile)
     pi = ["/pi-node/node", "/pi-package/dist/cli.js", "--no-extensions", "--no-skills",
           "--no-prompt-templates", "--no-themes", "--no-session", "--provider", profile,
@@ -273,7 +459,8 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
            "--bind", str(budget.directory), "/limits", "--setenv", "PI_MAX_ROLE_TOOLS", str(budget.tools)]
           if budget else []),
         *git_mount,
-        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", "--chdir", "/workspace",
+        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", *mask_args,
+        "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
         "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),
         "--setenv", "LANG", "C.UTF-8", "--setenv", "PI_OFFLINE", "1",
@@ -311,11 +498,14 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
         bridge = root / "bridge"
         bridge.mkdir(mode=0o700)
         sock = bridge / "backend.sock"
+        mask_file = root / "empty-mask"
+        mask_file.write_bytes(b"")
+        masks = workspace_mask_args(workspace, mask_file)
         config = root / "models.json"
         config.write_text(json.dumps({} if test_only else select_model(profile)), encoding="utf-8")
         if test_only:
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
-                           False, git_mount, verify=test_only)
+                           False, git_mount, verify=test_only, mask_args=masks)
             try:
                 return subprocess.run(argv, timeout=TEST_TIMEOUT).returncode
             except subprocess.TimeoutExpired:
@@ -338,7 +528,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
             worker.start()
             argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config, profile,
                            smoke, git_mount, system_prompt=prompt_path, lead_strict=lead_strict,
-                           prompt=prompt, budget=budget, socat=socat)
+                           prompt=prompt, budget=budget, socat=socat, mask_args=masks)
             try:
                 if prompt is not None:
                     exit_code = run_headless(argv, budget)
@@ -348,7 +538,8 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                         return TRANSIENT_TRANSPORT
                     if not exit_code and verify:
                         verify_argv = sandbox(bwrap, resolved[2], resolved[1], workspace, bridge, config,
-                                              profile, False, git_mount, verify=verify, socat=socat)
+                                              profile, False, git_mount, verify=verify, socat=socat,
+                                              mask_args=masks)
                         try:
                             verified = subprocess.run(verify_argv, timeout=TEST_TIMEOUT).returncode
                         except subprocess.TimeoutExpired:

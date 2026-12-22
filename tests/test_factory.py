@@ -132,6 +132,82 @@ class Factory(unittest.TestCase):
             self.assertEqual(json.loads(rows[0])["id"],
                              "factory:run-1:alpha-widget")
 
+    def test_ledger_merged_supersedes_complete_record(self):
+        # Regression: complete and mark-merged share the base ledger
+        # id; the merged record used to be silently dropped as a
+        # "duplicate", leaving the ledger at the eval outcome with
+        # no commit.
+        import build_ledger
+        state, _ = self.planned()
+        factory.start_feature(state, "alpha-widget")
+        feature = factory.complete_feature(
+            state, "alpha-widget", cost_usd=0,
+            pr_url="https://github.com/sumoward/pi-legion-setup/pull/99")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            factory.record_ledger(feature, ledger)
+            factory.record_eval(state, "alpha-widget", passed=8, total=8)
+            factory.approve_merge(state, "alpha-widget",
+                                  approved_by="Brian")
+            factory.mark_merged(state, "alpha-widget", commit="abc1234")
+            merged = factory.record_ledger(feature, ledger,
+                                           outcome="merged")
+            self.assertEqual(merged["id"],
+                             "factory:run-1:alpha-widget:v2")
+            self.assertEqual(merged["supersedes"],
+                             "factory:run-1:alpha-widget")
+            self.assertEqual(merged["outcome"], "merged")
+            self.assertEqual(merged["commit"], "abc1234")
+            # Identical retry stays idempotent: no third row.
+            retry = factory.record_ledger(feature, ledger,
+                                          outcome="merged")
+            self.assertEqual(retry["id"], merged["id"])
+            rows = [json.loads(line) for line in
+                    Path(ledger).read_text().strip().splitlines()]
+            self.assertEqual([r["outcome"] for r in rows],
+                             ["eval", "merged"])  # history preserved
+            entries, _ = build_ledger.load_entries(
+                ledger=ledger, cost_ledger=str(Path(tmp) / "none.jsonl"),
+                queue_root=str(Path(tmp) / "no-queue"),
+                eval_root=str(Path(tmp) / "no-eval"))
+            self.assertEqual(len(entries), 1)  # counted once
+            self.assertEqual(entries[0]["outcome"], "merged")
+            summary = build_ledger.summarize(entries)
+            self.assertEqual(summary["builds"], 1)
+            self.assertEqual(summary["knownCostUsd"], 0)
+            self.assertEqual(summary["zeroCostBuilds"], 1)
+
+    def test_ledger_changed_cost_supersedes_not_dropped(self):
+        # Unknown -> proven $0 -> corrected paid cost: each change is
+        # a superseding record; none is silently ignored, and the
+        # aggregate uses only the latest cost.
+        import build_ledger
+        state, _ = self.planned()
+        feature = factory._feature(state, "alpha-widget")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = str(Path(tmp) / "build-ledger.jsonl")
+            first = factory.record_ledger(feature, ledger)
+            self.assertIsNone(first["costUsd"])  # unknown, not $0
+            feature["costUsd"], feature["costKnown"] = 0, True
+            second = factory.record_ledger(feature, ledger)
+            self.assertEqual(second["id"], first["id"] + ":v2")
+            self.assertEqual(second["costUsd"], 0)
+            feature["costUsd"] = 1.5
+            third = factory.record_ledger(feature, ledger)
+            self.assertEqual(third["id"], first["id"] + ":v3")
+            self.assertEqual(third["supersedes"], second["id"])
+            factory.record_ledger(feature, ledger)  # identical retry
+            rows = Path(ledger).read_text().strip().splitlines()
+            self.assertEqual(len(rows), 3)
+            entries, _ = build_ledger.load_entries(
+                ledger=ledger, cost_ledger=str(Path(tmp) / "none.jsonl"),
+                queue_root=str(Path(tmp) / "no-queue"),
+                eval_root=str(Path(tmp) / "no-eval"))
+            self.assertEqual(len(entries), 1)
+            summary = build_ledger.summarize(entries)
+            self.assertEqual(summary["knownCostUsd"], 1.5)
+            self.assertEqual(summary["zeroCostBuilds"], 0)
+
     def test_status_summary_allowlisted(self):
         state, _ = self.planned()
         summary = factory.status_summary(state)

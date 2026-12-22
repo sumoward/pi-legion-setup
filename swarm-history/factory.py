@@ -555,9 +555,39 @@ def ledger_entry(feature, outcome=None):
     }
 
 
+def _ledger_version(entry_id, base_id):
+    """1 for the base id, N for ``<base>:vN``, else None."""
+    if entry_id == base_id:
+        return 1
+    match = re.fullmatch(re.escape(base_id) + r":v(\d+)",
+                         str(entry_id or ""))
+    return int(match.group(1)) if match else None
+
+
+def _same_ledger_entry(entry, existing):
+    """Material equality: everything except id/timestamp/supersedes.
+
+    Cost is material, so unknown -> $0 (or $0 -> unknown) is a real
+    change that must be recorded, never silently dropped; $0 stays
+    proven-only.
+    """
+    ignored = {"id", "timestamp", "supersedes"}
+    keys = (set(entry) | set(existing)) - ignored
+    return all(entry.get(key) == existing.get(key) for key in keys)
+
+
 def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
                   outcome=None):
-    """Append the feature to the build ledger (idempotent by id)."""
+    """Append the feature to the build ledger.
+
+    An identical retry is idempotent and returns the stored entry.
+    A changed record for the same feature (e.g. ``complete`` then
+    ``mark-merged``, or a corrected cost) appends a ``:vN`` entry
+    that supersedes the previous one: the append-only history is
+    preserved and aggregation counts the feature once, at its
+    latest outcome/cost. A differing duplicate is never silently
+    ignored.
+    """
     try:
         import build_ledger
     except ImportError:  # when run as a script from elsewhere
@@ -565,12 +595,36 @@ def record_ledger(feature, ledger_path="~/pi-logs/build-ledger.jsonl",
         import build_ledger
     entry = build_ledger.normalize(ledger_entry(feature, outcome),
                                    "factory")
-    try:
-        return build_ledger.append_entry(entry, ledger_path)
-    except ValueError as exc:
-        if "duplicate" in str(exc):
-            return entry  # already recorded; not an error
-        raise
+    base_id = entry["id"]
+    for attempt in range(3):
+        chain = [(version, row) for row in
+                 build_ledger.read_entries(ledger_path)
+                 if (version := _ledger_version(row.get("id"),
+                                                base_id)) is not None]
+        if not chain:
+            candidate = entry
+        else:
+            version, latest = max(chain, key=lambda item: item[0])
+            stored = build_ledger.normalize(latest, "factory")
+            if _same_ledger_entry(entry, stored):
+                return stored  # identical retry; already recorded
+            candidate = {**entry, "id": f"{base_id}:v{version + 1}",
+                         "supersedes": latest["id"]}
+            if len(candidate["id"]) > 160:
+                # normalize() truncates ids at 160 chars on read-back;
+                # refuse rather than write a record that would
+                # collide with, or fail to supersede, its predecessor.
+                raise ValueError(
+                    f"ledger id too long to version: {base_id}")
+        try:
+            return build_ledger.append_entry(candidate, ledger_path)
+        except ValueError as exc:
+            if "duplicate" not in str(exc) or attempt == 2:
+                raise
+            # A concurrent writer appended between our read and
+            # append; re-read and re-evaluate instead of dropping
+            # this record.
+    raise AssertionError("unreachable")
 
 
 def status_summary(state):

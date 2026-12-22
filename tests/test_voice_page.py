@@ -1,3 +1,4 @@
+from unittest import mock
 import json, socket, sys, threading, types, unittest, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -215,8 +216,41 @@ class T(unittest.TestCase):
         self.assertIn('getUserMedia', voice.PAGE)
         self.assertIn('outside the Muse frame', voice.PAGE)
         for target in voice.TARGETS:
-            self.assertIn(f'<option>{target}</option>', voice.PAGE)
+            if target == voice.DEFAULT_TARGET:
+                self.assertIn(f'<option selected>{target}</option>', voice.PAGE)
+            else:
+                self.assertIn(f'<option>{target}</option>', voice.PAGE)
 
+
+    def test_page_feedback_log_and_confirmation(self):
+        # Brian 2026-12-22: send gave no visible return. Page must keep
+        # a persistent confirmation + timestamped log, default worker3,
+        # and say honestly that replies land in the pane, not here.
+        self.assertEqual(voice.DEFAULT_TARGET, 'worker3')
+        import inspect
+        self.assertIsNone(
+            inspect.signature(voice.dispatch).parameters['target'].default)
+        for needle in ('id=confirm', 'id=log', 'Activity log',
+                       'Recording on', 'Recording off.',
+                       'Transcribing locally', 'Transcript ready',
+                       'Sending', '✓ Sent to', 'Send failed:',
+                       'does not receive replies',
+                       "'recording'", "setState('idle')",
+                       "'sent'", "'failed'", 'stamp()'):
+            self.assertIn(needle, voice.PAGE, needle)
+
+    def test_default_target_falls_back_without_worker3(self):
+        with mock.patch.object(voice, 'available_targets',
+                               return_value=['lead', 'worker1', 'worker2']):
+            self.assertEqual(voice.default_target(), 'lead')
+        with mock.patch.object(voice, 'available_targets',
+                               return_value=['lead', 'worker3']):
+            self.assertEqual(voice.default_target(), 'worker3')
+        with mock.patch.object(voice, 'available_targets', return_value=['shell']):
+            self.assertIsNone(voice.default_target())
+            with self.assertRaises(ValueError):
+                voice.dispatch('hello', dry_run=True)
+        self.assertIn("if(!dry){$('confirm')", voice.PAGE)
 
 class ServerGuard(unittest.TestCase):
     def serve(self, host):

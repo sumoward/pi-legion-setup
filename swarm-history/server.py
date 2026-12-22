@@ -71,7 +71,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
             elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
-            elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status()})
+            elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status(), 'default_target': voice.default_target(), 'targets': voice.available_targets()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
         def do_POST(self):
@@ -106,7 +106,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                 elif self.path == '/api/voice/dispatch':
                     req = json.loads(raw.decode() or '{}')
                     self.send_json(voice.dispatch(
-                        req.get('text', ''), req.get('target', 'lead'),
+                        req.get('text', ''), req.get('target'),
                         bool(req.get('dry_run'))))
                 else:
                     self.send_response(404); self.end_headers()

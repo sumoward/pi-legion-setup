@@ -48,3 +48,14 @@ without `WSLENV` — without it the service starts on CUDA :8765.
 The voice page tries :8765 (GPU) first, then :8766 (CPU), and shows
 which one answered. If neither is up it says so plainly and Win+H
 into the transcript box still works.
+
+## Feedback states (2026-12-22)
+
+Default target is **worker3**. The page shows a state badge
+(idle / recording / transcribing / ready / sending / sent / failed),
+a persistent confirmation after a real send (`✓ Sent to worker3 via
+herdr pane … at HH:MM:SS`), and a timestamped activity log underneath
+(recording on/off, transcribing, transcript ready, sending, sent,
+failed). Whisper status refresh no longer overwrites the confirmation.
+Replies appear in the target swarm pane; the page does not receive
+replies, and says so.

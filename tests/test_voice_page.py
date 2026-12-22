@@ -146,6 +146,42 @@ class T(unittest.TestCase):
             voice.dispatch('hello', 'worker2')
         self.assertFalse(any(c[0] == 'tmux' for c in runner.calls))
 
+    def test_herdr_socket_path_selection(self):
+        import os
+        keys = ('HERDR_SOCKET_PATH', 'HERDR_SESSION',
+                'HERDR_CONFIG_PATH', 'XDG_CONFIG_HOME')
+        saved = {k: os.environ.get(k) for k in keys}
+
+        def restore():
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(restore)
+        for k in keys:
+            os.environ.pop(k, None)
+        # CLI status unavailable: reconstruct like the CLI does.
+        self.with_runner(lambda cmd, timeout=30: proc('', 1, 'down'))
+        # Named session socket, config file elsewhere must not move it.
+        os.environ['HERDR_SESSION'] = 'view-wall'
+        os.environ['HERDR_CONFIG_PATH'] = '/elsewhere/herdr.toml'
+        self.assertTrue(voice._herdr_socket_path().endswith(
+            '/.config/herdr/sessions/view-wall/herdr.sock'))
+        # XDG_CONFIG_HOME moves the base.
+        os.environ['XDG_CONFIG_HOME'] = '/xdg'
+        self.assertEqual(voice._herdr_socket_path(),
+                         '/xdg/herdr/sessions/view-wall/herdr.sock')
+        # Explicit socket override wins over session and XDG.
+        os.environ['HERDR_SOCKET_PATH'] = '/run/custom.sock'
+        self.assertEqual(voice._herdr_socket_path(), '/run/custom.sock')
+        # Socket reported by the CLI is trusted over reconstruction.
+        os.environ.pop('HERDR_SOCKET_PATH')
+        self.with_runner(lambda cmd, timeout=30: proc(
+            'server:\n  socket: /reported/herdr.sock\n'))
+        self.assertEqual(voice._herdr_socket_path(),
+                         '/reported/herdr.sock')
+
     def test_page_labels_fallback(self):
         self.assertIn('Win+H', voice.PAGE)
         self.assertIn('getUserMedia', voice.PAGE)

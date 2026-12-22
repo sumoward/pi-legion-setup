@@ -102,9 +102,33 @@ def _herdr_bin():
 
 
 def _herdr_socket_path():
-    config = os.environ.get("HERDR_CONFIG_PATH")
-    base = (os.path.dirname(os.path.expanduser(config)) if config
-            else os.path.expanduser("~/.config/herdr"))
+    """Socket of the Herdr server pane discovery just talked to.
+
+    Same selection as the Herdr CLI: HERDR_SOCKET_PATH wins, then a
+    named HERDR_SESSION under <config>/herdr/sessions/<name>/, else
+    the default <config>/herdr/herdr.sock, where <config> is
+    XDG_CONFIG_HOME or ~/.config. HERDR_CONFIG_PATH only chooses the
+    config file, never the socket directory, so it is ignored here.
+    When the CLI reports its socket (`herdr status`), trust that
+    over reconstructing the path.
+    """
+    explicit = os.environ.get("HERDR_SOCKET_PATH")
+    if explicit:
+        return os.path.expanduser(explicit)
+    try:
+        proc = _run([_herdr_bin(), "status"], timeout=10)
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            if line.startswith("socket:"):
+                return line.split(":", 1)[1].strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    config_home = (os.environ.get("XDG_CONFIG_HOME")
+                   or os.path.expanduser("~/.config"))
+    base = os.path.join(os.path.expanduser(config_home), "herdr")
+    session = os.environ.get("HERDR_SESSION")
+    if session:
+        return os.path.join(base, "sessions", session, "herdr.sock")
     return os.path.join(base, "herdr.sock")
 
 

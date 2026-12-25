@@ -133,12 +133,12 @@ def _herdr_socket_path():
     return os.path.join(base, "herdr.sock")
 
 
-def _herdr_send_input(pane_id, text):
+def _herdr_send_input(pane_id, text, *, keys=("enter",)):
     """Structured pane.send_input: text travels as a JSON field, never
     as a CLI argument, so standalone flags (--session, --remote) and
     leading hyphens reach the pane exactly as written."""
     req = {"id": "voice-dispatch", "method": "pane.send_input",
-           "params": {"pane_id": pane_id, "text": text, "keys": ["enter"]}}
+           "params": {"pane_id": pane_id, "text": text, "keys": list(keys)}}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(30)
         sock.connect(_herdr_socket_path())
@@ -149,7 +149,9 @@ def _herdr_send_input(pane_id, text):
             if not chunk:
                 break
             data += chunk
-    resp = json.loads(data.decode() or "{}")
+    if not data:
+        raise RuntimeError("Herdr closed the connection without a reply")
+    resp = json.loads(data.decode())
     if "error" in resp:
         raise RuntimeError(str(resp["error"])[:300])
     return resp
@@ -247,7 +249,11 @@ def default_target():
     if "lead" in avail: return "lead"
     return avail[0] if avail else None
 
-def dispatch(text, target=None, dry_run=False):
+def reset_lead():
+    return dispatch("/new", "lead", clear_draft=True)
+
+
+def dispatch(text, target=None, dry_run=False, *, clear_draft=False):
     """Send transcript to a swarm pane; dry_run resolves but sends nothing.
 
     Always reports the backend and pane that received (or would
@@ -269,6 +275,8 @@ def dispatch(text, target=None, dry_run=False):
                               f"({target})")}
     if dest["backend"] == "herdr":
         try:
+            if clear_draft:
+                _herdr_send_input(dest["pane_id"], "", keys=("ctrl+a", "ctrl+k"))
             _herdr_send_input(dest["pane_id"], text)
         except (OSError, ValueError, RuntimeError) as e:
             raise RuntimeError(
@@ -282,6 +290,8 @@ def dispatch(text, target=None, dry_run=False):
         cmds = [["tmux", "send-keys", "-t", dest["pane_id"], "-l", "--",
                  text],
                 ["tmux", "send-keys", "-t", dest["pane_id"], "Enter"]]
+        if clear_draft:
+            cmds.insert(0, ["tmux", "send-keys", "-t", dest["pane_id"], "C-a", "C-k"])
     for cmd in cmds:
         proc = _run(cmd, timeout=60)
         if proc.returncode != 0:
@@ -295,13 +305,17 @@ def dispatch(text, target=None, dry_run=False):
 
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
 <title>Pi Swarm Voice (local)</title>
 <style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0;padding:28px}
 h1{margin:0 0 4px}.sub{color:#0d7680;margin-bottom:20px;max-width:760px}
 button{font:inherit;padding:12px 22px;margin:4px;cursor:pointer;border:2px solid #990f3d;background:#990f3d;color:#fff}
 button.secondary{background:#fff8f0;color:#33302e;border-color:#0d7680}
 button:disabled{opacity:.5;cursor:default}
-textarea{width:100%;max-width:760px;height:110px;font:inherit;padding:10px;background:#fff8f0;box-sizing:border-box}
+.panes{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:24px;max-width:1440px;margin-top:22px}
+.panes h2{margin:0 0 8px}
+textarea,#log{width:100%;height:clamp(250px,40vh,440px);font:inherit;line-height:1.45;background:#fff8f0;border:1px solid #d8c8b8;box-sizing:border-box}
+textarea{display:block;padding:12px}
 #status{margin:14px 0;padding:10px 14px;border-left:3px solid #0d7680;background:#fff8f0;max-width:760px}
 #status.err{border-color:#990f3d}
 #state{display:inline-block;padding:3px 10px;border:1px solid #0d7680;border-radius:999px;color:#0d7680;font-size:14px;margin-left:8px;vertical-align:middle}
@@ -311,11 +325,12 @@ textarea{width:100%;max-width:760px;height:110px;font:inherit;padding:10px;backg
 #confirm{display:none;margin:14px 0;padding:14px 16px;border:2px solid #0d7680;background:#e6f2f2;max-width:760px;font-size:18px}
 #confirm.show{display:block}
 #whisper{color:#666;font-size:14px;margin:6px 0}
-#logwrap{max-width:760px;margin-top:22px}
-#log{background:#fff8f0;border:1px solid #d8c8b8;padding:10px 14px 10px 34px;max-height:260px;overflow:auto;font-size:14px}
+#log{margin:0;padding:10px 14px 10px 34px;overflow:auto;overflow-wrap:anywhere}
 #log li{margin:4px 0}#log .t{color:#666;font-variant-numeric:tabular-nums}
 #log li.err{color:#990f3d;font-weight:bold}
-select{font:inherit;padding:8px}</style></head><body>
+select{font:inherit;padding:8px}
+@media(max-width:760px){body{padding:16px}.panes{grid-template-columns:minmax(0,1fr);gap:16px}}
+</style></head><body>
 <h1>Pi Swarm Voice <span id=state>idle</span></h1>
 <div class=sub>Local page on the Legion — outside the Muse frame, so Chrome can use the microphone.
 Audio goes only to local Whisper on this machine and is not stored.
@@ -325,12 +340,20 @@ Replies appear in the swarm pane you send to; this page does not receive replies
 <button id=rec>● Record</button>
 <button id=stop class=secondary disabled>■ Stop &amp; transcribe</button>
 <div id=whisper></div>
-<p><textarea id=text placeholder="Transcript appears here. You can also click here and dictate with Win+H, or type."></textarea></p>
+<main class=panes>
+<section aria-labelledby=transcript-heading>
+<h2 id=transcript-heading><label for=text>Transcript</label></h2>
+<textarea id=text placeholder="Transcript appears here. You can also click here and dictate with Win+H, or type."></textarea>
+<p>
 <label>Send to <select id=target><option>lead</option><option>worker1</option>
 <option>worker2</option><option selected>worker3</option><option>shell</option></select></label>
 <button id=send>Send to swarm</button>
 <button id=dry class=secondary>Dry-run check</button>
-<div id=logwrap><h2>Activity log</h2><ol id=log aria-live=polite></ol></div>
+<button id=new-project class=secondary>New Project</button>
+</p>
+</section>
+<section id=logwrap aria-labelledby=activity-heading><h2 id=activity-heading>Activity log</h2><ol id=log aria-live=polite></ol></section>
+</main>
 <script>
 const $=id=>document.getElementById(id);
 function stamp(){return new Date().toLocaleTimeString([],{hour12:false})}
@@ -345,6 +368,7 @@ function setState(state){
   const busy=['recording','transcribing','sending'].includes(state);
   $('rec').disabled=busy;$('stop').disabled=state!=='recording';
   $('send').disabled=busy;$('dry').disabled=busy;$('target').disabled=busy;
+  $('new-project').disabled=busy;
 }
 function say(msg,err,state){
   const s=$('status');s.textContent=msg;s.className=err?'err':'';
@@ -415,6 +439,19 @@ async function send(dry){
   }catch(e){say('Send failed: '+e.message,true,'failed')}
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);
+$('new-project').onclick=async()=>{
+  if(!window.confirm('Start a new Pi conversation in the lead pane? This clears the current input line. Make sure the lead is at the Pi prompt and clear any multi-line draft first. Workers stay unchanged.'))return;
+  $('confirm').className='';$('confirm').textContent='';
+  say('Requesting a fresh lead context…',false,'sending');
+  try{
+    const r=await fetch('/api/voice/new-project',{method:'POST',headers:{'Content-Type':'application/json'}});
+    const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);
+    const msg='✓ New Project: sent /new to lead via '+d.backend+' pane '+d.pane_id+
+      '. Check the lead pane for the fresh context.';
+    const c=$('confirm');c.textContent=msg;c.className='show';
+    say(msg,false,'sent');
+  }catch(e){say('New Project failed: '+e.message,true,'failed')}
+};
 $('target').onchange=()=>{window._targetTouched=true;log('Target changed to '+$('target').value+'.');};
 setState('idle');log('Voice page ready. Default target: worker3 if present, else lead.');
 refresh();

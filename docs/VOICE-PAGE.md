@@ -28,6 +28,14 @@ button resolves the destination without sending. Voice POST endpoints are loopba
 on a non-loopback bind they are refused (403), so dispatch is never
 unauthenticated off-loopback.
 
+Clear any multi-line draft at the lead's Pi prompt before selecting
+**New Project**. After confirmation, it clears the current input line and
+sends Pi's `/new` command only to the lead, regardless of the selected dispatch
+target. The action appears in the activity log; check the lead pane for the fresh conversation.
+Workers and the unsent transcript are unchanged.
+The larger transcript and scrollable activity panes sit side by side on
+wide screens and stack on narrow screens.
+
 ## Whisper while Basalt holds the GPU
 
 GPU Whisper (:8765, CUDA) cannot co-reside with Basalt Qwen4

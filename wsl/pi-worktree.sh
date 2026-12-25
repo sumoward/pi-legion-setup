@@ -10,10 +10,10 @@ WT_BASE="${PI_WT_BASE:-$CODE_BASE/.worktrees}"
 usage() {
   cat <<'EOF'
 Usage:
-  pi-worktree.sh create [--fresh] <repo-path> <task-id> [base-branch]
+  pi-worktree.sh create [--fresh] [--github-repo owner/repo] <repo-path> <task-id> [base-branch]
   pi-worktree.sh checkpoint <repo-path> <task-id>
   pi-worktree.sh list <repo-path>
-  pi-worktree.sh remove <repo-path> <task-id>
+  pi-worktree.sh remove [--github-repo owner/repo] <repo-path> <task-id>
 
 Notes:
   - Repos MUST live on WSL ext4 (e.g. ~/code/...), not /mnt/c (slow NTFS bridge).
@@ -52,17 +52,52 @@ is_worktree_dirty() {
   [[ -n "$dirty" ]]
 }
 
+worktree_dir() {
+  local repo="$1" task_id="$2" github_repo="${3,,}"
+  if ! git check-ref-format "refs/heads/pi/$task_id"; then
+    echo "[ERROR] Invalid task ID: '$task_id'" >&2
+    return 1
+  fi
+  if [[ -n "$github_repo" ]]; then
+    if [[ ! "$github_repo" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ || "/$github_repo/" == */./* || "/$github_repo/" == */../* ]]; then
+      echo "[ERROR] Invalid GitHub repository: expected owner/repo." >&2
+      return 1
+    fi
+    printf '%s/.github/%s/%s\n' "$WT_BASE" "$github_repo" "$task_id"
+  else
+    printf '%s/%s/%s\n' "$WT_BASE" "$(basename "$repo")" "$task_id"
+  fi
+}
+
+verify_worktree() {
+  local repo_git wt_git
+  if [[ -f "$2/.git" ]] &&
+     repo_git="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir)" &&
+     wt_git="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)" &&
+     [[ "$repo_git" == "$wt_git" ]]; then
+    return 0
+  fi
+  echo "[ERROR] Worktree does not belong to $1: $2" >&2
+  return 1
+}
+
 cmd="${1:-}"
 case "$cmd" in
   create)
     shift
     fresh=0
+    github_repo=""
     positional=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --fresh)
           fresh=1
           shift
+          ;;
+        --github-repo)
+          if [[ -z "${2:-}" ]]; then usage; exit 1; fi
+          github_repo="$2"
+          shift 2
           ;;
         *)
           positional+=("$1")
@@ -85,21 +120,17 @@ case "$cmd" in
       exit 1
     fi
     task_id="$(sanitize_id "$raw_id")"
-    if [[ -z "$task_id" ]]; then
-      echo "[ERROR] Invalid task ID: '$raw_id'" >&2
-      exit 1
-    fi
-    repo_name="$(basename "$repo")"
-    wt_dir="$WT_BASE/$repo_name/$task_id"
+    wt_dir="$(worktree_dir "$repo" "$task_id" "$github_repo")"
     branch="pi/$task_id"
 
-    mkdir -p "$WT_BASE/$repo_name"
+    mkdir -p "$(dirname "$wt_dir")"
 
     if [[ -z "$base_branch" ]]; then
       base_branch="$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null || echo main)"
     fi
 
-    if [[ -d "$wt_dir" && -f "$wt_dir/.git" ]]; then
+    if [[ -e "$wt_dir" || -L "$wt_dir" ]]; then
+      verify_worktree "$repo" "$wt_dir"
       if [[ "$fresh" -eq 1 ]]; then
         if is_worktree_dirty "$wt_dir"; then
           echo "[ERROR] Refusing --fresh on dirty worktree $wt_dir (uncommitted changes would be lost)." >&2
@@ -140,10 +171,7 @@ case "$cmd" in
       git -C "$repo" worktree add -b "$branch" "$wt_dir" "$base_branch" >/dev/null
     fi
 
-    if [[ ! -f "$wt_dir/.git" ]]; then
-      echo "[ERROR] Real git worktree verification failed at $wt_dir" >&2
-      exit 1
-    fi
+    verify_worktree "$repo" "$wt_dir"
 
     echo "$wt_dir"
     ;;
@@ -169,19 +197,26 @@ case "$cmd" in
     ;;
 
   remove)
-    repo="${2:-}"
-    raw_id="${3:-}"
+    shift
+    github_repo=""
+    if [[ "${1:-}" == --github-repo ]]; then
+      if [[ -z "${2:-}" ]]; then usage; exit 1; fi
+      github_repo="$2"
+      shift 2
+    fi
+    repo="${1:-}"
+    raw_id="${2:-}"
     if [[ -z "$repo" || -z "$raw_id" ]]; then usage; exit 1; fi
     repo="${repo/#\~/$HOME}"
     repo="$(realpath "$repo")"
     task_id="$(sanitize_id "$raw_id")"
-    repo_name="$(basename "$repo")"
-    wt_dir="$WT_BASE/$repo_name/$task_id"
+    wt_dir="$(worktree_dir "$repo" "$task_id" "$github_repo")"
 
-    if [[ ! -d "$wt_dir" ]]; then
+    if [[ ! -e "$wt_dir" && ! -L "$wt_dir" ]]; then
       echo "[INFO] Worktree does not exist: $wt_dir"
       exit 0
     fi
+    verify_worktree "$repo" "$wt_dir"
 
     # Safety: refuse removal if there are uncommitted changes
     if is_worktree_dirty "$wt_dir"; then

@@ -476,7 +476,7 @@ class Factory(unittest.TestCase):
                                        "latencySec": 0.1, "tokens": 10,
                                        "error": ""}
         out = worker_benchmark.benchmark("http://x", "m", (2, 3), 1,
-                                         caller=fake)
+                                         caller=fake, clock=iter((0, 1, 2, 3)).__next__)
         self.assertEqual(out["recommendedActiveCalls"], 3)
         self.assertEqual(out["recommendedWorkers"], 2)  # lead takes a slot
 

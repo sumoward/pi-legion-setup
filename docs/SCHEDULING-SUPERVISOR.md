@@ -30,7 +30,7 @@
    ```
 2. Copy units and enable timer:
    ```bash
-   mkdir -p ~/.config/systemd/user
+   mkdir -p ~/.config/systemd/user ~/pi-logs
    cp /mnt/c/Users/sumow/PycharmProjects/pi-legion-setup/supervisor/systemd/pi-supervisor.* ~/.config/systemd/user/
    systemctl --user daemon-reload
    systemctl --user enable --now pi-supervisor.timer

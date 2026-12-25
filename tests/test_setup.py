@@ -14,6 +14,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SetupTest(unittest.TestCase):
+    def test_linux_check_requires_jq_and_reachable_ollama_unless_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / "bin"
+            tools.mkdir()
+            for name in ("git", "tmux", "node", "npm", "bwrap", "socat", "python3", "curl"):
+                tool = tools / name
+                tool.write_text('#!/bin/sh\n' + ('exit "${CURL_EXIT:-0}"\n' if name == "curl" else 'exit 0\n'))
+                tool.chmod(0o755)
+            (tools / "dirname").symlink_to(shutil.which("dirname"))
+            command = [shutil.which("bash"), ROOT / "linux/setup.sh", "--check"]
+
+            def check(*args, curl_exit="0"):
+                return subprocess.run([*command, *args], env=dict(os.environ, HOME=directory,
+                                      PATH=str(tools), CURL_EXIT=curl_exit), cwd=home,
+                                      capture_output=True, text=True, check=False)
+
+            missing = check()
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            self.assertIn("Missing: jq", missing.stdout)
+            (tools / "jq").symlink_to(tools / "git")
+            unreachable = check(curl_exit="1")
+            self.assertEqual(unreachable.returncode, 1, unreachable.stderr)
+            self.assertIn("Ollama is not reachable", unreachable.stdout)
+            self.assertEqual(check("--skip-ollama", curl_exit="1").returncode, 0)
+            self.assertEqual(check().returncode, 0)
+
     def test_wsl_upgrade_checks_and_installs_supervisor_before_wrappers(self):
         launcher = (ROOT / "scripts/04-tmux-launcher.ps1").read_text(encoding="utf-8-sig")
         before_wrappers = launcher.split("$filesToDeploy = @(", 1)[0]
@@ -21,6 +48,26 @@ class SetupTest(unittest.TestCase):
         self.assertIn('"supervisor/pi_supervisor.py"', before_wrappers)
         self.assertIn("install -m 0644", before_wrappers)
         self.assertIn("throw \"Failed to deploy $target\"", before_wrappers)
+
+    def test_supervisor_timer_prepares_log_directory_before_systemctl(self):
+        launcher = (ROOT / "scripts/04-tmux-launcher.ps1").read_text()
+        match = re.search(r'(?m)bash -lc "([^"\n]+enable --now pi-supervisor\.timer)"', launcher)
+        self.assertIsNotNone(match)
+        command = 'systemctl() { [ -d "$HOME/pi-logs" ] || return 1; printf "%s\\n" "$*"; }; ' + match[1]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=directory),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((home / "pi-logs").is_dir())
+            self.assertEqual(result.stdout.splitlines(),
+                             ["--user daemon-reload", "--user enable --now pi-supervisor.timer"])
+            (home / "pi-logs").rmdir()
+            (home / "pi-logs").touch()
+            result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=directory),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
 
     def test_linux_check_and_setup_require_python_for_backup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,6 +105,7 @@ class SetupTest(unittest.TestCase):
                 "tmux": "echo tmux fixture",
                 "bwrap": "exit 0",
                 "socat": "exit 0",
+                "jq": "exit 0",
                 "pi": "echo 0.0.0",
                 "npm": 'printf "%s\\n" "$*" >> "$HOME/npm.log"',
                 "curl": 'touch "$HOME/unexpected-network"; exit 1',

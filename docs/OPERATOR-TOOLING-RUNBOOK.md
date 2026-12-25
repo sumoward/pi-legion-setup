@@ -67,7 +67,7 @@ scratch="$(mktemp -d)"
 mkdir "$scratch/input"
 cp -- "$audio" "$scratch/input/a.wav" &&
 cp -- "$audio" "$scratch/input/b.wav" &&
-SWARM_AUDIO_CHECK="$scratch" node --import tsx --input-type=module - <<'JS'
+MEETING_TRANSCRIPTION_CONSENT=yes SWARM_AUDIO_CHECK="$scratch" node --import tsx --input-type=module - <<'JS'
 import { BatchProcessor } from "./meeting-recorder/src/batch-processor.ts";
 import { WhisperProcessor, WHISPER_URL } from "./meeting-recorder/src/whisper-processor.ts";
 const scratch = process.env.SWARM_AUDIO_CHECK;

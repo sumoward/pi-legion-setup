@@ -6,17 +6,31 @@ Meeting + batch transcription against the local Whisper service. No cloud, no au
 
 1. `WhisperProcessor` (`src/whisper-processor.ts`) reads an audio file and POSTs it as real
    binary `FormData` to `http://127.0.0.1:8765/v1/audio/transcriptions` with
-   `model=large-v3`, `response_format=verbose_json`, `timestamp_granularities[]=word`.
-   Connection and HTTP errors throw. There is no simulation or mock fallback in production code.
+   `model=large-v3` (override with `MEETING_WHISPER_MODEL`), `response_format=verbose_json`,
+   and `timestamp_granularities[]=word`. If you set `WHISPER_URL`, use a trusted local
+   endpoint. Redirects, connection failures, and HTTP errors are rejected.
 2. `OutputFormatter` produces Markdown, plain text, and proper SRT
    (`HH:MM:SS,mmm --> HH:MM:SS,mmm` cues, no WEBVTT header) from the word timestamps.
 3. `BatchProcessor` scans watch folders and filters by audio extension. When enabled,
    content-hash deduplication skips repeated clips before uploading to Whisper.
    When calling `MeetingRecorderSystem`, set `MEETING_HASH_DEDUPE_ENABLED=true` to enable
-   deduplication. A failed transcription rejects the batch rather than reporting partial success.
-4. `ActionItemExtractor` extracts action items for human review; nothing is sent automatically.
-   Local Qwen model name is `qwen3.5:9b` served by Ollama at `http://127.0.0.1:11434`.
-5. Consent prompt runs before recording; diarisation is off unless licences are checked.
+   deduplication. After successful transcription, each clip is written as
+   `<audio-filename>.md`, `.srt`, and `.txt` in the configured output directory. If
+   any file already exists, the new set gets a shared numeric suffix such as `.2`
+   before the output extension. With
+   multiple watch folders, outputs are grouped in `watch-1`, `watch-2`, and so on.
+   A failed transcription rejects the batch rather than reporting partial success.
+   The standalone `processTranscriptForOutput` helper writes
+   `<audio-filename>.md` with word timestamps to the supplied directory
+   (the current directory by default).
+4. `ActionItemExtractor` detects action items using text patterns for human review.
+   It does not call Qwen, Ollama, or any other model. Nothing is sent automatically.
+5. Before sending each recording to Whisper, interactive runs name the file and ask
+   whether all participants consent. No, an empty answer, EOF, or a timeout prevents
+   upload and stops the batch, but transcripts already approved and transcribed are
+   saved. For non-interactive runs, set `MEETING_TRANSCRIPTION_CONSENT=yes` only for
+   audio that participants have already consented to transcribe. This gate covers
+   transcription, not audio capture.
 
 ## Verify
 
@@ -28,7 +42,9 @@ npm run smoke -- <speech-audio-file>   # real POST to local Whisper; prints word
                                        # elapsed time, realtime factor and a 1-hour estimate
 ```
 
-The bundled `tests/test-audio.wav` is 2 seconds of silence, so use a real speech file for smoke.
+Run the smoke test in an interactive terminal with a consented speech file.
+The bundled `tests/test-audio.wav` is two seconds of silence and cannot
+verify word timestamps.
 
 ## Status
 

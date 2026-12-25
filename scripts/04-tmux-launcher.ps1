@@ -143,11 +143,11 @@ if (Test-Path $sysdDir) {
         }
     }
     if ($EnableSupervisorTimer) {
-        & wsl -d $distro -e bash -lc "systemctl --user daemon-reload && systemctl --user enable --now pi-supervisor.timer"
+        & wsl -d $distro -e bash -lc "mkdir -p ~/pi-logs && systemctl --user daemon-reload && systemctl --user enable --now pi-supervisor.timer"
         if ($LASTEXITCODE -eq 0) {
             Write-CheckResult -Name "systemd pi-supervisor.timer" -Status "PASS" -Detail "Deployed and enabled"
         } else {
-            Write-CheckResult -Name "systemd pi-supervisor.timer" -Status "WARN" -Detail "Units deployed; systemd --user enable returned $LASTEXITCODE"
+            Write-CheckResult -Name "systemd pi-supervisor.timer" -Status "WARN" -Detail "Units deployed; timer setup returned $LASTEXITCODE"
         }
     } else {
         & wsl -d $distro -e bash -lc "systemctl --user daemon-reload 2>/dev/null || true"

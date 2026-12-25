@@ -1,22 +1,24 @@
 import { ActionItemExtractor, ExtractionResult, ExtractedAction } from "./action-item-extractor.js";
 import { WhisperProcessor, WhisperTranscriptResult } from "./whisper-processor.js";
-import { ConsentDialog } from "./consent-dialog.js";
-import { OutputFormatter, FormatterResult } from "./output-formatter.js";
+import { ConsentDialog, requireTranscriptionConsent } from "./consent-dialog.js";
+import { OutputFormatter } from "./output-formatter.js";
 import { BatchProcessor, BatchResult } from "./batch-processor.js";
-import { join } from "path";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { defaultConfig as DEFAULT_CONFIG, Config } from "./config.js";
 
 /**
  * Main entry point for the meeting recorder system
  */
 
-export function runConsentFlow(): Partial<Config> {
-  const config: Partial<Config> = getConfig();
+export async function runConsentFlow(dialog = getConsentDialog()): Promise<Config> {
+  const config = getConfig();
   
   console.log("\n=== Meeting Recorder - Consent Flow ===");
   console.log(`Whisper model: ${config.whisperModel}`);
   console.log(`Action item model: ${config.actionItemModel}`);
   
+  await requireTranscriptionConsent(dialog);
   return config;
 }
 
@@ -35,25 +37,22 @@ export function processFileWithTranscription(filePath: string, whisper: WhisperP
   });
 }
 
-export function processTranscriptForOutput(
+export async function processTranscriptForOutput(
   filePath: string,
   transcript: WhisperTranscriptResult,
-  outputFormatter: OutputFormatter
+  _outputFormatter: OutputFormatter,
+  outputDirectory = ".",
 ): Promise<string> {
   
   if (!transcript) {
     throw new Error("No transcript provided");
   }
   
-  // generateAll is a static method that returns FormatterResult synchronously
-  const result: FormatterResult = OutputFormatter.generateAll(
-    transcript.text,
-    `./${join(filePath.split("/").pop() || "output")}.md`,
-    []
-  );
-  
-  console.log(`Markdown saved to: ${result.markdown}`);
-  return Promise.resolve(result.markdown);
+  const outputPath = join(outputDirectory, `${basename(filePath) || "output"}.md`);
+  const markdown = OutputFormatter.generateMarkdown(transcript.text, transcript.wordTimestamps);
+  await writeFile(outputPath, markdown);
+  console.log(`Markdown saved to: ${outputPath}`);
+  return markdown;
 }
 
 export function processTranscriptForDiarisation(

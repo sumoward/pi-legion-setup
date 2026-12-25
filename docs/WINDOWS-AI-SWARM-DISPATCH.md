@@ -17,11 +17,13 @@
     - **`worker3`** is an additional interactive builder; it does not own a structured stage.
     - **`shell`** runs raw bash tests, linters, and `git diff`.
   - **Window 1 (`pi:ops`)**: Live 5-second ops summary (panes, Ollama VRAM, `.swarm/*.json` states).
-  - **Background Queue Supervisor**: `supervisor/pi-supervisor.sh` + `pi-supervisor.timer` executes queued JSON tasks headlessly (`pi --no-session -p`) with `PI_MAX_PARALLEL=2`, timeouts, and `claimed/ -> done/ | failed/` lifecycle.
-- **Model Routing & Safety**:
-  - **Hybrid Mode**: `fallback/builder` (`moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`, 30m cooldown) on `lead`/`worker2`, `ollama/qwen3.5:9b` on `worker1`, shared **`$0.50`/task** budget cap enforced by `damage-control.ts` across `.swarm/<task>.json`.
-  - **Structured jobs**: Require `mode=free` and zero budget. The WSL isolated runner checks the selected resident profile (Basalt by default; Ollama explicitly) without switching engines or falling back to cloud. The interactive hybrid route above does not apply to structured jobs.
-  - `MOONSHOT_API_KEY` stays strictly in Windows User env and forwards via `WSLENV=MOONSHOT_API_KEY` (with `/run/WSL/*_interop` auto-discovery).
+  - **Background Queue Supervisor**: `supervisor/pi-supervisor.sh` + `pi-supervisor.timer` executes queued JSON tasks headlessly through the isolated local runner.
+- **Model Routing**: Structured jobs require `mode=free` and zero budget.
+  Select the resident local backend with `-LocalProfile basalt` (default) or
+  `-LocalProfile ollama`. The isolated runner checks the selected backend
+  without switching engines or falling back to cloud. See the
+  [backend profile runbook](BACKEND-PROFILE-RUNBOOK.md) for switching,
+  readiness checks, and rollback.
 
 ---
 

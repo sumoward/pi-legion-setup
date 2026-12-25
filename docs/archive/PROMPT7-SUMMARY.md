@@ -59,7 +59,7 @@ Conclusion: Same license content with only line ending differences (CRLF vs LF).
 
 | File | Size | Status |
 |------|------|--------|
-| `BENCHMARK-README.md` | 7.4 KB | ✅ New file documenting all findings |
+| [`BENCHMARK-README.md`](../../BENCHMARK-README.md) | 7.4 KB | ✅ New file documenting all findings |
 | `PROMPT7-SUMMARY.md` | ~1 KB | ✅ This summary report |
 
 ### Git Commit Message

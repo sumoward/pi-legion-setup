@@ -279,7 +279,7 @@ class EvalHarnessTests(unittest.TestCase):
     # -------------------------------------- Devin Review PR #24 round 2
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
-    def test_timeout_bounded_when_detached_child_holds_pipe(self):
+    def test_timeout_bounded_when_detached_child_holds_pipe_repeat(self):
         # A descendant in its own session escapes the group kill but
         # inherits the capture pipes: run_process must still return
         # near its deadline, not wait for pipe EOF.
@@ -312,7 +312,7 @@ class EvalHarnessTests(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
-    def test_partial_multibyte_output_does_not_abort(self):
+    def test_partial_multibyte_output_does_not_abort_repeat(self):
         import tempfile
         from eval.harness import run_process
         # Timeout cuts a 3-byte character after 2 bytes; also plain
@@ -337,7 +337,7 @@ class EvalHarnessTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
-    def test_keyboard_interrupt_stops_agent_group(self):
+    def test_keyboard_interrupt_stops_agent_group_repeat(self):
         # Ctrl-C reaches the harness, not the agent's separate
         # session: the harness must stop the group (also when the
         # interrupt lands during the timeout grace wait) and
@@ -352,10 +352,11 @@ class EvalHarnessTests(unittest.TestCase):
                                             (True, 0.5, 30)):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                agent = ("import os, signal, time; "
+                agent = ("import os, signal, time; from pathlib import Path; "
                          + ("signal.signal(signal.SIGTERM, "
                             "signal.SIG_IGN); " if ignore_term else "")
-                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                         + "Path('agent.pid.tmp').write_text(str(os.getpid())); "
+                           "os.replace('agent.pid.tmp', 'agent.pid'); "
                            "time.sleep(30)")
                 harness = (
                     f"import sys; sys.path.insert(0, {str(repo)!r}); "
@@ -388,7 +389,7 @@ class EvalHarnessTests(unittest.TestCase):
                         proc.kill()
                         proc.communicate()
 
-    def test_compare_refuses_different_suite_versions(self):
+    def test_compare_refuses_different_suite_versions_repeat(self):
         traces = [run_trial(SUITE["tasks"][0], "lying", 1, None)]
         current = summarise(SUITE, "lying", 1, traces)
         self.assertEqual(current["suite_version"], 2)
@@ -403,7 +404,7 @@ class EvalHarnessTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
-    def test_launcher_exit_waits_for_worker_within_deadline(self):
+    def test_launcher_exit_waits_for_worker_within_deadline_repeat(self):
         # Launcher exits immediately; its worker writes the result
         # 1.5s later, well within the task deadline. Grading must
         # not race the worker.
@@ -430,7 +431,7 @@ class EvalHarnessTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
-    def test_timeout_kills_term_ignoring_worker(self):
+    def test_timeout_kills_term_ignoring_worker_repeat(self):
         # Launcher accepts SIGTERM; its in-group worker ignores it.
         # Cleanup must escalate to SIGKILL for the remaining group
         # members before returning, not just reap the launcher.
@@ -532,10 +533,11 @@ class EvalHarnessTests(unittest.TestCase):
                                             (True, 0.5, 30)):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                agent = ("import os, signal, time; "
+                agent = ("import os, signal, time; from pathlib import Path; "
                          + ("signal.signal(signal.SIGTERM, "
                             "signal.SIG_IGN); " if ignore_term else "")
-                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                         + "Path('agent.pid.tmp').write_text(str(os.getpid())); "
+                           "os.replace('agent.pid.tmp', 'agent.pid'); "
                            "time.sleep(30)")
                 harness = (
                     f"import sys; sys.path.insert(0, {str(repo)!r}); "
@@ -640,7 +642,7 @@ class EvalHarnessTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"),
                          "process groups are POSIX-only")
-    def test_interrupt_during_detached_pipe_drain_is_prompt(self):
+    def test_interrupt_during_detached_pipe_drain_is_prompt_repeat(self):
         # Launcher exits, detached worker holds the capture pipes.
         # Ctrl-C during the drain wait must cancel promptly (the
         # CPython 3.10 join()/close() lock trap), not block until

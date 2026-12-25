@@ -52,9 +52,9 @@ git add DOWNLOAD-EVIDENCE.md && git commit -m "docs: Qwen4 STQ pack hash verifie
 
 ## Related Documentation Files in Worker2
 
-- `BENCHMARK-README.md`: Overall Prompt 7 benchmark findings  
-- `PROMPT7-SUMMARY.md`: Final summary with merge recommendation  
-- `docs/models/qwen4-35b-a3b.md`: Official Jesdga pack source (NO HASH)  
+- [Benchmark notes](../../BENCHMARK-README.md): Overall Prompt 7 benchmark findings
+- [Prompt 7 summary](PROMPT7-SUMMARY.md): Final summary with merge recommendation
+- [Qwen4-35B-A3B model notes](../models/qwen4-35b-a3b.md): Official Jesdga pack source (NO HASH)
 - `DOWNLOAD-EVIDENCE.md`: This file - hash documentation for florian862-art STQ variant  
 
 ---

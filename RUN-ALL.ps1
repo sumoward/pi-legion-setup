@@ -117,6 +117,10 @@ try {
     if (-not $SkipVerify) {
         Write-StepHeader "Step 05 / 05: Verification Checklist"
         & (Join-Path $RepoRoot "scripts\05-verify.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Step 05 failed with exit code $LASTEXITCODE." -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
     }
 
     Write-Host ""

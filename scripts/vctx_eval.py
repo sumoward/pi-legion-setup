@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import sys
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -114,17 +115,18 @@ def evaluate_trial(vanilla, vctx, config):
     thresholds = config["adoption_gate"]
 
     def reduction(key):
-        baseline = vanilla[key]
+        baseline = Decimal(str(vanilla[key]))
         if not baseline:
             return None
-        reduction_pct = 100 * ((baseline - vctx[key]) / baseline)
+        reduction_pct = 100 * (baseline - Decimal(str(vctx[key]))) / baseline
         if not -sys.float_info.max <= reduction_pct <= sys.float_info.max:
             raise ValueError(f"{key}: reduction outside the numeric range")
         return reduction_pct
 
     def minimum(value, threshold):
-        return {"value": value, "minimum": threshold,
-                "passed": value is not None and value >= threshold}
+        return {"value": float(value) if isinstance(value, Decimal) else value,
+                "minimum": threshold,
+                "passed": value is not None and Decimal(str(value)) >= Decimal(str(threshold))}
 
     def maximum(value, threshold):
         return {"value": value, "maximum": threshold, "passed": value <= threshold}

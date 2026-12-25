@@ -86,6 +86,12 @@ class EvaluationTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(self.evaluate(**changes)["verdict"], "ADOPT")
 
+    def test_decimal_stall_reduction_passes_at_boundary(self):
+        baseline = BASELINE | {"billed_tokens": 0, "stall_time_sec": 1.2}
+        result = vctx_eval.evaluate_trial(baseline, baseline | {"stall_time_sec": 0.9}, CONFIG)
+        self.assertEqual(result["verdict"], "ADOPT")
+        self.assertEqual(result["gates"]["stall_time_reduction_pct"]["value"], 25.0)
+
     def test_one_failed_required_gate_is_enough_to_hold(self):
         for changes, gate in (
             ({"billed_tokens": 81, "stall_time_sec": 75.01}, "efficiency"),

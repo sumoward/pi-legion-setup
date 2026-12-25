@@ -61,18 +61,26 @@ export PI_CODING_AGENT_DIR="$RUN/trial/profile"
 export VCTX_ENGINE=1 VCTX_MODE=local VCTX_LOCAL_HIGH_WATER=0.65
 export VCTX_STORAGE_ROOT="$RUN/trial/vctx"
 extension=()
+restrictions=()
 if [ "$ARM" = vctx ]; then
   extension=(-e "$RUN/trial/extension/node_modules/pi-vctx/src/index.ts")
 fi
+if [ "$ROLE" = worker3 ]; then
+  restrictions=(--exclude-tools read_ref)
+fi
 mkdir -m 700 "$RUN/trial/$ARM-$ROLE" &&
   "$PI_BIN" --provider basalt --model qwen4 --no-extensions \
-    --session-dir "$RUN/trial/$ARM-$ROLE" "${extension[@]}"
+    --session-dir "$RUN/trial/$ARM-$ROLE" "${extension[@]}" "${restrictions[@]}"
 ```
 
-In the vctx arm, verify that `read_ref` is available in permitted lanes, that
-restricted subagents without it are not folded, and that paging recovers
-known content after the high-water mark. Run the same retrieval probes via
-the normal Pi tools in vanilla. With all panes stopped, repeat preflight:
+In the vctx arm, verify that `read_ref` is available in the lead, worker1, and
+worker2 panes and that paging recovers known content after the high-water mark.
+Worker3 still loads vctx, but Pi excludes `read_ref` from its active tools.
+Drive worker3 past the same high-water mark and verify with `/vctx status`
+that its flush and ref counts stay at zero. Then run `/vctx flush` in worker3
+and verify it reports a skipped flush because `read_ref` is inactive. Use
+normal Pi tools for the retrieval probes in both vanilla and restricted
+worker3. With all panes stopped, repeat preflight:
 
 ```bash
 python3 scripts/vctx_eval.py preflight --endpoint "$ENDPOINT" \

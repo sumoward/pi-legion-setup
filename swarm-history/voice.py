@@ -250,7 +250,6 @@ def default_target():
     return avail[0] if avail else None
 
 def reset_lead():
-    # Pi's Ctrl-C clears the whole editor; Ctrl-U only deletes to line start.
     return dispatch("/new", "lead", clear_draft=True)
 
 
@@ -277,7 +276,7 @@ def dispatch(text, target=None, dry_run=False, *, clear_draft=False):
     if dest["backend"] == "herdr":
         try:
             if clear_draft:
-                _herdr_send_input(dest["pane_id"], "", keys=("ctrl+c",))
+                _herdr_send_input(dest["pane_id"], "", keys=("ctrl+a", "ctrl+k"))
             _herdr_send_input(dest["pane_id"], text)
         except (OSError, ValueError, RuntimeError) as e:
             raise RuntimeError(
@@ -292,7 +291,7 @@ def dispatch(text, target=None, dry_run=False, *, clear_draft=False):
                  text],
                 ["tmux", "send-keys", "-t", dest["pane_id"], "Enter"]]
         if clear_draft:
-            cmds.insert(0, ["tmux", "send-keys", "-t", dest["pane_id"], "C-c"])
+            cmds.insert(0, ["tmux", "send-keys", "-t", dest["pane_id"], "C-a", "C-k"])
     for cmd in cmds:
         proc = _run(cmd, timeout=60)
         if proc.returncode != 0:
@@ -441,7 +440,7 @@ async function send(dry){
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);
 $('new-project').onclick=async()=>{
-  if(!window.confirm('Start a new Pi conversation in the lead pane? This clears any draft in that pane. Make sure the lead is at the Pi prompt. Workers stay unchanged.'))return;
+  if(!window.confirm('Start a new Pi conversation in the lead pane? This clears the current input line. Make sure the lead is at the Pi prompt and clear any multi-line draft first. Workers stay unchanged.'))return;
   $('confirm').className='';$('confirm').textContent='';
   say('Requesting a fresh lead context…',false,'sending');
   try{

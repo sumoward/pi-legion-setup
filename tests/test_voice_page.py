@@ -335,7 +335,7 @@ class ServerGuard(unittest.TestCase):
         send = connection.__enter__.return_value.sendall
         requests = [json.loads(call.args[0]) for call in send.call_args_list]
         self.assertEqual([(req['method'], req['params']) for req in requests], [
-            ('pane.send_input', {'pane_id': 'w3:p1', 'text': '', 'keys': ['ctrl+c']}),
+            ('pane.send_input', {'pane_id': 'w3:p1', 'text': '', 'keys': ['ctrl+a', 'ctrl+k']}),
             ('pane.send_input', {'pane_id': 'w3:p1', 'text': '/new', 'keys': ['enter']}),
         ])
 
@@ -347,7 +347,7 @@ class ServerGuard(unittest.TestCase):
         self.assertEqual((body['target'], body['pane_id']), ('lead', '%1'))
         send = [cmd for cmd in runner.calls if cmd[:2] == ['tmux', 'send-keys']]
         self.assertEqual(send, [
-            ['tmux', 'send-keys', '-t', '%1', 'C-c'],
+            ['tmux', 'send-keys', '-t', '%1', 'C-a', 'C-k'],
             ['tmux', 'send-keys', '-t', '%1', '-l', '--', '/new'],
             ['tmux', 'send-keys', '-t', '%1', 'Enter'],
         ])
@@ -359,7 +359,7 @@ class ServerGuard(unittest.TestCase):
             status, body = self.post(self.serve('127.0.0.1'), '/api/voice/new-project')
         self.assertEqual(status, 400)
         self.assertIn('could not clear draft', body['error'])
-        send.assert_called_once_with('w3:p1', '', keys=('ctrl+c',))
+        send.assert_called_once_with('w3:p1', '', keys=('ctrl+a', 'ctrl+k'))
 
     def test_new_project_refuses_remote_requests_and_missing_lead(self):
         runner = FakeRunner(herdr_panes=json.dumps({'result': {'panes': []}}))

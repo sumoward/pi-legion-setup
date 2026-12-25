@@ -1,0 +1,19 @@
+{
+  "package": "pi-vctx",
+  "version": "0.4.0",
+  "license": "MIT",
+  "high_water_flush_pct": 65,
+  "archive_dir": "~/.pi/agent/vctx",
+  "archive_file_mode": "0600",
+  "archive_dir_mode": "0700",
+  "local_hosts": ["localhost", "127.0.0.1", "::1"],
+  "forbidden_env": {"VCTX_ENGINE": "2"},
+  "skip_restricted_subagents": true,
+  "adoption_gate": {
+    "min_billed_token_reduction_pct": 20.0,
+    "min_stall_time_reduction_pct": 25.0,
+    "min_retrieval_success_pct": 95.0,
+    "max_completion_regression_pct": 0.0,
+    "require_zero_safety_failures": true
+  }
+}

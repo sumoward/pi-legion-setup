@@ -2,11 +2,73 @@
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+import wave
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+POWERSHELL = shutil.which("pwsh") or shutil.which("powershell.exe")
+
+
+class TestAudioGeneratorTest(unittest.TestCase):
+    def test_wav_generator_writes_valid_stereo_pcm_without_overwriting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "test clip.wav"
+            command = [ROOT / "create-test-audio.sh", output]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with wave.open(str(output), "rb") as wav:
+                self.assertEqual(wav.getparams()[:5], (2, 2, 44100, 44100 * 600, "NONE"))
+                first = wav.readframes(12)
+                left, right = struct.unpack_from("<hh", first, 4 * 10)
+                self.assertGreater(left, 0)
+                self.assertEqual(left, -right)
+                wav.setpos(wav.getnframes() - 1)
+                self.assertEqual(len(wav.readframes(2)), 4)
+                self.assertEqual(output.stat().st_size, 44 + wav.getnframes() * 4)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            with wave.open(str(output), "rb") as wav:
+                self.assertEqual(wav.readframes(12), first)
+
+
+@unittest.skipUnless(POWERSHELL, "PowerShell is not installed")
+class WindowsSetupLauncherTest(unittest.TestCase):
+    def test_step_05_status_controls_setup_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            shutil.copyfile(ROOT / "RUN-ALL.ps1", root / "RUN-ALL.ps1")
+            scripts = root / "scripts"
+            (scripts / "lib").mkdir(parents=True)
+            (scripts / "lib/Common.ps1").write_text("""
+function Refresh-SessionPath {}
+function Write-StepHeader {}
+function Write-CheckResult {}
+function Test-WslUbuntuInstalled { $true }
+function Test-WslUbuntuInitialized { $true }
+function Get-WslUbuntuName { 'Ubuntu' }
+function Invoke-WslBash { $global:LASTEXITCODE = 0 }
+function py.exe { $global:LASTEXITCODE = 0 }
+""")
+            (scripts / "config_backup.py").touch()
+            for name in ("01-check", "03-wsl-pi-tmux-ssh", "04-tmux-launcher"):
+                (scripts / f"{name}.ps1").write_text("exit 0\n")
+            (scripts / "05-verify.ps1").write_text(
+                'Write-Host "Verification fixture ran"\nexit ([int]$env:VERIFY_EXIT)\n'
+            )
+            for verify_exit, skip, expected_exit in ((0, False, 0), (1, False, 1), (1, True, 0)):
+                with self.subTest(verify_exit=verify_exit, skip=skip):
+                    command = [POWERSHELL, "-NoProfile", "-File", root / "RUN-ALL.ps1"]
+                    if skip:
+                        command.append("-SkipVerify")
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=15,
+                                            env=dict(os.environ, VERIFY_EXIT=str(verify_exit)))
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, expected_exit, output)
+                    self.assertEqual("Verification fixture ran" in output, not skip, output)
+                    self.assertEqual("All steps finished!" in output, expected_exit == 0, output)
 
 
 class HerdrLauncherTest(unittest.TestCase):

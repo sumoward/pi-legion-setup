@@ -163,6 +163,6 @@ Save as `HERDR-MONITOR.sh`, make executable, and run with interval in minutes.
 - **Version**: 1.0  
 - **Last Updated**: 2026-12-19  
 - **Review Status**: Worker2 ready for commit  
-- **Related**: `HERDR-TRIAL-PLAN.md` (original plan), `/OVERNIGHT-LOG.md` (host verification)
+- **Related**: `HERDR-TRIAL-PLAN.md` (original plan), [overnight build log](archive/OVERNIGHT-LOG.md) (host verification)
 
 ---

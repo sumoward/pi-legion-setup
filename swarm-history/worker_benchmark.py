@@ -60,11 +60,11 @@ def call_once(base_url, model, n, timeout=180):
 
 
 def benchmark(base_url, model, concurrencies=(2, 3, 4), rounds=2,
-              caller=call_once):
+              caller=call_once, *, clock=time.monotonic):
     results = []
     for concurrency in concurrencies:
         calls = []
-        started = time.monotonic()
+        started = clock()
         for round_no in range(rounds):
             with concurrent.futures.ThreadPoolExecutor(
                     max_workers=concurrency) as pool:
@@ -72,7 +72,7 @@ def benchmark(base_url, model, concurrencies=(2, 3, 4), rounds=2,
                     lambda n: caller(base_url, model, n),
                     range(round_no * concurrency,
                           (round_no + 1) * concurrency)))
-        wall = time.monotonic() - started
+        wall = clock() - started
         latencies = [c["latencySec"] for c in calls]
         tokens = sum(c["tokens"] or 0 for c in calls)
         results.append({

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { join, extname } from "node:path";
 import { WhisperProcessor, type WhisperTranscriptResult } from "./whisper-processor.js";
 import { HashDedupeQueue } from "./hash-dedupe-queue.js";
+import { OutputFormatter } from "./output-formatter.js";
 
 export interface BatchResult {
   processedFiles: number;
@@ -32,8 +33,12 @@ export class BatchProcessor {
   async processWatchDirectories(): Promise<BatchResult> {
     const result: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
     const batchHashes = new Set<string>();
+    const outputFiles: { directory: string; name: string; transcript: WhisperTranscriptResult }[] = [];
     await fs.mkdir(this.outputDirectory, { recursive: true });
-    for (const dir of this.watchDirectories) {
+    for (const [index, dir] of this.watchDirectories.entries()) {
+      const directory = this.watchDirectories.length > 1
+        ? join(this.outputDirectory, `watch-${index + 1}`)
+        : this.outputDirectory;
       let entries: string[];
       try { entries = await fs.readdir(dir); }
       catch { continue; }
@@ -51,7 +56,12 @@ export class BatchProcessor {
         result.processedFiles++;
         result.totalDuration += transcript.duration;
         result.transcripts.push(transcript);
+        outputFiles.push({ directory, name, transcript });
       }
+    }
+    for (const { directory, name, transcript } of outputFiles) {
+      const outputs = OutputFormatter.generateAll(transcript.text, directory, transcript.wordTimestamps);
+      await OutputFormatter.saveOutputs(outputs, directory, name);
     }
     if (this.dedupe) {
       for (const transcript of result.transcripts) {

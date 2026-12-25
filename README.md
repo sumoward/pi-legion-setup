@@ -132,12 +132,15 @@ orchestrator backs up existing allowlisted configs into each user's private
 
 ## Native Linux Setup
 
-I also run this natively on Linux, with no Windows or WSL involved:
+I also run this natively on Linux, with no Windows or WSL involved. This
+quickstart uses Ollama. Prerequisites: a reviewed Ollama release running
+locally, Bash, Git, tmux, curl, Node.js 22.19.0 or newer, npm, Python 3,
+Bubblewrap (`bwrap`), `socat`, and `jq`.
 
 ```bash
 bash linux/setup.sh --check
 bash linux/setup.sh
-~/pi-swarm.sh start
+PI_LOCAL_PROFILE=ollama ~/pi-swarm.sh start
 ```
 
 See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
@@ -219,9 +222,10 @@ Environment overrides supported across scripts:
 - **[Backend profile and Free Mode runbook](docs/BACKEND-PROFILE-RUNBOOK.md)** — Switch Basalt/Ollama, verify isolated Pi, and restore Whisper on rollback.
 - **[Legion acceptance and upgrade](docs/LEGION-HARDENING-RUNBOOK.md)** — Fresh setup, config backup/restore, migration + re-benchmark, and evidence to collect.
 - **[Supply-chain and security audit](docs/SUPPLY-CHAIN.md)** — What is pinned, what Muse must verify on the host, and settings for Brian.
-- **[Mistral 5 Nano/Flash API tier plan (plan only)](docs/MISTRAL-API-TIER-PLAN.md)** — Proposed future cloud tier, caps, eval gate, and required Brian approvals; not implemented or enabled.
+- **[Mistral 5 Nano/Flash API tier runbook](docs/MISTRAL-API-TIER-RUNBOOK.md)** — Opt-in tier tooling is implemented in [`scripts/mistral_tier.py`](scripts/mistral_tier.py) and tested against a loopback mock. It is not enabled by default; live setup and paid evaluation require Brian's approval.
 - **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
 - **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
+- **[Historical trial logs](docs/archive/README.md)** — December Legion, Herdr, and Basalt trial records, not current setup instructions.
 
 Treat [`docs/wiki/`](docs/wiki/) as the source of truth if the published wiki lags. Publishing is a separate maintainer step; preview with `scripts/sync-wiki.ps1 -DryRun`.
 

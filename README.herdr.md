@@ -1,9 +1,12 @@
 # Herdr v0.9.5 Installation
 
-This page records the trial installation. The repository does not bundle the
-binary; place the verified v0.9.5 executable at `bin/herdr` before launching.
-See [the deployment record](docs/BASALT-DEFAULT-2026-12-20.md) for the handover
-status. Current Legion state is unverified.
+The checked-in swarm and installer use tmux and do not install Herdr.
+To use the optional Herdr launcher, place a verified executable at
+`bin/herdr` before launching. The [trial report](docs/README.herdr.md)
+records the 2026-12-19 installation in a dedicated worktree, not in every
+checkout. The [deployment record](docs/BASALT-DEFAULT-2026-12-20.md) reports
+that the Legion later adopted Herdr with tmux retained for rollback.
+Current Legion state is unverified.
 
 ## Trial Files
 
@@ -11,7 +14,7 @@ status. Current Legion state is unverified.
 |------|------|
 | herdr binary | `bin/herdr` |
 | Launcher script | `bin/herdr-launch.sh` |
-| Documentation | `SOAK_TEST.md`, `README.herdr.md` |
+| Documentation | [Archived soak test](docs/archive/SOAK_TEST.md) |
 
 ## Binary Verification
 
@@ -70,6 +73,7 @@ This uses only the worktree directory (isolated environment), no permission issu
 
 ## Soak Test Note
 
-The 30-minute soak test requires an interactive terminal session where herdr can render its multi-pane view-wall interface. The binary is installed and ready; launch it from a proper terminal to begin monitoring.
+Use an interactive terminal for the view wall. The December trial completed
+its soak test; see the [archived results](docs/archive/SOAK_TEST.md).
 
 ---

@@ -1,8 +1,8 @@
 # Qwen4-35B-A3B
 
-Qwen's first Qwen4 release, on the Qwen4-Exp architecture (`qwen4exp`, the one [Flash-Next](qwen38-flash-next.md) runs) at its own
+Qwen's first Qwen4 release, on the Qwen4-Exp architecture (`qwen4exp`, the one [Flash-Next](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen38-flash-next.md) runs) at its own
 widths. Runs on one Blackwell GPU with the same command as any model: `basalt serve PACK`. What it supports next to the others:
-[models](index.md). Rounding and quality: [precision](../precision/qwen4-35b-a3b.md).
+[models](https://github.com/jesdga95/basalt/blob/main/docs/models/index.md). Rounding and quality: [precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md).
 
 ## Pack
 
@@ -10,25 +10,25 @@ One `.basalt` file, built from the official BF16 checkpoint ([Qwen/Qwen4-35B-A3B
 and RadixArk's DFlash 2 drafter:
 
 - Download: [Hugging Face](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (official Jesdga pack source; NO OFFICIAL SHA256 hash published).
-- For cards with room for it (a 96 GB card holds every expert): `Qwen4-35B-A3B-MXFP8.basalt` in the same repository, MXFP8 experts and Q8_0 dense projections, closer to BF16 (KLD 0.0390 against 0.0711) and slower ([precision](../precision/qwen4-35b-a3b.md#8-bit-packs-on-one-ruler)).
-- Build it: [model file](../model-file/qwen4-35b-a3b.md).
+- For cards with room for it (a 96 GB card holds every expert): `Qwen4-35B-A3B-MXFP8.basalt` in the same repository, MXFP8 experts and Q8_0 dense projections, closer to BF16 (KLD 0.0390 against 0.0711) and slower ([precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md#8-bit-packs-on-one-ruler)).
+- Build it: [model file](https://github.com/jesdga95/basalt/blob/main/docs/model-file/qwen4-35b-a3b.md).
 
 Routed experts are NVFP4, rounded against statistics of the inputs each expert sees (weighted scales with error feedback); the
 dense projections are int8 rows with one FP32 scale each, and the decode windows' output head an int8 copy of the same kind; the
 hyper-connections are read as FP8 rows (E4M3, one BF16 scale each); the n-gram table is IQ4_NL, which is most of the file and is read from the
 SSD (or from RAM with `--ple-io ram`); the vision tower, the MTP drafter with its draft vocabulary and the DFlash 2 drafter are
-inside. Every stage and its quality cost: [precision](../precision/qwen4-35b-a3b.md).
+inside. Every stage and its quality cost: [precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md).
 
 Other sources convert with `convert.py --checkpoint`: RadixArk's NVFP4 checkpoint
 ([RadixArk/Qwen4-35B-A3B-NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4), calibrated expert scales) keeps its expert codes
 and scales, and Qwen's FP8 checkpoint ([Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), block FP8 experts)
 is dequantized and rounded to NVFP4 once.
 
-EXL3 packs are converted locally from ExLlamaV3's EXL3 quants and not published: [model file](../model-file/qwen4-35b-a3b.md#qwen4-35b-a3b-exl3-pack), [precision](../precision/exl3.md).
+EXL3 packs are converted locally from ExLlamaV3's EXL3 quants and not published: [model file](https://github.com/jesdga95/basalt/blob/main/docs/model-file/qwen4-35b-a3b.md#qwen4-35b-a3b-exl3-pack), [precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/exl3.md).
 
 ### Community STQ packs
 
-STQ-Trellis (`PAIR1`, `experts.layout` v8) packs quantize each routed expert individually between 1.50 and 4.00 bpw directly from BF16 while keeping the published pack's `dense_i8`, `head_i8`, `hc_fp8`, `IQ4_NL` PLE, DFlash 2, MTP and vision tower. Published on [Hugging Face](https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt) ([precision](../precision/qwen4-35b-a3b.md#stq-packs)):
+STQ-Trellis (`PAIR1`, `experts.layout` v8) packs quantize each routed expert individually between 1.50 and 4.00 bpw directly from BF16 while keeping the published pack's `dense_i8`, `head_i8`, `hc_fp8`, `IQ4_NL` PLE, DFlash 2, MTP and vision tower. Published on [Hugging Face](https://huggingface.co/florian862-art/Qwen4-35B-A3B-STQ-Basalt) ([precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md#stq-packs)):
 
 | Pack | Routed experts avg bpw | Experts VRAM | File size | Target GPU tier |
 |---|---:|---:|---:|---|
@@ -78,7 +78,7 @@ frames a second; `--video-max-tokens` sets another budget, up to 262,144. Qwen's
 
 ## Settings
 
-Given on the command line or in a config file ([configuration](../configuration/index.md)):
+Given on the command line or in a config file ([configuration](https://github.com/jesdga95/basalt/blob/main/docs/configuration/index.md)):
 
 | Setting | What it does here |
 | --- | --- |
@@ -104,15 +104,15 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 - **Context:** `--max-context`, default 8,192, up to 1,048,576. `--kv` default `fp16`; `int8` (recommended) or `nvfp4`. At 1,048,576 cells every expert stays in VRAM with `--kv nvfp4` (RTX 5090, NVFP4 pack).
   `--kv-resident N` keeps N cells in VRAM and the rest in pinned RAM ([KV cache formats](#kv-cache-formats)).
 - **Slots:** one request runs at a time unless `--max-running N` asks for up to 64, each slot's cells and recurrent state
-  from the KV pool ([running](../running.md#concurrent-requests)). Requests beyond the slots queue
+  from the KV pool ([running](https://github.com/jesdga95/basalt/blob/main/docs/running.md#concurrent-requests)). Requests beyond the slots queue
   and are admitted as the pool has room. `--kv-pool N` or `full` holds that much of the pool's KV from the end of the start.
 - **Several cards:** the engine is Flash-Next's, so `gpu-mode peer` (experts and prompt layers over up to 4 cards) and `split`
   (up to 8) take the same flags as there. A peer also takes the experts the elastic KV pushes off the
   main card: its room past the experts the main card lacks holds copies of the main card's coldest experts, so a long context's KV does not
-  move those experts to the CPU ([GPUs](../configuration/gpus.md#peer-mode)). The DFlash 2 drafter runs beside a peer and
+  move those experts to the CPU ([GPUs](https://github.com/jesdga95/basalt/blob/main/docs/configuration/gpus.md#peer-mode)). The DFlash 2 drafter runs beside a peer and
   with a layer split as on one card (on a split it sits on the main card and reads the tapped layers over mapped host memory). The server's
   `gpu-mode pool` runs one single-card engine per card, each needing room for the model and its KV cache, with `--max-running`
-  per card ([GPUs](../configuration/gpus.md#request-pooling)).
+  per card ([GPUs](https://github.com/jesdga95/basalt/blob/main/docs/configuration/gpus.md#request-pooling)).
 
 On two 16 GiB RTX 5070 Ti cards at 250 W each, the stock NVFP4 pack on v0.7.2 read a 519,647-token cold prompt at
 13,389 tok/s when the worker logged `do not fit CUDA1's slots; read on CUDA0`. With more expert slots on the peer,
@@ -190,9 +190,9 @@ much faster than the MTP on structured output (nearly every draft kept, over 7 t
 Decode windows run the experts on the card with 16-bit activations on the tensor-core tiles, with or without experts spilled,
 and a peer card runs its experts on the same tiles. The experts the CPU computes, and the main card's share beside a peer or
 a layer split while experts spill, read 8-bit activations (q8_1, one scale per 32 values), which measures the same on quality
-suite v2 ([precision](../precision/qwen4-35b-a3b.md#activations)). Prompt reads of 1,024 tokens or more run them as
+suite v2 ([precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md#activations)). Prompt reads of 1,024 tokens or more run them as
 FP4 products. With experts spilled, batched output is not bitwise the solo output: a row's expert can run on the card in a
-wide window and on the CPU alone ([continuous batching](../architecture/continuous.md)).
+wide window and on the CPU alone ([continuous batching](https://github.com/jesdga95/basalt/blob/main/docs/architecture/continuous.md)).
 
 RTX 5090 at 400 W, `--kv int8`, `--ple-io ram`, `--max-context 262144`, one request at a time (`bench.sh`, the second of two runs).
 Decode, tok/s:
@@ -218,7 +218,7 @@ Concurrent structured-output requests of 4096 tokens each (DFlash 2, `--max-cont
 
 ### KV cache formats
 
-`--kv nvfp4` (E2M1 codes, an E4M3 scale per 16 values, Hadamard-rotated) runs on the tensor-core attention for verify and batch windows, so it takes batch windows and all 64 slots (`tools/batch_identity.py` holds at 2, 16 and 64 slots). It is opt-in: about +0.004 to +0.008 KLD against int8 on quality suite v2 ([precision](../precision/qwen4-35b-a3b.md#kv-cache)). RTX 5090, Qwen4-35B-A3B NVFP4 pack, tok/s as int8 then NVFP4:
+`--kv nvfp4` (E2M1 codes, an E4M3 scale per 16 values, Hadamard-rotated) runs on the tensor-core attention for verify and batch windows, so it takes batch windows and all 64 slots (`tools/batch_identity.py` holds at 2, 16 and 64 slots). It is opt-in: about +0.004 to +0.008 KLD against int8 on quality suite v2 ([precision](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md#kv-cache)). RTX 5090, Qwen4-35B-A3B NVFP4 pack, tok/s as int8 then NVFP4:
 
 | Test | int8 | nvfp4 |
 | --- | ---: | ---: |

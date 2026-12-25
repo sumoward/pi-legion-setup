@@ -1,5 +1,12 @@
 # Basalt Resume Benchmark - Worker2 Documentation Notes
 
+Historical notes from the 2026-12-19 Basalt v0.9.0 trial, not current setup
+instructions. The release metadata, LICENSE files, package manifest and
+CUDA source paths below refer to the trial's Basalt artifacts or
+[upstream Basalt](https://github.com/jesdga95/basalt), not this checkout.
+For the current Pi Legion benchmark procedure, see the
+[Basalt benchmark runbook](docs/BASALT-BENCHMARK-RUNBOOK.md).
+
 ## Release.json Hash Verification ✅
 
 ### Status: CONFIRMED MATCH
@@ -74,15 +81,16 @@ sha256sum /path/to/basalt-*-LICENSE
 
 ### Official Basalt Pack Sources
 
-From [`basalt-windows-extract/basalt-v0.9.0-windows-x64/docs/models/qwen4-35b-a3b.md`](/home/sumow/code/basalt-windows-extract/basalt-v0.9.0-windows-x64/docs/models/qwen4-35b-a3b.md):
+The trial used documentation from the Basalt Windows release extract.
+See the [upstream Qwen4-35B-A3B model documentation](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md):
 
 #### Primary Pack Distribution
 - **Official Basalt pack**: [`Qwen4-35B-A3B-NVFP4.basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (downloadable to `models/` directory)
 - **MXFP8 variant**: `Qwen4-35B-A3B-MXFP8.basalt` (closer to BF16 with KLD 0.0390)
 
 #### Precision Documentation
-- Quality benchmarks and cost analysis: [`docs/precision/qwen4-35b-a3b.md`](/home/sumow/code/basalt-windows-extract/basalt-v0.9.0-windows-x64/docs/precision/qwen4-35b-a3b.md)
-- EXL3 pack info (not published, requires local conversion): [`docs/model-file/qwen4-35b-a3b.md`](/home/sumow/code/basalt-windows-extract/basalt-v0.9.0-windows-x64/docs/model-file/qwen4-35b-a3b.md)
+- Quality benchmarks and cost analysis: [upstream precision notes](https://github.com/jesdga95/basalt/blob/main/docs/precision/qwen4-35b-a3b.md)
+- EXL3 pack info (not published, requires local conversion): [upstream model-file notes](https://github.com/jesdga95/basalt/blob/main/docs/model-file/qwen4-35b-a3b.md)
 
 ### Community STQ Packs (florian862-art Repository)
 
@@ -148,18 +156,18 @@ bin/basalt serve Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt --kv nvfp4 \
 | LICENSE normalized | ✅ Content verified + LF format | Both files are MIT License (Jesús Gulfo 2026), Windows CRLF → unified to LF |
 | STQ pack gate | ✅ Passed with official Jesdga hashes | jesdga/Qwen4-35B-A3B-Basalt published on Hugging Face; florian862-art community repos verify independently |
 
-### 🔧 Remaining Tasks for Next Release (Post-Merge)
+### Follow-ups proposed during the trial
 
 1. **cuBLAS fix**: Update CUDA kernel launch parameters for Blackwell/RTX 5090 compatibility
    - Current issue: Some kernels use legacy cuBLASLt API; migrate to v3+ interface
-   - File locations: `src/kernel/lower.cu`, `src/kernel/draft_v2.cu`
+   - Basalt source paths cited in the trial: `src/kernel/lower.cu`, `src/kernel/draft_v2.cu` (not present here or on upstream `main`).
    
-2. **uv sync for dependencies**: Ensure all Python packages pinned in `pyproject.toml` resolve cleanly
+2. **uv sync for dependencies**: Ensure all Python packages pinned in [Basalt's `pyproject.toml`](https://github.com/jesdga95/basalt/blob/main/pyproject.toml) resolve cleanly
    - Command: `uv sync --frozen --check` after merging
    - Expected result: Zero dependency warnings, reproducible builds
 
 3. **STQ pack verification**: Add hash check to release notes for florian862-art downloads
-   - Document: Download SHA256 for each STQ variant in `PROMPT7-SUMMARY.md`
+   - Document: Download SHA256 for each STQ variant in the [Prompt 7 summary](docs/archive/PROMPT7-SUMMARY.md)
    - Include note: "Verify these hashes against florian862-art GitHub releases before use"
 
 ### Merge Recommendation for Brian

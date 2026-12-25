@@ -53,6 +53,25 @@ jobs:
 
           exit "$fail"
 
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          $files = @(git -c core.quotepath=false ls-files -- '*.ps1')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = $false
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            $path = Join-Path -Path (Get-Location) -ChildPath $file
+            [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
+            foreach ($errorDetail in $errors) {
+              Write-Error -ErrorAction Continue "${file}:$($errorDetail.Extent.StartLineNumber): $($errorDetail.Message)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Output "[PASS] Parsed $($files.Count) tracked PowerShell scripts."
+
       - name: Setup Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -138,13 +157,15 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          npm --prefix meeting-recorder run typecheck
           npm test
           npm run test:meeting
           npm run test:python
 
-      - name: Install, test & build pi-swarm-voice plugin
+      - name: Install, typecheck, test & build pi-swarm-voice plugin
         working-directory: plugins/pi-swarm-voice
         run: |
           bun install --frozen-lockfile
+          ../../node_modules/.bin/tsc --project tsconfig.json
           bun test
           bun run build

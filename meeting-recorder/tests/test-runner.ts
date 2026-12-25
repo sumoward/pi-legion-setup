@@ -4,12 +4,15 @@ import assert from "node:assert";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
+import { createServer } from "node:http";
 import { WhisperProcessor } from "../src/whisper-processor.js";
 import { OutputFormatter } from "../src/output-formatter.js";
 import { BatchProcessor, isAudioFile } from "../src/batch-processor.js";
 import { ActionItemExtractor } from "../src/action-item-extractor.js";
 import { HashDedupeQueue } from "../src/hash-dedupe-queue.js";
-import { MeetingRecorderSystem } from "../src/index.js";
+import { MeetingRecorderSystem, processTranscriptForOutput, runConsentFlow } from "../src/index.js";
+import { ConsentDialog } from "../src/consent-dialog.js";
 import { testDedupeBeforeWhisper } from "./dedupe-before-whisper.test.js";
 
 let passed = 0, failed = 0;
@@ -21,6 +24,53 @@ async function test(name: string, fn: () => Promise<void> | void) {
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "p5-"));
 const audioPath = path.join(tmp, "clip.wav");
 await fs.writeFile(audioPath, Buffer.from([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 255, 254]));
+process.env.MEETING_TRANSCRIPTION_CONSENT = "yes";
+
+await test("consent requires explicit confirmation and denies blank, timeout, and EOF", async () => {
+  delete process.env.MEETING_TRANSCRIPTION_CONSENT;
+  try {
+    for (const [answer, expected] of [["yes\n", "yes"], ["n\n", ""], ["yesterday\n", ""], ["\n", ""], [null, ""]] as const) {
+      const input = Object.assign(new PassThrough(), { isTTY: true });
+      const output = new PassThrough();
+      const dialog = new ConsentDialog(input, output);
+      const result = dialog.waitForConfirmation("Allow this upload?", 20);
+      if (answer !== null) input.end(answer);
+      assert.match(output.read()?.toString() ?? "", /Allow this upload\? \[y\/N\]/);
+      assert.equal(await result, expected);
+      input.destroy();
+      output.destroy();
+    }
+    const eof = Object.assign(new PassThrough(), { isTTY: true });
+    const result = new ConsentDialog(eof, new PassThrough()).waitForConfirmation();
+    eof.end();
+    assert.equal(await result, "");
+    await assert.rejects(runConsentFlow(new ConsentDialog(new PassThrough())), /Transcription consent is required/);
+  } finally {
+    process.env.MEETING_TRANSCRIPTION_CONSENT = "yes";
+  }
+});
+
+await test("unconsented batch and standalone requests never reach Whisper", async () => {
+  delete process.env.MEETING_TRANSCRIPTION_CONSENT;
+  try {
+    let uploads = 0;
+    const whisper = new WhisperProcessor({
+      consentDialog: new ConsentDialog(new PassThrough()),
+      fetchFn: async () => { uploads++; return Response.json({ text: "speech" }); },
+    });
+    await assert.rejects(whisper.processFile(audioPath), /Transcription consent is required/);
+    const dir = path.join(tmp, "unconsented");
+    await fs.mkdir(dir);
+    await fs.copyFile(audioPath, path.join(dir, "clip.wav"));
+    const outputDirectory = path.join(tmp, "unconsented-out");
+    const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory, whisper });
+    await assert.rejects(batch.processWatchDirectories(), /Transcription consent is required/);
+    assert.equal(uploads, 0);
+    assert.deepEqual(await fs.readdir(outputDirectory), []);
+  } finally {
+    process.env.MEETING_TRANSCRIPTION_CONSENT = "yes";
+  }
+});
 
 await test("Whisper POST is binary FormData with exact fields", async () => {
   let seenUrl = "", seenForm: any = null;
@@ -44,8 +94,41 @@ await test("Whisper POST is binary FormData with exact fields", async () => {
   assert.equal(result.text, "hello world");
   assert.deepEqual(result.wordTimestamps.map((w) => w.word), ["hello", "world"]);
   assert.match(result.hash, /^[0-9a-f]{32}$/);
+  const markdown = await processTranscriptForOutput(audioPath, result, new OutputFormatter(), tmp);
+  assert.match(markdown, /0\.10s–0\.50s/);
+  assert.equal(await fs.readFile(path.join(tmp, "clip.wav.md"), "utf8"), markdown);
+  await assert.rejects(processTranscriptForOutput(audioPath, result, new OutputFormatter(), audioPath), /ENOTDIR/);
 });
 
+await test("Whisper uses the configured model and refuses an endpoint redirect", async () => {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    request.setEncoding("utf8");
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      requests.push(`${request.url}: ${body.includes("configured-model")}`);
+      response.writeHead(307, { Location: "/redirected" }).end();
+    });
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const previousUrl = process.env.WHISPER_URL;
+  const previousModel = process.env.MEETING_WHISPER_MODEL;
+  try {
+    assert.ok(address && typeof address !== "string");
+    process.env.WHISPER_URL = `http://127.0.0.1:${address.port}/whisper`;
+    process.env.MEETING_WHISPER_MODEL = "configured-model";
+    const whisper = new WhisperProcessor({ timeoutMs: 1000 });
+    await assert.rejects(whisper.processFile(audioPath), /Whisper request.*failed/);
+    assert.deepEqual(requests, ["/whisper: true"]);
+  } finally {
+    if (previousUrl === undefined) delete process.env.WHISPER_URL; else process.env.WHISPER_URL = previousUrl;
+    if (previousModel === undefined) delete process.env.MEETING_WHISPER_MODEL; else process.env.MEETING_WHISPER_MODEL = previousModel;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 await test("Whisper HTTP error throws, no simulation fallback", async () => {
   const fetchFn = (async () => new Response("boom", { status: 500 })) as typeof fetch;
   await assert.rejects(() => new WhisperProcessor({ fetchFn }).processFile(audioPath), /HTTP 500/);
@@ -81,11 +164,32 @@ await test("batch dedupes identical hashes", async () => {
   await fs.writeFile(path.join(dir, "a.wav"), Buffer.from([1, 2, 3]));
   await fs.writeFile(path.join(dir, "b.wav"), Buffer.from([1, 2, 3]));
   await fs.writeFile(path.join(dir, "c.txt"), "ignore");
-  const fetchFn = (async () => new Response(JSON.stringify({ text: "x", duration: 1, words: [], segments: [] }), { status: 200 })) as typeof fetch;
-  const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory: path.join(tmp, "out"), whisper: new WhisperProcessor({ fetchFn }) });
+  const fetchFn = (async () => Response.json({ text: "x", duration: 1, words: [{ word: "x", start: 0.2, end: 0.4 }] })) as typeof fetch;
+  const outputDirectory = path.join(tmp, "out");
+  const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory, whisper: new WhisperProcessor({ fetchFn }) });
   const result = await batch.processWatchDirectories();
   assert.equal(result.processedFiles, 1);
   assert.equal(result.skippedDuplicates, 1);
+  assert.deepEqual((await fs.readdir(outputDirectory)).sort(), ["a.wav.md", "a.wav.srt", "a.wav.txt"]);
+  assert.match(await fs.readFile(path.join(outputDirectory, "a.wav.md"), "utf8"), /0\.20s–0\.40s/);
+  assert.match(await fs.readFile(path.join(outputDirectory, "a.wav.srt"), "utf8"), /00:00:00,200 --> 00:00:00,400/);
+  assert.equal(await fs.readFile(path.join(outputDirectory, "a.wav.txt"), "utf8"), "x\n");
+});
+
+await test("batch outputs do not overwrite equal filenames from different folders", async () => {
+  const directories = [path.join(tmp, "watch-a"), path.join(tmp, "watch-b")];
+  for (const [index, dir] of directories.entries()) {
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, "same.wav"), `clip ${index}`);
+  }
+  const whisper = new WhisperProcessor({ fetchFn: async (_url, init) => {
+    const file = (init?.body as FormData).get("file") as File;
+    return Response.json({ text: await file.text() });
+  } });
+  const outputDirectory = path.join(tmp, "separate-out");
+  await new BatchProcessor({ watchDirectories: directories, outputDirectory, whisper }).processWatchDirectories();
+  assert.equal(await fs.readFile(path.join(outputDirectory, "watch-1/same.wav.txt"), "utf8"), "clip 0\n");
+  assert.equal(await fs.readFile(path.join(outputDirectory, "watch-2/same.wav.txt"), "utf8"), "clip 1\n");
 });
 
 await test("recorder batch handles empty folders and filters non-audio before transcription", async () => {
@@ -134,6 +238,7 @@ await test("a failed batch does not mark unreturned transcripts as duplicates on
   const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory: path.join(tmp, "retry-out"), whisper });
 
   await assert.rejects(() => batch.processWatchDirectories(), /HTTP 503/);
+  assert.deepEqual(await fs.readdir(path.join(tmp, "retry-out")), []);
   fail = false;
   const retry = await batch.processWatchDirectories();
   assert.deepEqual(retry.transcripts.map(({ text }) => text), ["a.wav", "b.wav"]);

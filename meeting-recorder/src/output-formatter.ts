@@ -50,9 +50,12 @@ export class OutputFormatter {
     return `# Transcript\n\n${text.trim()}\n\n## Word timestamps\n\n${lines}\n`;
   }
 
-  static async saveOutputs(results: FormatterResult, outputPath: string): Promise<void> {
+  static async saveOutputs(
+    results: FormatterResult,
+    outputPath: string,
+    base = basename(outputPath).replace(/\.[^.]+$/, "") || "transcript",
+  ): Promise<void> {
     await fs.mkdir(outputPath, { recursive: true });
-    const base = basename(outputPath).replace(/\.[^.]+$/, "") || "transcript";
     await fs.writeFile(join(outputPath, `${base}.srt`), results.srt);
     await fs.writeFile(join(outputPath, `${base}.md`), results.markdown);
     await fs.writeFile(join(outputPath, `${base}.txt`), results.text);

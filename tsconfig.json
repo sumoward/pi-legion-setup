@@ -14,6 +14,6 @@
       "@tests/*": ["./tests/*"]
     }
   },
-  "include": ["meeting-recorder/**/*.ts", "tests/**/*.ts", "config/**/*.test.ts"],
+  "include": ["meeting-recorder/**/*.ts", "tests/**/*.ts", "config/**/*.test.ts", "extensions/**/*.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

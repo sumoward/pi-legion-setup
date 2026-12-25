@@ -79,12 +79,18 @@ esac
 """)
         self.stub("git", """
 printf 'git %s\n' "$*" >> "$CALLS"
+if [[ "$1" == clone ]]; then
+  mkdir -p "$3/.git"
+  printf '%s\n' "$2" > "$3/.git/origin"
+  exit 0
+fi
 case "$3" in
+  config) cat "$2/.git/origin" ;;
   symbolic-ref) echo origin/main ;;
   status) ;;
 esac
 """)
-        self.stub("worktree", 'printf "%s\\n" "$2"')
+        self.stub("worktree", 'printf "worktree %s\\n" "$*" >> "$CALLS"; printf "%s\\n" "$4"')
         self.calls = self.home / "calls"
         self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], CALLS=str(self.calls),
                         PI_LOCAL_RUNNER=str(self.runner), PI_WORKTREE_HELPER=str(self.bin / "worktree"),
@@ -144,8 +150,84 @@ esac
         self.assertEqual(sum("ollama --system-prompt-file" in line for line in commands.splitlines()), 3)
 
     def test_github_host_git_and_headless_runner_have_separate_paths(self):
+        checkout = self.code / "owner/fixture/.git"
+        checkout.mkdir(parents=True)
+        (checkout / "origin").write_text("git@github.com:Owner/Fixture.git\n")
         result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="mock-dispatch")
         self.assertEqual(result.returncode, 0, result.stderr)
         commands = self.calls.read_text()
         self.assertLess(commands.index("runner basalt --check"), commands.index(" fetch origin"))
         self.assertLess(commands.index(" fetch origin"), commands.index("runner basalt --headless"))
+
+    def test_github_clones_same_basename_under_each_owner(self):
+        for owner in ("first", "second"):
+            with self.subTest(owner=owner):
+                result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="same-task",
+                                     PI_TARGET_REPO=f"{owner}/fixture")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                checkout = self.code / owner / "fixture"
+                self.assertIn(f"worktree create --github-repo {owner}/fixture {checkout} same-task origin/main",
+                              self.calls.read_text())
+                self.assertEqual((checkout / ".git/origin").read_text().strip(),
+                                 f"https://github.com/{owner}/fixture.git")
+        self.assertFalse((self.repo / ".git/origin").exists())
+
+    def test_github_rejects_wrong_or_missing_origin_without_fetching(self):
+        checkout = self.code / "owner/fixture/.git"
+        checkout.mkdir(parents=True)
+        for origin in ("", "https://github.com/another/fixture.git"):
+            with self.subTest(origin=origin):
+                self.calls.unlink(missing_ok=True)
+                (checkout / "origin").write_text(origin)
+                result = self.launch("pi-github-dispatch.sh")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Checkout origin does not match owner/fixture", result.stderr)
+                self.assertNotIn(" fetch ", self.calls.read_text())
+                self.assertNotIn(" set-url ", self.calls.read_text())
+                self.assertNotIn("--headless", self.calls.read_text())
+                self.assertEqual((checkout / "origin").read_text(), origin)
+
+
+class GithubWorktreeTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.code = Path(directory.name)
+        self.repos = [self.code / owner / "fixture" for owner in ("first", "second")]
+        self.env = dict(os.environ, PI_CODE_DIR=str(self.code),
+                        PI_WT_BASE=str(self.code / ".worktrees"))
+        for repo in self.repos:
+            repo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+            subprocess.run(["git", "-C", repo, "-c", "user.name=Test",
+                            "-c", "user.email=test@example.com", "commit", "-qm", "seed", "--allow-empty"],
+                           check=True)
+
+    def worktree(self, command, identity, repo):
+        return subprocess.run(["bash", ROOT / "wsl/pi-worktree.sh", command,
+                               "--github-repo", identity, repo, "same-task"],
+                              capture_output=True, text=True, env=self.env, timeout=10)
+
+    def test_worktree_namespaces_and_reuses_same_task_by_owner(self):
+        for repo in self.repos:
+            with self.subTest(repo=repo):
+                identity = f"{repo.parent.name}/fixture"
+                path = self.code / ".worktrees/.github" / identity / "same-task"
+                for _ in range(2):
+                    result = self.worktree("create", identity, repo)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), str(path))
+                result = self.worktree("remove", identity, repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(path.exists())
+
+    def test_wrong_repository_cannot_reuse_or_remove_existing_worktree(self):
+        result = self.worktree("create", "first/fixture", self.repos[0])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = Path(result.stdout.strip())
+        for command in ("create", "remove"):
+            with self.subTest(command=command):
+                result = self.worktree(command, "first/fixture", self.repos[1])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Worktree does not belong", result.stderr)
+                self.assertTrue(path.is_dir())

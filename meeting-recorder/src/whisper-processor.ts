@@ -5,9 +5,11 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import crypto from "node:crypto";
+import { defaultConfig } from "./config.js";
+import { ConsentDialog, requireTranscriptionConsent } from "./consent-dialog.js";
 
 export const WHISPER_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
-export const WHISPER_MODEL = "large-v3";
+export const WHISPER_MODEL = defaultConfig.whisperModel;
 
 export interface WordTimestamp { word: string; start: number; end: number }
 export interface WhisperSegment { start: number; end: number; text?: string; words?: WordTimestamp[] }
@@ -30,11 +32,16 @@ export class WhisperProcessor {
   private url: string;
   private timeoutMs: number;
   private fetchFn: FetchFn;
+  private model: string;
+  private consent: Promise<void> | undefined;
+  private consentDialog?: ConsentDialog;
 
-  constructor(options: { url?: string; timeoutMs?: number; fetchFn?: FetchFn } = {}) {
+  constructor(options: { url?: string; timeoutMs?: number; fetchFn?: FetchFn; consentDialog?: ConsentDialog } = {}) {
     this.url = options.url ?? process.env.WHISPER_URL ?? WHISPER_URL;
     this.timeoutMs = options.timeoutMs ?? Number(process.env.WHISPER_TIMEOUT_MS ?? 600_000);
     this.fetchFn = options.fetchFn ?? fetch;
+    this.model = process.env.MEETING_WHISPER_MODEL || WHISPER_MODEL;
+    this.consentDialog = options.consentDialog;
   }
 
   async processFile(filePath: string): Promise<WhisperTranscriptResult> {
@@ -50,9 +57,10 @@ export class WhisperProcessor {
   }
 
   async processBuffer(fileBuffer: Buffer<ArrayBuffer>, filename: string, hash: string): Promise<WhisperTranscriptResult> {
+    await (this.consent ??= requireTranscriptionConsent(this.consentDialog));
     const form = new FormData();
     form.append("file", new Blob([fileBuffer]), filename);
-    form.append("model", WHISPER_MODEL);
+    form.append("model", this.model);
     form.append("response_format", "verbose_json");
     form.append("timestamp_granularities[]", "word");
 
@@ -61,6 +69,7 @@ export class WhisperProcessor {
       response = await this.fetchFn(this.url, {
         method: "POST",
         body: form,
+        redirect: "error",
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {

@@ -16,11 +16,11 @@
     - **`worker2`** reviews & writes docs in real git worktree `~/code/.worktrees/<repo>/<task>-worker2` (branch `pi/<task>-worker2`).
     - **`shell`** runs raw bash tests, linters, and `git diff`.
   - **Window 1 (`pi:ops`)**: Live 5-second ops summary (panes, Ollama VRAM, `.swarm/*.json` states).
-  - **Background Queue Supervisor**: `supervisor/pi-supervisor.sh` + `pi-supervisor.timer` executes queued JSON tasks headlessly (`pi --no-session -p`) with `PI_MAX_PARALLEL=2`, timeouts, and `claimed/ -> done/ | failed/` lifecycle.
-- **Model Routing & Safety**:
-  - **Hybrid Mode**: `fallback/builder` (`moonshot/kimi-k3.1-pro` -> `ollama/qwen3.8:27b` -> `ollama/qwen3.5:9b`, 30m cooldown) on `lead`/`worker2`, `ollama/qwen3.5:9b` on `worker1`, shared **`$0.50`/task** budget cap enforced by `damage-control.ts` across `.swarm/<task>.json`.
-  - **Free Mode**: `mode=free`, `budget=0`, `PI_FREE_MODE=1` — shares warm `ollama/qwen3.5:9b` (~6.1 GB VRAM) across parallel panes at **`$0.00`** with hard cloud blocking (`free-mode.ts`).
-  - `MOONSHOT_API_KEY` stays strictly in Windows User env and forwards via `WSLENV=MOONSHOT_API_KEY` (with `/run/WSL/*_interop` auto-discovery).
+  - **Background Queue Supervisor**: `supervisor/pi-supervisor.sh` + `pi-supervisor.timer` executes queued JSON tasks headlessly through the isolated local runner.
+- **Model Routing**: Select the resident local backend with `-LocalProfile basalt`
+  (default) or `-LocalProfile ollama`. The isolated runner does not fall back
+  to a cloud provider. See the [backend profile runbook](BACKEND-PROFILE-RUNBOOK.md)
+  for switching, readiness checks, and rollback.
 
 ---
 
@@ -47,9 +47,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm job-init `
   -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 `
   -Purpose "Build CLI tool with unit tests and README"
 
-#    Hybrid Mode ($0.50 cap; positional shorthand via dispatch):
-powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm dispatch ~/code/my-project feat-cli "Build CLI tool"
-
 # 5. Delegate subtasks directly to @pi_role panes (updates .swarm/<task>.json atomically)
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role worker1 -TaskId "feat-cli" `
   -Prompt "Implement cli.py and unit tests in wt1, run unittest, and commit to pi/feat-cli-worker1."
@@ -72,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm approve-merge -TaskId
 
 # 9. Queue a headless background task for pi-supervisor.sh
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm queue `
-  -Repo "~/code/my-project" -TaskId "refactor-parser" -Mode free -Model "ollama/qwen3.5:9b" `
+  -Repo "~/code/my-project" -TaskId "refactor-parser" -LocalProfile basalt `
   -Purpose "Refactor CSV parser" -Prompt "Refactor CSV parser cleanly and add edge-case unit tests." `
   -AcceptanceCriteria @("All existing tests pass", "New edge-case tests added")
 

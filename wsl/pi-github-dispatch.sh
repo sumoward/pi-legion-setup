@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pi-github-dispatch.sh — Headless GitHub Actions -> WSL2 Pi Swarm task runner
 # Invoked by the WSL2 self-hosted runner (.github/workflows/pi-swarm-dispatch.yml).
-# Clones/updates target repo on WSL ext4 (~/code/, backward-compatible with ~/repos/),
+# Clones/updates the target repo on WSL ext4 (~/code/<owner>/<repo>),
 # creates an isolated git worktree (branch pi/<task-id>), executes Pi, commits changes
 # on the feature branch, opens a DRAFT PR, and reports back.
 # NEVER pushes to main/master, NEVER merges PRs, NEVER writes secrets to disk or logs.
@@ -13,7 +13,12 @@ export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 TARGET_REPO="${PI_TARGET_REPO:-${GITHUB_REPOSITORY:-}}"
 RAW_TASK_ID="${PI_TASK_ID:-dispatch-$(date +%Y%m%d-%H%M%S)}"
 PROFILE="${PI_LOCAL_PROFILE:-basalt}"
-LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")/pi_local.py}"
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")"
+LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$SCRIPT_DIR/pi_local.py}"
+WORKTREE_HELPER="${PI_WORKTREE_HELPER:-$SCRIPT_DIR/pi-worktree.sh}"
+if [[ ! -f "$WORKTREE_HELPER" && -z "${PI_WORKTREE_HELPER:-}" ]]; then
+  WORKTREE_HELPER="$HOME/pi-worktree.sh"
+fi
 if [[ ! -f "$LOCAL_RUNNER" && -z "${PI_LOCAL_RUNNER:-}" ]]; then
   LOCAL_RUNNER="$HOME/.local/share/pi-swarm/wsl/pi_local.py"
 fi
@@ -34,6 +39,12 @@ if [[ -z "$TARGET_REPO" || ! "$TARGET_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$
   echo "[ERROR] Invalid or missing PI_TARGET_REPO: '$TARGET_REPO' (expected owner/repo)." >&2
   exit 1
 fi
+REPO_KEY="${TARGET_REPO,,}"
+case "/$REPO_KEY/" in
+  */./*|*/../*)
+    echo "[ERROR] Invalid PI_TARGET_REPO: expected owner/repo, not a path." >&2
+    exit 1 ;;
+esac
 
 if [[ -z "$PROMPT" ]]; then
   echo "[ERROR] PI_PROMPT is empty." >&2
@@ -61,18 +72,9 @@ TASK_ID="$(sanitize_id "$RAW_TASK_ID")"
 if [[ -z "$TASK_ID" ]]; then
   TASK_ID="dispatch-$(date +%Y%m%d-%H%M%S)"
 fi
-REPO_NAME="${TARGET_REPO##*/}"
+REPO_DIR="$CODE_DIR/$REPO_KEY"
 LOG_DIR="${PI_LOG_DIR:-$HOME/pi-logs}"
-mkdir -p "$CODE_DIR" "$LOG_DIR"
-
-# Canonical workspace is ~/code/<repo>, with backward-compatible fallback to existing ~/repos/<repo>
-if [[ -d "$CODE_DIR/$REPO_NAME/.git" ]]; then
-  REPO_DIR="$CODE_DIR/$REPO_NAME"
-elif [[ -d "$HOME/repos/$REPO_NAME/.git" ]]; then
-  REPO_DIR="$HOME/repos/$REPO_NAME"
-else
-  REPO_DIR="$CODE_DIR/$REPO_NAME"
-fi
+mkdir -p "$(dirname "$REPO_DIR")" "$LOG_DIR"
 
 LOG_FILE="$LOG_DIR/gh-${TASK_ID}-$(date +%Y%m%d-%H%M%S).log"
 
@@ -142,16 +144,32 @@ echo "Work Dir    : $REPO_DIR"
 echo "Log File    : $LOG_FILE"
 
 # Clone or refresh repository on WSL ext4 (clean HTTPS origin URL — never embeds tokens)
-if [[ ! -d "$REPO_DIR/.git" ]]; then
+verify_origin() {
+  local origin
+  origin="$(git -C "$REPO_DIR" config --local --get-all remote.origin.url 2>/dev/null)" || origin=""
+  origin="${origin,,}"
+  case "${origin%.git}" in
+    "https://github.com/$REPO_KEY"|"git@github.com:$REPO_KEY"|"ssh://git@github.com/$REPO_KEY") return 0 ;;
+  esac
+  echo "[ERROR] Checkout origin does not match $TARGET_REPO: $REPO_DIR" >&2
+  return 1
+}
+
+if [[ ! -e "$REPO_DIR" && ! -L "$REPO_DIR" ]]; then
   echo "[DISPATCH] Cloning $TARGET_REPO into $REPO_DIR..."
   if command -v gh >/dev/null 2>&1 && [[ -n "${GH_TOKEN:-}" ]]; then
     gh repo clone "$TARGET_REPO" "$REPO_DIR"
   else
     git clone "https://github.com/${TARGET_REPO}.git" "$REPO_DIR"
   fi
+  verify_origin
 else
+  if [[ ! -d "$REPO_DIR/.git" ]]; then
+    echo "[ERROR] Dispatch path is not a repository checkout: $REPO_DIR" >&2
+    exit 1
+  fi
+  verify_origin
   echo "[DISPATCH] Fetching latest origin for $REPO_DIR..."
-  git -C "$REPO_DIR" remote set-url origin "https://github.com/${TARGET_REPO}.git" 2>/dev/null || true
   git -C "$REPO_DIR" fetch origin --prune
 fi
 
@@ -162,7 +180,7 @@ if [[ -z "$BASE_BRANCH" ]]; then
 fi
 
 # Create isolated git worktree + branch pi/<task-id>
-WT_DIR="$("${PI_WORKTREE_HELPER:-$HOME/pi-worktree.sh}" create "$REPO_DIR" "$TASK_ID" "origin/$BASE_BRANCH")"
+WT_DIR="$(bash "$WORKTREE_HELPER" create --github-repo "$REPO_KEY" "$REPO_DIR" "$TASK_ID" "origin/$BASE_BRANCH")"
 BRANCH="pi/$TASK_ID"
 echo "[DISPATCH] Worktree ready: $WT_DIR (branch: $BRANCH, base: $BASE_BRANCH)"
 

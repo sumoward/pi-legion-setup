@@ -1,10 +1,15 @@
-# HERDR Trial Documentation — FINAL STATUS
+# Herdr Trial Documentation — 2026-12-19
 
-**Current Status**: ADOPTEE — TRIAL PASSED (flight to production)  
-**Server Running Since**: Operational past 70+ minutes, beyond original 30-min target  
-**Soak Test**: ✅ PASSED with 40+ minute margin beyond target  
-**Kill-Switch**: ✅ PROVEN via server.stop test completed successfully  
-**Markers**: Full validation captured in evidence files  
+This is a historical trial record. The binary was installed in the trial
+worktree, not by the stock installer. See the [launcher guide](../README.herdr.md)
+for checkout requirements and the [Legion handover](BASALT-DEFAULT-2026-12-20.md)
+for the later adoption report. Current host state is unverified.
+
+- **Trial Verdict**: ADOPTEE — TRIAL PASSED (flight to production)
+- **Trial Runtime**: Operational past 70+ minutes, beyond original 30-min target
+- **Soak Test**: ✅ PASSED with 40+ minute margin beyond target
+- **Kill-Switch**: ✅ PROVEN via server.stop test completed successfully
+- **Markers**: Full validation captured in evidence files
 
 ---
 
@@ -22,6 +27,9 @@
 ---
 
 ## Evidence Files in `docs/`
+
+See also the archived [soak test](archive/SOAK_TEST.md),
+[completion report](archive/TRIAL_COMPLETE.md), and [trial evidence](archive/herdr-trial-evidence.txt).
 
 ```
 docs/

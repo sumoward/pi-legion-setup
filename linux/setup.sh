@@ -19,7 +19,7 @@ pinned_pi_installed(){
     [ "$("$PI_PREFIX/bin/pi" --version 2>/dev/null)" = "$PI_VERSION" ]
 }
 missing=()
-for c in git tmux curl node npm bwrap socat; do need "$c" || missing+=("$c"); done
+for c in git tmux curl node npm bwrap socat jq; do need "$c" || missing+=("$c"); done
 if ! need python3; then
   say "Missing: python3 (required for the pre-setup configuration backup). Install it before setup."
   exit 1
@@ -31,15 +31,15 @@ if [ "${#missing[@]}" -gt 0 ]; then
   say "Missing: ${missing[*]}"
   if [ "$CHECK" = 1 ]; then say "Check only: nothing installed."; exit 1; fi
   if [ "$YES" != 1 ]; then read -r -p "Install missing packages with sudo? [y/N] " r; [ "$r" = y ] || [ "$r" = Y ] || exit 1; fi
-  if need apt-get; then sudo apt-get update && sudo apt-get install -y git tmux curl nodejs npm bubblewrap socat
-  elif need dnf; then sudo dnf install -y git tmux curl nodejs npm bubblewrap socat
-  elif need pacman; then sudo pacman -Sy --noconfirm git tmux curl nodejs npm bubblewrap socat
-  else echo "No apt/dnf/pacman found; install git tmux curl node npm python3 bubblewrap socat manually." >&2; exit 1; fi
+  if need apt-get; then sudo apt-get update && sudo apt-get install -y git tmux curl nodejs npm bubblewrap socat jq
+  elif need dnf; then sudo dnf install -y git tmux curl nodejs npm bubblewrap socat jq
+  elif need pacman; then sudo pacman -Sy --noconfirm git tmux curl nodejs npm bubblewrap socat jq
+  else echo "No apt/dnf/pacman found; install git tmux curl node npm python3 bubblewrap socat jq manually." >&2; exit 1; fi
 fi
 say "git: $(git --version)"; say "tmux: $(tmux -V)"; say "node: $(node --version)"
 if [ "$SKIP_OLLAMA" != 1 ] && ! curl -fsS --max-time 3 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   say "Ollama is not reachable at 127.0.0.1:11434. Provision the reviewed release separately, or use --skip-ollama."
-  [ "$CHECK" = 1 ] || exit 1
+  exit 1
 fi
 if [ "$CHECK" = 1 ]; then
   pinned_pi_installed && say "pi: $PI_VERSION in $PI_PREFIX" ||

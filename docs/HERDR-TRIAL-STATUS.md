@@ -271,7 +271,7 @@ Report results to Brian after trial completion (or early abort):
   - `HERDR-TRIAL-DOCS.md` (execution guide)
   - `HERDR-PANE-VISIBILITY-TEST.sh` (test script)
   - `HERDR-NOTIFICATION-TEMPLATES.md` (monitoring templates)
-  - `/OVERNIGHT-LOG.md` (host verification snapshot)
+  - [Overnight build log](archive/OVERNIGHT-LOG.md) (host verification snapshot)
 
 ---
 

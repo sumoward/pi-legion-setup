@@ -8,7 +8,7 @@
 
 ## Changes Made
 
-### ✅ BENCHMARK-README.md Cleanup
+### ✅ [BENCHMARK-README.md](../../BENCHMARK-README.md) Cleanup
 - **Removed duplicate sections** starting at line 145 (original duplicate content spanning lines 145-177)
 - **Preserved key findings:**
   - release.json hash verification (8132d74...)
@@ -17,7 +17,7 @@
 - **Updated merge recommendation** to: 🟢 APPROVE FOR MERGE
 - **Added remaining tasks:** cuBLAS fix, uv sync follow-up
 
-### ✅ PROMPT7-SUMMARY.md Updated
+### ✅ [PROMPT7-SUMMARY.md](PROMPT7-SUMMARY.md) Updated
 - **Final status**: All pass criteria met
 - **Caveats resolved**: Hash notation, LICENSE normalization, STQ pack verification documented
 - **Merge recommendation**: 🟢 APPROVE FOR MERGE with issue tracking for cuBLAS/uv tasks

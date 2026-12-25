@@ -87,6 +87,7 @@ fi
 case "$3" in
   config) cat "$2/.git/origin" ;;
   symbolic-ref) echo origin/main ;;
+  show-ref) exit 1 ;;
   status) ;;
 esac
 """)
@@ -171,6 +172,52 @@ esac
                 self.assertEqual((checkout / ".git/origin").read_text().strip(),
                                  f"https://github.com/{owner}/fixture.git")
         self.assertFalse((self.repo / ".git/origin").exists())
+
+    def test_github_resumes_published_task_and_never_overwrites_local_work(self):
+        (self.bin / "git").unlink()
+        origin = self.home / "origin"
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True, stderr=subprocess.PIPE).strip()
+
+        git("init", "-q", "-b", "main", origin)
+
+        def commit(repo, message):
+            git("-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                "commit", "-qm", message, "--allow-empty")
+            return git("-C", repo, "rev-parse", "HEAD")
+
+        commit(origin, "default branch")
+        git("-C", origin, "switch", "-qc", "pi/same-task")
+        first = commit(origin, "published task commit")
+        git("-C", origin, "switch", "-q", "main")
+        env = dict(PI_TASK_ID="same-task", PI_WORKTREE_HELPER=str(ROOT / "wsl/pi-worktree.sh"),
+                   PI_WT_BASE=str(self.code / ".worktrees"), GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0=f"url.{origin}.insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/owner/fixture.git")
+        worktree = self.code / ".worktrees/.github/owner/fixture/same-task"
+        result = self.launch("pi-github-dispatch.sh", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git("-C", worktree, "rev-parse", "HEAD"), first)
+
+        git("-C", origin, "switch", "-q", "pi/same-task")
+        second = commit(origin, "new published task commit")
+        result = self.launch("pi-github-dispatch.sh", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git("-C", worktree, "rev-parse", "HEAD"), second)
+
+        local = commit(worktree, "unpublished local work")
+        result = self.launch("pi-github-dispatch.sh", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git("-C", worktree, "rev-parse", "HEAD"), local)
+
+        commit(origin, "divergent published task commit")
+        self.calls.unlink()
+        result = self.launch("pi-github-dispatch.sh", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local task work was preserved", result.stderr)
+        self.assertEqual(git("-C", worktree, "rev-parse", "HEAD"), local)
+        self.assertNotIn("--headless", self.calls.read_text())
 
     def test_github_rejects_wrong_or_missing_origin_without_fetching(self):
         checkout = self.code / "owner/fixture/.git"

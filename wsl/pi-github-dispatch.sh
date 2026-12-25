@@ -63,7 +63,14 @@ if [[ "$TARGET_REPO" != "$DISPATCH_REPO" && "$OPEN_DRAFT_PR" == "true" && "${PI_
 fi
 
 sanitize_id() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//'
+  local cleaned base
+  cleaned="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
+  if [[ "$cleaned" =~ ^(.+)-(worker[123])$ ]]; then
+    base="$(printf '%s' "${BASH_REMATCH[1]}" | cut -c1-31 | sed -E 's/-+$//')"
+    printf '%s-%s\n' "${base:-task}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$cleaned" | cut -c1-40 | sed -E 's/-+$//'
+  fi
 }
 
 python3 "$LOCAL_RUNNER" "$PROFILE" --check
@@ -179,9 +186,28 @@ if [[ -z "$BASE_BRANCH" ]]; then
   BASE_BRANCH="$(git -C "$REPO_DIR" symbolic-ref --short HEAD 2>/dev/null || echo main)"
 fi
 
-# Create isolated git worktree + branch pi/<task-id>
-WT_DIR="$(bash "$WORKTREE_HELPER" create --github-repo "$REPO_KEY" "$REPO_DIR" "$TASK_ID" "origin/$BASE_BRANCH")"
 BRANCH="pi/$TASK_ID"
+REMOTE_TASK="refs/remotes/origin/$BRANCH"
+START_REF="origin/$BASE_BRANCH"
+if git -C "$REPO_DIR" show-ref --verify --quiet "$REMOTE_TASK"; then
+  START_REF="$REMOTE_TASK"
+fi
+
+# Create isolated git worktree + branch pi/<task-id>
+WT_DIR="$(bash "$WORKTREE_HELPER" create --github-repo "$REPO_KEY" "$REPO_DIR" "$TASK_ID" "$START_REF")"
+if [[ "$START_REF" == "$REMOTE_TASK" ]]; then
+  if [[ "$(git -C "$WT_DIR" symbolic-ref --quiet HEAD)" != "refs/heads/$BRANCH" ]]; then
+    echo "[ERROR] Task worktree is not on $BRANCH: $WT_DIR" >&2
+    exit 1
+  fi
+  if ! git -C "$WT_DIR" merge-base --is-ancestor "$REMOTE_TASK" HEAD; then
+    if [[ -n "$(git -C "$WT_DIR" status --porcelain)" ]] ||
+       ! git -C "$WT_DIR" merge --ff-only "$REMOTE_TASK"; then
+      echo "[ERROR] Cannot fast-forward $BRANCH to origin; local task work was preserved." >&2
+      exit 1
+    fi
+  fi
+fi
 echo "[DISPATCH] Worktree ready: $WT_DIR (branch: $BRANCH, base: $BASE_BRANCH)"
 
 # Host Git operations are separate from the isolated Pi process.

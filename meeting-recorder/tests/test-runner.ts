@@ -104,6 +104,44 @@ await test("a later recorder scan requires fresh consent for a new recording", a
   }
 });
 
+await test("batch consent names each recording and saves approved outputs before stopping on denial", async () => {
+  delete process.env.MEETING_TRANSCRIPTION_CONSENT;
+  try {
+    const dir = path.join(tmp, "consent-partial");
+    const outputDirectory = path.join(tmp, "consent-partial-out");
+    await fs.mkdir(dir);
+    const approved = "a approved.wav";
+    const declined = "b declined\u202eclip.wav";
+    await fs.writeFile(path.join(dir, approved), "first recording");
+    await fs.writeFile(path.join(dir, declined), "second recording");
+    const prompts: string[] = [];
+    const consentDialog = new ConsentDialog();
+    consentDialog.waitForConfirmation = async (prompt = "") => {
+      prompts.push(prompt);
+      return prompts.length === 1 ? "yes" : "";
+    };
+    const uploads: string[] = [];
+    const whisper = new WhisperProcessor({
+      consentDialog,
+      fetchFn: async (_url, init) => {
+        uploads.push(((init?.body as FormData).get("file") as File).name);
+        return Response.json({ text: "approved speech" });
+      },
+    });
+    const batch = new BatchProcessor({ watchDirectories: [dir], outputDirectory, whisper });
+    await assert.rejects(batch.processWatchDirectories(), /Transcription consent is required/);
+    assert.deepEqual(prompts, [
+      'Do all participants consent to transcription of "a approved.wav"?',
+      'Do all participants consent to transcription of "b declined\\u{202e}clip.wav"?',
+    ]);
+    assert.deepEqual(uploads, [approved]);
+    assert.deepEqual((await fs.readdir(outputDirectory)).sort(), [`${approved}.md`, `${approved}.srt`, `${approved}.txt`]);
+    assert.equal(await fs.readFile(path.join(outputDirectory, `${approved}.txt`), "utf8"), "approved speech\n");
+  } finally {
+    process.env.MEETING_TRANSCRIPTION_CONSENT = "yes";
+  }
+});
+
 await test("Whisper POST is binary FormData with exact fields", async () => {
   let seenUrl = "", seenForm: any = null;
   const fetchFn = (async (url: any, init: any) => {

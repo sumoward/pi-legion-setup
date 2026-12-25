@@ -56,7 +56,7 @@ export class WhisperProcessor {
   }
 
   async processBuffer(fileBuffer: Buffer<ArrayBuffer>, filename: string, hash: string): Promise<WhisperTranscriptResult> {
-    await requireTranscriptionConsent(this.consentDialog);
+    await requireTranscriptionConsent(this.consentDialog, filename);
     const form = new FormData();
     form.append("file", new Blob([fileBuffer]), filename);
     form.append("model", this.model);

@@ -23,9 +23,18 @@ export class ConsentDialog {
   }
 }
 
-export async function requireTranscriptionConsent(dialog = new ConsentDialog()): Promise<void> {
+export class TranscriptionConsentError extends Error {
+  constructor() {
+    super("Transcription consent is required. For already consented audio in non-interactive runs, set MEETING_TRANSCRIPTION_CONSENT=yes.");
+  }
+}
+
+export async function requireTranscriptionConsent(dialog = new ConsentDialog(), filename?: string): Promise<void> {
   if (process.env.MEETING_TRANSCRIPTION_CONSENT === "yes") return;
-  if (await dialog.waitForConfirmation() !== "yes") {
-    throw new Error("Transcription consent is required. For already consented audio in non-interactive runs, set MEETING_TRANSCRIPTION_CONSENT=yes.");
+  const name = filename === undefined ? undefined : JSON.stringify(filename)
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  const prompt = name === undefined ? undefined : `Do all participants consent to transcription of ${name}?`;
+  if (await dialog.waitForConfirmation(prompt) !== "yes") {
+    throw new TranscriptionConsentError();
   }
 }

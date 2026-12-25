@@ -3,6 +3,7 @@ import { join, extname } from "node:path";
 import { WhisperProcessor, type WhisperTranscriptResult } from "./whisper-processor.js";
 import { HashDedupeQueue } from "./hash-dedupe-queue.js";
 import { OutputFormatter } from "./output-formatter.js";
+import { TranscriptionConsentError } from "./consent-dialog.js";
 
 export interface BatchResult {
   processedFiles: number;
@@ -12,6 +13,7 @@ export interface BatchResult {
 }
 
 const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac", ".wma", ".webm"]);
+type PendingOutput = { directory: string; name: string; transcript: WhisperTranscriptResult };
 
 export function isAudioFile(name: string): boolean {
   return AUDIO_EXTENSIONS.has(extname(name).toLowerCase());
@@ -33,7 +35,7 @@ export class BatchProcessor {
   async processWatchDirectories(): Promise<BatchResult> {
     const result: BatchResult = { processedFiles: 0, skippedDuplicates: 0, totalDuration: 0, transcripts: [] };
     const batchHashes = new Set<string>();
-    const outputFiles: { directory: string; name: string; transcript: WhisperTranscriptResult }[] = [];
+    const outputFiles: PendingOutput[] = [];
     await fs.mkdir(this.outputDirectory, { recursive: true });
     for (const [index, dir] of this.watchDirectories.entries()) {
       const directory = this.watchDirectories.length > 1
@@ -51,7 +53,13 @@ export class BatchProcessor {
           result.skippedDuplicates++;
           continue;
         }
-        const transcript = await this.whisper.processBuffer(fileBuffer, name, hash);
+        let transcript: WhisperTranscriptResult;
+        try {
+          transcript = await this.whisper.processBuffer(fileBuffer, name, hash);
+        } catch (error) {
+          if (error instanceof TranscriptionConsentError) await this.saveTranscripts(outputFiles);
+          throw error;
+        }
         if (this.dedupe) batchHashes.add(hash);
         result.processedFiles++;
         result.totalDuration += transcript.duration;
@@ -59,16 +67,20 @@ export class BatchProcessor {
         outputFiles.push({ directory, name, transcript });
       }
     }
+    await this.saveTranscripts(outputFiles);
+    return result;
+  }
+
+  private async saveTranscripts(outputFiles: PendingOutput[]): Promise<void> {
     for (const { directory, name, transcript } of outputFiles) {
       const outputs = OutputFormatter.generateAll(transcript.text, directory, transcript.wordTimestamps);
       await OutputFormatter.saveOutputs(outputs, directory, name);
     }
     if (this.dedupe) {
-      for (const transcript of result.transcripts) {
+      for (const { transcript } of outputFiles) {
         await this.dedupe.addAndCheck(transcript.text, transcript.hash);
       }
     }
-    return result;
   }
 
   async init(): Promise<void> {

@@ -9,9 +9,10 @@ No secrets in this file. All commands are exact copy-paste.
 - Script: C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1
 - Logs:   C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
 - What it starts/verifies idempotently (zero duplicate panes or windows):
-  1) Windows native Ollama (:11434) + preloads ONLY qwen3.5:9b (keep_alive=30m)
-  2) WSL2 Ubuntu ('sumow') + mirrored WSL -> Windows Ollama check
-  3) tmux session 'pi' (wall: lead/worker1/worker2/shell + ops) if absent;
+  1) One selected backend: Basalt/qwen4 (:8080) by default; Ollama/qwen3.5:9b
+     (:11434) only when explicitly selected with -BackendProfile ollama.
+  2) WSL2 Ubuntu ('sumow') probes that backend over mirrored loopback.
+  3) tmux session 'pi' (wall: lead, three workers, plain shell; separate ops) if absent;
      if already running, re-sources ~/.tmux.conf and re-tags @pi_role
   4) tmux extended-keys on + history-limit 10000 (~/.tmux.conf)
   5) WSL sshd status + ~/.ssh/authorized_keys key count
@@ -27,22 +28,27 @@ Wait ~30 seconds after logging into Windows, then run in PowerShell:
 Get-ScheduledTask -TaskName PiLegionAutostart | Select-Object TaskName, State
 Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
 
---- PowerShell (Verify Ollama :11434 + 9B-only warm) ---
-Invoke-RestMethod http://localhost:11434/api/ps | ConvertTo-Json -Depth 4
+--- PowerShell (Verify the configured backend, not both) ---
+# Default Basalt:
+Invoke-RestMethod http://127.0.0.1:8080/health
+# Only for the explicit Ollama rollback profile:
+Invoke-RestMethod http://127.0.0.1:11434/api/ps | ConvertTo-Json -Depth 4
 
 --- PowerShell (Verify WSL tmux pi wall+ops, @pi_role, extended-keys, NO duplicates) ---
 wsl -d Ubuntu -u sumow -e bash -lc 'tmux list-windows -t pi; tmux list-panes -s -t pi -F "#{window_name}.#{pane_index}(#{pane_id}) @pi_role=#{@pi_role} cmd=#{pane_current_command}"; tmux show-options -s extended-keys; ~/pi-swarm.sh status'
 
 Expected after reboot:
-- Exactly 2 tmux windows: wall (4 panes: lead, worker1, worker2, shell) and ops (1 pane)
+- A fresh default tmux session has wall (lead, worker1, worker2, worker3,
+  shell) and a separate ops window. PI_WORKER_COUNT=2 on fresh start keeps
+  the legacy four-pane wall. Autostart does not resize an existing wall.
 - extended-keys on
-- Ollama OK with qwen3.5:9b warm (~6.1 GB VRAM)
-- Opening Pi Swarm Voice -> Refresh Wall -> spoken "Swarm status good. 5 panes active."
+- The selected backend is healthy; the log records preload/readiness.
 
 ========================================================================
-3. SLEEP / WAKE RECOVERY (IF WSL OR OLLAMA PAUSED AFTER SLEEP)
+3. SLEEP / WAKE RECOVERY (IF WSL OR THE SELECTED BACKEND PAUSED)
 ========================================================================
-Run the idempotent autostart script manually (safe anytime; never kills tmux):
+Run autostart with the configured profile (Basalt below; add
+-BackendProfile ollama only for the Ollama rollback setup). It never kills tmux:
 
 --- PowerShell ---
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1

@@ -1,0 +1,5 @@
+{
+  "agents": ["devin", "gemini", "muse", "pi", "kimi"],
+  "warning_pct": 80,
+  "critical_pct": 95
+}

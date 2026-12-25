@@ -99,3 +99,7 @@ For a read-only diagnostic, run `swarm doctor run --json` in WSL or `scripts/swa
 
 - **Red `CAPTURE STALE`**: Snapshot age exceeded `max(120s, 2 × refresh)` or WSL/SSH connection dropped. Click **Refresh Wall** (or check `wsl -d Ubuntu -e bash -lc '~/pi-swarm.sh status'`).
 - **Amber `LEAD SOLO — NOT SPREAD`**: `lead` is active/high-context while `worker1` and `worker2` are idle at `0.0%`. Switch to **Swarm Task Mode** or tell `lead` to run `~/pi-swarm.sh delegate worker1 "..."`.
+
+## 10. Muse Cannot Record or GPU Whisper Is Unavailable
+
+Use the [standalone voice page](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VOICE-PAGE.md) outside the Muse frame, or use `Win+H` in the focused text box. While Basalt holds the GPU, the standalone page can use local CPU Whisper on port `8766`.

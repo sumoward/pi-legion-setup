@@ -6,7 +6,7 @@ This page describes structured job state, the legacy v2 format, interactive tmux
 
 ## 1. `.swarm/<task-id>.json` (Structured v3 State)
 
-Structured jobs store v3 state at `~/code/.swarm/<task-id>.json` with a repository mirror under `.swarm/`. `~/code/.swarm/ACTIVE` points to the active task. The v3 fields include:
+Structured jobs store v3 state at `~/code/.swarm/<task-id>.json` with a repository mirror under `.swarm/`. `~/code/.swarm/ACTIVE` points to the active task. The lead plans, and worker1 builds in the sole writable candidate worktree. After the operator commits and freezes it with `job-freeze`, worker2 and shell produce independent review and test receipts. Worker3 is interactive only. The v3 fields include:
 
 - `revision` and `handoffs`: per-revision records for `plan`, `build`, `review`, and `test`, with an owner, acknowledgement, outcome, and stage evidence.
 - `candidate`: the full frozen SHA, base commit, and base branch. Review and test receipts name the candidate, stage owner, log and exit status; test receipts also record the command arguments.
@@ -115,10 +115,11 @@ Pi updates terminal titles dynamically via OSC escape sequences, and `tiled` lay
 | `pi:wall` | `lead` | Plan, delegate, peek & write merge recommendation | `--exclude-tools write,edit`, `PI_LEAD_STRICT=1` (opt-out: `PI_LEAD_ALLOW_EDITS=1`) |
 | `pi:wall` | `worker1` | Primary code builder + unit tests (`wt1`) | Workspace boundary + `damage-control.ts` |
 | `pi:wall` | `worker2` | Reviewer & docs (`wt2`) | Workspace boundary + `damage-control.ts` |
+| `pi:wall` | `worker3` | Additional interactive builder | Workspace boundary + `damage-control.ts` |
 | `pi:wall` | `shell` | Raw bash test runner & `git diff` | Plain login bash (`PI_ROLE=shell`) |
 | `pi:ops` | `ops` | Live 5-second ops summary | Read-only status loop |
 
-Run `~/pi-swarm.sh tag-panes` at any time to verify or re-apply `@pi_role` tags across an existing session.
+The default wall has five panes; `ops` is a separate window. A fresh tmux start with `PI_WORKER_COUNT=2` omits `worker3`. Run `~/pi-swarm.sh tag-panes` to re-apply role tags across an existing session.
 
 ---
 

@@ -321,12 +321,45 @@ class ServerGuard(unittest.TestCase):
 
     def test_new_project_sends_new_only_to_lead(self):
         runner = FakeRunner()
-        with mock.patch.object(voice, '_run', runner), mock.patch.object(voice, '_herdr_send_input') as send:
+        connection = mock.MagicMock()
+        connection.__enter__.return_value.recv.return_value = b'{"result":{}}\n'
+        herdr_socket = mock.Mock(AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM)
+        herdr_socket.socket.return_value = connection
+        with mock.patch.object(voice, '_run', runner), mock.patch.object(
+            voice, '_herdr_socket_path', return_value='/fake/herdr.sock'
+        ), mock.patch.object(voice, 'socket', herdr_socket):
             status, body = self.post(self.serve('127.0.0.1'), '/api/voice/new-project',
                                      b'{"target":"worker3","text":"ignored"}')
         self.assertEqual(status, 200)
         self.assertEqual((body['target'], body['pane_id']), ('lead', 'w3:p1'))
-        send.assert_called_once_with('w3:p1', '/new')
+        send = connection.__enter__.return_value.sendall
+        requests = [json.loads(call.args[0]) for call in send.call_args_list]
+        self.assertEqual([(req['method'], req['params']) for req in requests], [
+            ('pane.send_input', {'pane_id': 'w3:p1', 'text': '', 'keys': ['ctrl+c']}),
+            ('pane.send_input', {'pane_id': 'w3:p1', 'text': '/new', 'keys': ['enter']}),
+        ])
+
+    def test_new_project_clears_tmux_draft_before_submitting_new(self):
+        runner = FakeRunner(herdr=False)
+        with mock.patch.object(voice, '_run', runner):
+            status, body = self.post(self.serve('127.0.0.1'), '/api/voice/new-project')
+        self.assertEqual(status, 200)
+        self.assertEqual((body['target'], body['pane_id']), ('lead', '%1'))
+        send = [cmd for cmd in runner.calls if cmd[:2] == ['tmux', 'send-keys']]
+        self.assertEqual(send, [
+            ['tmux', 'send-keys', '-t', '%1', 'C-c'],
+            ['tmux', 'send-keys', '-t', '%1', '-l', '--', '/new'],
+            ['tmux', 'send-keys', '-t', '%1', 'Enter'],
+        ])
+
+    def test_new_project_does_not_submit_if_clear_fails(self):
+        with mock.patch.object(voice, '_run', FakeRunner()), mock.patch.object(
+            voice, '_herdr_send_input', side_effect=RuntimeError('could not clear draft')
+        ) as send:
+            status, body = self.post(self.serve('127.0.0.1'), '/api/voice/new-project')
+        self.assertEqual(status, 400)
+        self.assertIn('could not clear draft', body['error'])
+        send.assert_called_once_with('w3:p1', '', keys=('ctrl+c',))
 
     def test_new_project_refuses_remote_requests_and_missing_lead(self):
         runner = FakeRunner(herdr_panes=json.dumps({'result': {'panes': []}}))
@@ -344,7 +377,7 @@ class ServerGuard(unittest.TestCase):
         port = self.serve('127.0.0.1')
         req = urllib.request.Request(f'http://127.0.0.1:{port}/api/voice/new-project',
                                      data=b'', method='POST')
-        with mock.patch.object(voice, 'dispatch') as send:
+        with mock.patch.object(voice, 'reset_lead') as send:
             with self.assertRaises(urllib.error.HTTPError) as error:
                 urllib.request.urlopen(req, timeout=5)
         self.assertEqual(error.exception.code, 415)

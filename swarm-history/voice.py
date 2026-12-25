@@ -133,12 +133,12 @@ def _herdr_socket_path():
     return os.path.join(base, "herdr.sock")
 
 
-def _herdr_send_input(pane_id, text):
+def _herdr_send_input(pane_id, text, *, keys=("enter",)):
     """Structured pane.send_input: text travels as a JSON field, never
     as a CLI argument, so standalone flags (--session, --remote) and
     leading hyphens reach the pane exactly as written."""
     req = {"id": "voice-dispatch", "method": "pane.send_input",
-           "params": {"pane_id": pane_id, "text": text, "keys": ["enter"]}}
+           "params": {"pane_id": pane_id, "text": text, "keys": list(keys)}}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(30)
         sock.connect(_herdr_socket_path())
@@ -149,7 +149,9 @@ def _herdr_send_input(pane_id, text):
             if not chunk:
                 break
             data += chunk
-    resp = json.loads(data.decode() or "{}")
+    if not data:
+        raise RuntimeError("Herdr closed the connection without a reply")
+    resp = json.loads(data.decode())
     if "error" in resp:
         raise RuntimeError(str(resp["error"])[:300])
     return resp
@@ -247,7 +249,12 @@ def default_target():
     if "lead" in avail: return "lead"
     return avail[0] if avail else None
 
-def dispatch(text, target=None, dry_run=False):
+def reset_lead():
+    # Pi's Ctrl-C clears the whole editor; Ctrl-U only deletes to line start.
+    return dispatch("/new", "lead", clear_draft=True)
+
+
+def dispatch(text, target=None, dry_run=False, *, clear_draft=False):
     """Send transcript to a swarm pane; dry_run resolves but sends nothing.
 
     Always reports the backend and pane that received (or would
@@ -269,6 +276,8 @@ def dispatch(text, target=None, dry_run=False):
                               f"({target})")}
     if dest["backend"] == "herdr":
         try:
+            if clear_draft:
+                _herdr_send_input(dest["pane_id"], "", keys=("ctrl+c",))
             _herdr_send_input(dest["pane_id"], text)
         except (OSError, ValueError, RuntimeError) as e:
             raise RuntimeError(
@@ -282,6 +291,8 @@ def dispatch(text, target=None, dry_run=False):
         cmds = [["tmux", "send-keys", "-t", dest["pane_id"], "-l", "--",
                  text],
                 ["tmux", "send-keys", "-t", dest["pane_id"], "Enter"]]
+        if clear_draft:
+            cmds.insert(0, ["tmux", "send-keys", "-t", dest["pane_id"], "C-c"])
     for cmd in cmds:
         proc = _run(cmd, timeout=60)
         if proc.returncode != 0:
@@ -430,7 +441,7 @@ async function send(dry){
 }
 $('send').onclick=()=>send(false);$('dry').onclick=()=>send(true);
 $('new-project').onclick=async()=>{
-  if(!window.confirm('Start a new Pi conversation in the lead pane? Workers stay unchanged.'))return;
+  if(!window.confirm('Start a new Pi conversation in the lead pane? This clears any draft in that pane. Make sure the lead is at the Pi prompt. Workers stay unchanged.'))return;
   $('confirm').className='';$('confirm').textContent='';
   say('Requesting a fresh lead context…',false,'sending');
   try{

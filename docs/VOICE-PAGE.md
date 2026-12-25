@@ -28,8 +28,9 @@ button resolves the destination without sending. Voice POST endpoints are loopba
 on a non-loopback bind they are refused (403), so dispatch is never
 unauthenticated off-loopback.
 
-**New Project** asks for confirmation, then sends Pi's `/new` command only
-to the lead pane, regardless of the selected dispatch target. The action
+With the lead at the Pi prompt, **New Project** asks for confirmation,
+clears any draft in that pane, then sends Pi's `/new` command only to the lead,
+regardless of the selected dispatch target. The action
 appears in the activity log; check the lead pane for the fresh conversation.
 Workers and the unsent transcript are unchanged.
 The larger transcript and scrollable activity panes sit side by side on

@@ -15,7 +15,9 @@ Meeting + batch transcription against the local Whisper service. No cloud, no au
    content-hash deduplication skips repeated clips before uploading to Whisper.
    When calling `MeetingRecorderSystem`, set `MEETING_HASH_DEDUPE_ENABLED=true` to enable
    deduplication. After successful transcription, each clip is written as
-   `<audio-filename>.md`, `.srt`, and `.txt` in the configured output directory. With
+   `<audio-filename>.md`, `.srt`, and `.txt` in the configured output directory. If
+   any file already exists, the new set gets a shared numeric suffix such as `.2`
+   before the output extension. With
    multiple watch folders, outputs are grouped in `watch-1`, `watch-2`, and so on.
    A failed transcription rejects the batch rather than reporting partial success.
    The standalone `processTranscriptForOutput` helper writes

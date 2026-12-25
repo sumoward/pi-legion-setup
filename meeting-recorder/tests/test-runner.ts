@@ -224,6 +224,30 @@ await test("batch outputs do not overwrite equal filenames from different folder
   assert.equal(await fs.readFile(path.join(outputDirectory, "watch-2/same.wav.txt"), "utf8"), "clip 1\n");
 });
 
+await test("batch preserves existing transcripts when a filename is reused", async () => {
+  const watch = path.join(tmp, "reused-name");
+  const outputDirectory = path.join(tmp, "reused-name-out");
+  await fs.mkdir(watch);
+  const clip = path.join(watch, "clip.wav");
+  await fs.copyFile(audioPath, clip);
+  let uploads = 0;
+  const whisper = new WhisperProcessor({ fetchFn: async () => Response.json({ text: `take ${++uploads}` }) });
+  const batch = new BatchProcessor({ watchDirectories: [watch], outputDirectory, whisper });
+  await batch.processWatchDirectories();
+  const extensions = ["srt", "md", "txt"];
+  const read = (suffix: string, extension: string) => fs.readFile(path.join(outputDirectory, `clip.wav${suffix}.${extension}`), "utf8");
+  const originals = await Promise.all(extensions.map((extension) => read("", extension)));
+  await fs.writeFile(path.join(outputDirectory, "clip.wav.2.md"), "existing partial output");
+  await fs.appendFile(clip, "new audio");
+  assert.equal((await batch.processWatchDirectories()).processedFiles, 1);
+  assert.deepEqual(await Promise.all(extensions.map((extension) => read("", extension))), originals);
+  assert.equal(await read(".2", "md"), "existing partial output");
+  assert.deepEqual((await fs.readdir(outputDirectory)).sort(), [
+    "clip.wav.2.md", "clip.wav.3.md", "clip.wav.3.srt", "clip.wav.3.txt", "clip.wav.md", "clip.wav.srt", "clip.wav.txt",
+  ]);
+  for (const extension of extensions) assert.match(await read(".3", extension), /take 2/);
+});
+
 await test("recorder batch handles empty folders and filters non-audio before transcription", async () => {
   const empty = path.join(tmp, "empty");
   const watch = path.join(tmp, "recorder");

@@ -56,8 +56,26 @@ export class OutputFormatter {
     base = basename(outputPath).replace(/\.[^.]+$/, "") || "transcript",
   ): Promise<void> {
     await fs.mkdir(outputPath, { recursive: true });
-    await fs.writeFile(join(outputPath, `${base}.srt`), results.srt);
-    await fs.writeFile(join(outputPath, `${base}.md`), results.markdown);
-    await fs.writeFile(join(outputPath, `${base}.txt`), results.text);
+    const outputs = [["srt", results.srt], ["md", results.markdown], ["txt", results.text]];
+    for (let index = 1; ; index++) {
+      const stem = index === 1 ? base : `${base}.${index}`;
+      const created: string[] = [];
+      try {
+        for (const [extension, content] of outputs) {
+          const path = join(outputPath, `${stem}.${extension}`);
+          const file = await fs.open(path, "wx");
+          created.push(path);
+          try {
+            await file.writeFile(content);
+          } finally {
+            await file.close();
+          }
+        }
+        return;
+      } catch (error) {
+        await Promise.all(created.map((path) => fs.unlink(path)));
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
   }
 }

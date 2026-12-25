@@ -252,6 +252,21 @@ class T(unittest.TestCase):
                 voice.dispatch('hello', dry_run=True)
         self.assertIn("if(!dry){$('confirm')", voice.PAGE)
 
+    def test_page_new_project_confirms_and_logs_the_lead_reset(self):
+        for text in ('id=new-project', '>New Project</button>',
+                     "window.confirm('Start a new Pi conversation in the lead pane?",
+                     "fetch('/api/voice/new-project',{method:'POST',headers:{'Content-Type':'application/json'}})",
+                     "say('Requesting a fresh lead context", "say(msg,false,'sent')",
+                     "say('New Project failed:"):
+            self.assertIn(text, voice.PAGE)
+
+    def test_page_live_panes_expand_and_stack_on_small_screens(self):
+        for text in ('name=viewport', '<main class=panes>', '<label for=text>Transcript',
+                     'aria-labelledby=activity-heading', 'height:clamp(250px,40vh,440px)',
+                     'grid-template-columns:minmax(0,3fr) minmax(0,2fr)',
+                     '@media(max-width:760px)', 'grid-template-columns:minmax(0,1fr)'):
+            self.assertIn(text, voice.PAGE)
+
 class ServerGuard(unittest.TestCase):
     def serve(self, host):
         srv = ThreadingHTTPServer(
@@ -303,6 +318,38 @@ class ServerGuard(unittest.TestCase):
                         'dry_run': True}).encode())
         self.assertEqual(status, 200)
         self.assertEqual(body['backend'], 'herdr')
+
+    def test_new_project_sends_new_only_to_lead(self):
+        runner = FakeRunner()
+        with mock.patch.object(voice, '_run', runner), mock.patch.object(voice, '_herdr_send_input') as send:
+            status, body = self.post(self.serve('127.0.0.1'), '/api/voice/new-project',
+                                     b'{"target":"worker3","text":"ignored"}')
+        self.assertEqual(status, 200)
+        self.assertEqual((body['target'], body['pane_id']), ('lead', 'w3:p1'))
+        send.assert_called_once_with('w3:p1', '/new')
+
+    def test_new_project_refuses_remote_requests_and_missing_lead(self):
+        runner = FakeRunner(herdr_panes=json.dumps({'result': {'panes': []}}))
+        with mock.patch.object(voice, '_run', runner), mock.patch.object(voice, '_herdr_send_input') as send:
+            path = '/api/voice/new-project'
+            status, body = self.post(self.serve('0.0.0.0'), path)
+            self.assertEqual(status, 403)
+            self.assertIn('loopback-only', body['error'])
+            status, body = self.post(self.serve('127.0.0.1'), path)
+        self.assertEqual(status, 400)
+        self.assertIn("no 'lead' pane", body['error'])
+        send.assert_not_called()
+
+    def test_new_project_refuses_form_posts(self):
+        port = self.serve('127.0.0.1')
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/api/voice/new-project',
+                                     data=b'', method='POST')
+        with mock.patch.object(voice, 'dispatch') as send:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(error.exception.code, 415)
+        error.exception.close()
+        send.assert_not_called()
 
     def test_negative_and_invalid_content_length_rejected(self):
         port = self.serve('127.0.0.1')

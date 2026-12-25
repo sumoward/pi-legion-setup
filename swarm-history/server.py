@@ -108,6 +108,10 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                     self.send_json(voice.dispatch(
                         req.get('text', ''), req.get('target'),
                         bool(req.get('dry_run'))))
+                elif self.path == '/api/voice/new-project':
+                    if self.headers.get_content_type() != 'application/json':
+                        return self.send_json({'error': 'expected application/json'}, 415)
+                    self.send_json(voice.dispatch('/new', 'lead'))
                 else:
                     self.send_response(404); self.end_headers()
             except (ValueError, RuntimeError) as e:

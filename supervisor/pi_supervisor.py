@@ -17,7 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from wsl.pi_handoff import complete, handoff
+from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import target as local_target
 
 
@@ -26,7 +26,8 @@ PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
 HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
 MAX_ATTEMPTS = 3
-STATES = ("queued", "claimed", "done", "failed", "cancelled", "duplicates", "rejected")
+STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
+          "cancelled", "duplicates", "rejected")
 
 
 def now():

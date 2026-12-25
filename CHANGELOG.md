@@ -8,6 +8,15 @@ Semantic Versioning (see `docs/RELEASE-PREP.md`).
 
 Work merged after the v0.1.0 cut belongs here.
 
+### Added
+
+- Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
+  in the pull request template.
+- Types that make illegal states fail: `TaskState` (unknown job status
+  is refused), `CheckedMerge` (required by `publish_merge`) and
+  `PaidCall` (Pi Eval paid requests need a budget check and a
+  `paid-calls.jsonl` entry).
+
 ## [0.1.0] - 2026-12-22
 
 First tagged release (pre-1.0: interfaces may still change).

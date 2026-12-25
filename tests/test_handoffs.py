@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from wsl.pi_handoff import Job, complete, git, handoff, publish_merge
+from wsl.pi_handoff import CheckedMerge, Job, TaskState, complete, git, handoff, publish_merge
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -290,3 +290,51 @@ sys.exit(int(os.environ.get("STOP", "0")))
         self.assertTrue(marker.exists())
         self.assertFalse(self.state()["merge_approved"])
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), base)
+
+
+class IllegalStateTests(unittest.TestCase):
+    def receipts(self):
+        return {stage: {"status": "passed", "revision": 1,
+                        "receipt": {"candidate": "abc", "owner": owner, "exitCode": 0}}
+                for stage, owner in (("review", "worker2"), ("test", "shell"))}
+
+    def checked(self, stages, **candidate):
+        return CheckedMerge({"sha": "abc", "base": "def", "baseBranch": "refs/heads/main", **candidate}, stages, 1)
+
+    def test_task_states_are_closed(self):
+        self.assertEqual([str(state) for state in TaskState],
+                         ["queued", "claimed", "running", "waiting-approval", "done", "failed"])
+        self.assertIs(TaskState.of_job("done"), TaskState.WAITING_APPROVAL)
+        self.assertIs(TaskState.of_job("merged"), TaskState.DONE)
+        with self.assertRaises(ValueError):
+            TaskState.of_job("shipped")
+
+    def test_unknown_job_status_is_never_saved(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "job.json"
+            job = Job(path)
+            job.repo = root
+            with self.assertRaises(ValueError):
+                job.save({"status": "shipped"})
+            self.assertFalse(path.exists())
+
+    def test_merge_needs_every_check(self):
+        self.assertEqual(self.checked(self.receipts()).sha, "abc")
+        for stage in ("review", "test"):
+            for key, value in (("status", "stopped"), ("revision", 2), ("receipt", {})):
+                stages = self.receipts()
+                stages[stage][key] = value
+                with self.assertRaises(ValueError):
+                    self.checked(stages)
+            for key, value in (("candidate", "old"), ("owner", "worker1"), ("exitCode", 1),
+                               ("invalidatedAt", "now")):
+                stages = self.receipts()
+                stages[stage]["receipt"][key] = value
+                with self.assertRaises(ValueError):
+                    self.checked(stages)
+        with self.assertRaises(ValueError):
+            self.checked(self.receipts(), invalidatedAt="now")
+
+    def test_publish_merge_refuses_unchecked_candidate(self):
+        with self.assertRaises(TypeError):
+            publish_merge(".", {"sha": "abc", "base": "def", "baseBranch": "refs/heads/main"}, "w", "m", "msg")

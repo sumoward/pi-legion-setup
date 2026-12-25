@@ -1,6 +1,7 @@
 """Explicit, budgeted Pi Eval comparison for the opt-in cloud tiers (WSL)."""
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import fcntl
@@ -140,6 +141,38 @@ class SpendTracker:
         return row
 
 
+@dataclass(frozen=True, init=False)
+class PaidCall:
+    """One budget-checked, ledgered paid request; build it under tracker.locked()."""
+
+    tier: str
+
+    def __init__(self, tracker, tier, now, upper_cost):
+        if type(tracker) is not SpendTracker:
+            raise TypeError("a paid call requires a SpendTracker")
+        if tier not in TIERS[1:]:
+            raise ValueError("not a paid tier")
+        if not tracker.permits(now, upper_cost):
+            raise ValueError("budget check refused the paid call")
+        audit = tracker.cost_path.with_name("paid-calls.jsonl")
+        if audit.resolve() == tracker.cost_path.resolve():
+            audit = audit.with_name("paid-calls-audit.jsonl")
+        append_row(audit, {
+            "ts": now, "taskId": tracker.task_id, "tier": tier, "provider": PROVIDERS[TIERS.index(tier)],
+            "model": MODELS[TIERS.index(tier)], "upperCostUsd": float(number(upper_cost))})
+        object.__setattr__(self, "tier", tier)
+        object.__setattr__(self, "_unsent", [True])
+
+    def send(self, messages, *, tools, max_tokens, api_key):
+        if not self._unsent:
+            raise ValueError("a paid call can be sent only once")
+        self._unsent.pop()
+        provider = PROVIDERS[TIERS.index(self.tier)]
+        return _stream_chat_completion(ENDPOINTS[provider], tier_model(self.tier)["id"], messages, tools=tools,
+                                       max_tokens=max_tokens, api_key=api_key,
+                                       extra_body={"seed": None} if provider == "mistral" else None)
+
+
 def cost_per_completed_task(records):
     total = sum((number(row["costUsd"]) for row in records), Decimal(0))
     completed = sum(row.get("completed") is True for row in records)
@@ -228,9 +261,8 @@ def run_eval(tier, max_tier, evidence, tracker, *, local_url, live=False, tool_t
             if tier == "tier0":
                 reply = stream_chat_completion(local_url, model["id"], messages, tools=tools, max_tokens=max_tokens)
             else:
-                reply = _stream_chat_completion(ENDPOINTS[provider], model["id"], messages, tools=tools,
-                                                max_tokens=max_tokens, api_key=key,
-                                                extra_body={"seed": None} if provider == "mistral" else None)
+                reply = PaidCall(tracker, tier, now, upper).send(messages, tools=tools, max_tokens=max_tokens,
+                                                                 api_key=key)
             usage = reply.usage
             cost = Decimal(0)
             estimated = False

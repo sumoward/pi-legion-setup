@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 import fcntl
 import json
 import os
@@ -15,6 +17,50 @@ import tempfile
 
 OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell"}
 REVIEW_PASS = "REVIEW: PASS"
+
+
+class TaskState(str, Enum):
+    """The only states a task can be in (docs/DOMAIN-MODEL.md)."""
+
+    QUEUED = "queued"
+    CLAIMED = "claimed"
+    RUNNING = "running"
+    WAITING_APPROVAL = "waiting-approval"
+    DONE = "done"
+    FAILED = "failed"
+
+    __str__ = str.__str__
+
+    @classmethod
+    def of_job(cls, status):
+        """Read a stored .swarm job status; unknown values raise ValueError."""
+        states = {"planning": cls.CLAIMED, "running": cls.RUNNING, "blocked": cls.FAILED,
+                  "done": cls.WAITING_APPROVAL, "merged": cls.DONE}
+        if status not in states:
+            raise ValueError(f"illegal job status: {status!r}")
+        return states[status]
+
+
+@dataclass(frozen=True, init=False)
+class CheckedMerge:
+    """A merge candidate with passing checks; constructing one is the check."""
+
+    sha: str
+    base: str
+    branch: str
+
+    def __init__(self, candidate, stages, revision):
+        for stage in ("review", "test"):
+            record = stages.get(stage, {})
+            receipt = record.get("receipt", {})
+            if (candidate.get("invalidatedAt") or
+                    record.get("status") != "passed" or record.get("revision") != revision or
+                    receipt.get("candidate") != candidate["sha"] or receipt.get("owner") != OWNERS[stage] or
+                    receipt.get("exitCode") != 0 or receipt.get("invalidatedAt")):
+                raise ValueError("separate passing review and test receipts are required")
+        object.__setattr__(self, "sha", candidate["sha"])
+        object.__setattr__(self, "base", candidate["base"])
+        object.__setattr__(self, "branch", candidate["baseBranch"])
 
 
 def now():
@@ -41,8 +87,13 @@ def clean(repo):
         raise ValueError("commit or clear worktree changes before proceeding")
 
 
-def publish_merge(repo, candidate, worker_branch, merged, message):
-    base, branch, sha = candidate["base"], candidate["baseBranch"], candidate["sha"]
+def publish_merge(repo, checked, worker_branch, merged, message):
+    if type(checked) is not CheckedMerge:
+        raise TypeError("publish_merge requires a CheckedMerge")
+    base, branch, sha = checked.base, checked.branch, checked.sha
+    if (git(repo, "show", "-s", "--format=%P", merged) != f"{base} {sha}" or
+            git(repo, "rev-parse", merged + "^{tree}") != git(repo, "rev-parse", sha + "^{tree}")):
+        raise ValueError("merge does not match the reviewed base and candidate")
     cmd = ["git", "-C", repo, "update-ref", "-m", message, "--stdin"]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as tx:
         def send(commands, *responses):
@@ -85,6 +136,7 @@ class Job:
             yield state
 
     def save(self, state):
+        TaskState.of_job(state["status"])
         state["updated_at"] = now()
         paths = [self.path]
         mirror = Path(self.repo) / ".swarm"
@@ -321,14 +373,8 @@ class Job:
             raise ValueError("task has already merged")
         candidate = self.candidate(state)
         stages = self.current(state)
-        for stage in ("review", "test"):
-            record = stages.get(stage, {})
-            receipt = record.get("receipt", {})
-            if (record.get("status") != "passed" or record.get("revision") != state["revision"] or
-                    receipt.get("candidate") != candidate["sha"] or receipt.get("owner") != OWNERS[stage] or
-                    receipt.get("exitCode") != 0 or receipt.get("invalidatedAt")):
-                raise ValueError("separate passing review and test receipts are required")
-        sha, base = candidate["sha"], candidate["base"]
+        checked = CheckedMerge(candidate, stages, state["revision"])
+        sha, base = checked.sha, checked.base
         if action == "ready":
             if state["status"] != "running":
                 raise ValueError("approval already requested or task is not ready")
@@ -356,15 +402,12 @@ class Job:
             try:
                 git(tree, "merge", "--no-ff", "-m", message, sha)
                 merged = git(tree, "rev-parse", "HEAD")
-                if (git(tree, "show", "-s", "--format=%P", merged) != f"{base} {sha}" or
-                        git(tree, "rev-parse", "HEAD^{tree}") != git(tree, "rev-parse", sha + "^{tree}")):
-                    raise ValueError("merge does not match the reviewed base and candidate")
             finally:
                 git(self.repo, "worktree", "remove", "--force", str(tree))
         self.candidate(state)
         worker_branch = "refs/heads/" + state["branches"]["worker1"]
         try:
-            publish_merge(self.repo, candidate, worker_branch, merged, message)
+            publish_merge(self.repo, checked, worker_branch, merged, message)
         except subprocess.CalledProcessError:
             self.candidate(state)
             raise

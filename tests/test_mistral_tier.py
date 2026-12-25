@@ -199,6 +199,37 @@ class MistralTierTest(unittest.TestCase):
         self.assertEqual(tracker.spend(self.cost, tracker.task_id), 0)
         self.assertFalse(tracker.daily_path(trial["ts"]).exists())
 
+    def test_paid_call_needs_budget_check_and_ledger_entry_and_sends_once(self):
+        endpoint = self.serve()
+        tracker = tier.SpendTracker("paid", self.cost, self.out)
+        ledger = self.out / "paid-calls.jsonl"
+        now = tier.timestamp()
+        send = dict(tools=None, max_tokens=8, api_key="dummy-in-memory")
+        with self.assertRaisesRegex(ValueError, "budget check refused"):
+            tier.PaidCall(tracker, "tier1", now, "0.51")
+        with self.assertRaisesRegex(ValueError, "not a paid tier"):
+            tier.PaidCall(tracker, "tier0", now, "0.01")
+        with self.assertRaises(TypeError):
+            tier.PaidCall(None, "tier1", now, "0.01")
+        with patch.object(tier, "append_row", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            tier.PaidCall(tracker, "tier1", now, "0.01")
+        self.assertFalse(ledger.exists())
+        call = tier.PaidCall(tracker, "tier1", now, "0.01")
+        row = json.loads(ledger.read_text())
+        self.assertEqual((row["taskId"], row["model"], row["upperCostUsd"]), ("paid", "mistral-5-nano-2612", 0.01))
+        with patch.dict(tier.ENDPOINTS, {"mistral": endpoint}):
+            call.send([{"role": "user", "content": "hi"}], **send)
+            with self.assertRaisesRegex(ValueError, "only once"):
+                call.send([{"role": "user", "content": "hi"}], **send)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_paid_call_audit_never_lands_in_the_cost_ledger(self):
+        tracker = tier.SpendTracker("paid", self.out / "paid-calls.jsonl", self.out)
+        for _ in range(2):
+            tier.PaidCall(tracker, "tier1", tier.timestamp(), "0.01")
+        self.assertFalse(tracker.cost_path.exists())
+        self.assertEqual(len((self.out / "paid-calls-audit.jsonl").read_text().splitlines()), 2)
+
     def test_evaluation_gates_and_table(self):
         kimi = {"tool_total": 100, "tool_valid": 100, "silent_corruptions": 0, "patches": {"patch": True},
                 "complete": True, "cost_per_completed_task_usd": 0.5,

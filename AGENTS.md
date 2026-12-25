@@ -8,3 +8,4 @@ Verify claims with test output before reporting.
 No merge, no spend, no post without Brian's explicit OK.
 Secrets never in files: env vars only, never committed.
 Evidence before claims: show the command and output.
+Domain model: docs/DOMAIN-MODEL.md; ripple checklist: .github/pull_request_template.md.

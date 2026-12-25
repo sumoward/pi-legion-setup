@@ -2,6 +2,8 @@ PI LEGION SWARM ORCHESTRATION - HANDOVER
 Brian Ward - 2026-12-16
 Host: Legion Pro 7 (RTX 5070 Ti 12GB, 64GB RAM, Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming', Tailscale <tailscale-ip>)
 No secrets are stored in this file.
+Historical snapshot from December 16, 2026; commands below describe that
+revision. For the current structured workflow, see docs/QUEUE-GATES.md.
 
 ========================================================================
 1. WHAT WAS BUILT (PROMPTS 1-6 COMPLETE)

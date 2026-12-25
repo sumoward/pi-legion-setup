@@ -1,5 +1,9 @@
 # Pi Swarm: What we built on one Legion
 
+This retrospective describes the December 20, 2026 deployment, not the
+current default layout. See the [README](../README.md#architecture) for
+current behavior.
+
 I wanted a coding team I could watch work on the computer already on my desk. On
 the Legion, that means Windows hosts the model and WSL runs Pi, with separate
 Herdr panes for the lead, two workers, and a verification shell. Basalt serves

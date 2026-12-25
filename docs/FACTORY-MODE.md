@@ -36,9 +36,11 @@ call failed or timed out). Throughput rose monotonically to 4
 active calls with latency roughly flat, so the evidence supports
 using all 4 Basalt slots: **lead + 3 workers** as the Legion
 default, configurable, re-benchmarked per machine
-(`worker_benchmark.py --concurrency 2,3,4 --rounds 2`). Current
-Herdr layout is lead + worker1 + worker2 + shell; factory adds the
-third worker pane. Context-length failure modes at 4×128K are
+(`worker_benchmark.py --concurrency 2,3,4 --rounds 2`). The default
+interactive Herdr and tmux layouts now have a lead, three workers,
+and a plain shell; the shell consumes no model slot. The structured
+job path still uses worker1 for the candidate and worker2 for review.
+Context-length failure modes at 4×128K are
 UNVERIFIED — benchmark prompts were short; watch KV pressure in the
 first live supervised run.
 - **One worktree + branch per feature** (`factory/<id>`,

@@ -45,8 +45,8 @@ npm run test:python
 
 Pushes and pull requests targeting `main` run `ubuntu-latest` CI verifying:
 - `bash -n` on tracked shell scripts
-- LF-only and UTF-8 no-BOM across `.sh`, `.ts`, and `.json`
-- JSON & YAML parsing validation
+- LF-only and UTF-8 no-BOM for tracked `.sh` and `.ts` files
+- JSON and YAML parsing and UTF-8 no-BOM validation
 - Secret and Tailscale CGNAT IP (`100.x.y.z`) leak scan across all tracked files
 - Root TypeScript checks and Vitest, meeting recorder tests with stubbed Whisper, Python proxy/launcher tests, and full Bun plugin tests and bundle build
 

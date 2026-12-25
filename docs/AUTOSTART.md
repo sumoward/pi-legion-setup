@@ -5,7 +5,7 @@ Automatically brings up Brian's entire Pi Legion bench when signing in to Window
 ## What Runs on Logon (`scripts/legion-autostart.ps1`)
 1. **One Windows backend**: Basalt/qwen4 on `127.0.0.1:8080` by default; select Ollama/qwen3.5:9b on `127.0.0.1:11434` explicitly for rollback. Autostart never switches engines or stops competitors; it refuses a conflict. It preloads only the selected model if needed (Ollama keep-alive: 30m).
 2. **WSL2 Ubuntu + mirrored loopback**: Boots WSL2 and probes the selected Windows backend. New wall panes select that same model.
-3. **`tmux` Session `pi` (`lead` / `worker1` / `worker2` / `shell` + `ops`)**: Checks `tmux has-session -t pi`. If absent, runs `~/pi-swarm.sh start ~/code default`. If already running, leaves it untouched.
+3. **`tmux` Session `pi`**: If absent, starts the wall with a lead, three workers, and a plain shell, plus a separate `ops` window. A fresh start with `PI_WORKER_COUNT=2` uses the legacy four-pane wall. If already running, autostart reloads the tmux config and re-tags panes without respawning them.
 4. **Tailscale Status Check**: Verifies Tailscale IPv4 and `muse` peer visibility (read-only).
 5. **Logs**: Writes to `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log`. `logs/autostart-backend-*.jsonl` contains UTC timestamps and elapsed milliseconds since backend warm-up began for `listener-up`, `model-ready` and the first successful completion probe of that run. `-SkipPreload` stops after listener-up; Basalt can still load on its own.
 
@@ -56,7 +56,7 @@ Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest
 # 2. Check Scheduled Task last run result (0 = success)
 Get-ScheduledTaskInfo -TaskName "PiLegionAutostart" | Select-Object LastRunTime, LastTaskResult
 
-# 3. Verify live 4-pane tmux swarm and attach
+# 3. Verify the tmux wall and attach
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\swarm.ps1 status
 wsl.exe -d Ubuntu -e bash -lc "~/pi-swarm.sh attach"
 ```

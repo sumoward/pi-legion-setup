@@ -22,7 +22,7 @@ flowchart LR
 
 - **Hardware Reference**: gaming laptop (`AMD Ryzen 9 9955HX`, `64 GB RAM`, `RTX 5070 Ti 12 GB VRAM`)
 - **One resident local profile**: Basalt by default, or Windows Ollama 9B explicitly. WSL uses mirrored loopback; local dispatch does not switch engines or fall back.
-- **WSL2 jobs and interactive wall**: Structured jobs write v3 state and stage receipts without respawning the 4-pane tmux wall or its `ops` dashboard.
+- **WSL2 jobs and interactive wall**: Structured jobs write v3 state and receipts without respawning the wall. The default interactive layout is a lead, three workers, and a plain shell. Tmux adds a separate `ops` window; use `PI_WORKER_COUNT=2` on a fresh tmux start for the legacy layout.
 - **Voice & Dispatch Interfaces**: Bundled Pi Swarm Voice MCP App (`plugins/pi-swarm-voice/`), v2 Windows dispatcher (`scripts/swarm.ps1`), headless queue supervisor (`supervisor/pi-supervisor.sh`), owner-gated GitHub Actions runner (`legion-wsl`), and Tailscale SSH.
 
 ## Wiki Pages
@@ -32,8 +32,14 @@ flowchart LR
 - **[[End-to-End Walkthrough|End-to-End-Walkthrough]]** — Local plan, build, frozen candidate, review and tests, then human approval.
 - **[[Swarm Operations|Swarm-Operations]]** — Interactive tmux wall, structured jobs, role ceilings, CLI and hotkeys.
 - **[[Model Routing & Free Mode|Model-Routing-and-Free-Mode]]** — Stock failover, fail-closed WSL profiles, Kimi rates and budget guardrails.
-- **[[Voice & Dispatch Interfaces|Voice-and-Dispatch-Interfaces]]** — Bundled Pi Swarm Voice MCP App, `Win+H` dictation, v2 `scripts/swarm.ps1`, headless `pi-supervisor.sh`, and owner-gated GitHub Actions (`legion-wsl`).
+- **[[Voice & Dispatch Interfaces|Voice-and-Dispatch-Interfaces]]** — Standalone voice page, bundled MCP app, `Win+H` dictation, Windows dispatcher, headless supervisor, and owner-gated GitHub Actions.
 - **[[Autostart & Rollback|Autostart-and-Rollback]]** — Non-admin Windows logon autostart (`PiLegionAutostart`), post-reboot checks, and clean rollback commands.
 - **[[Safety & Testing|Safety-and-Testing]]** — YAML-backed `damage-control.ts`, bash secret-read blocking, `approve-merge` human gate, `Verify-Repo.ps1`, Bun test suites, and GitHub Actions CI.
 - **[[Troubleshooting & FAQ|Troubleshooting-and-FAQ]]** — Fixes for WSL2 `:11434` mirrored networking, `WSL_INTEROP` over SSH/systemd, Kimi cooldown resets, 12 GB VRAM thrashing, and dirty worktree blocks.
 - **[[AI Lessons Learned|AI-Lessons-Learned]]** — Top 10 multi-agent, GPU/VRAM, observability, safety, and Windows/WSL2 lessons learned while building Pi Legion.
+
+## Repository Guides
+
+- [Domain model](https://github.com/sumoward/pi-legion-setup/blob/main/docs/DOMAIN-MODEL.md) — Task states, receipt-gated merges, and paid-call checks.
+- [pi-vctx evaluation](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VCTX-EVAL-RUNBOOK.md) — Opt-in comparison with vanilla Pi, not a rollout.
+- [Agents Panel](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AGENTS-PANEL.md) — Usage and limits from local collector and snapshot files.

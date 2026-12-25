@@ -2,7 +2,9 @@
 
 Pi in WSL2 is the execution layer; multiple dispatchers let you control the swarm by voice, chat, PowerShell, or GitHub automation without exposing inbound ports.
 
-## 1. Pi Swarm Voice (Bundled Antigravity MCP App & Muse Space)
+## 1. Standalone Voice Page and Bundled MCP App
+
+Use the [standalone voice page runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VOICE-PAGE.md) for voice outside the Muse frame. The history server serves `http://127.0.0.1:8790/voice`; transcription tries GPU Whisper on `8765` then CPU Whisper on `8766`. This page dispatches to Herdr first and supports `worker3`. The bundled MCP app below is a separate tmux interface.
 
 - **Version-Controlled Plugin (`plugins/pi-swarm-voice/`)**: Complete TypeScript + Bun MCP App dashboard synced & built into `~/.gemini/config/plugins/pi-swarm-voice` via:
   ```powershell

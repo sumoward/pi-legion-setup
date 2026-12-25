@@ -23,7 +23,7 @@ Meeting + batch transcription against the local Whisper service. No cloud, no au
    (the current directory by default).
 4. `ActionItemExtractor` detects action items using text patterns for human review.
    It does not call Qwen, Ollama, or any other model. Nothing is sent automatically.
-5. Before sending audio to Whisper, interactive runs ask whether all participants
+5. Before sending each recording to Whisper, interactive runs ask whether all participants
    consent. No, an empty answer, EOF, or a timeout prevents upload. For non-interactive
    runs, set `MEETING_TRANSCRIPTION_CONSENT=yes` only for audio that participants have
    already consented to transcribe. This gate covers transcription, not audio capture.

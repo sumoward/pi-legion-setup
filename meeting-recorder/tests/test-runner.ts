@@ -72,6 +72,38 @@ await test("unconsented batch and standalone requests never reach Whisper", asyn
   }
 });
 
+await test("a later recorder scan requires fresh consent for a new recording", async () => {
+  delete process.env.MEETING_TRANSCRIPTION_CONSENT;
+  try {
+    const dir = path.join(tmp, "consent-rescan");
+    await fs.mkdir(dir);
+    const first = path.join(dir, "first.wav");
+    await fs.copyFile(audioPath, first);
+    let prompts = 0;
+    const consentDialog = new ConsentDialog();
+    consentDialog.waitForConfirmation = async () => ++prompts === 1 ? "yes" : "";
+    const uploads: string[] = [];
+    const whisper = new WhisperProcessor({
+      consentDialog,
+      fetchFn: async (_url, init) => {
+        uploads.push(((init?.body as FormData).get("file") as File).name);
+        return Response.json({ text: "speech" });
+      },
+    });
+    const outputDirectory = path.join(tmp, "consent-rescan-out");
+    const recorder = new MeetingRecorderSystem({ watchDirectories: [dir], outputDirectory, whisper });
+    assert.equal((await recorder.processWatchDirectories()).processedFiles, 1);
+    await fs.unlink(first);
+    await fs.copyFile(audioPath, path.join(dir, "later.wav"));
+    await assert.rejects(recorder.processWatchDirectories(), /Transcription consent is required/);
+    assert.equal(prompts, 2);
+    assert.deepEqual(uploads, ["first.wav"]);
+    assert.deepEqual((await fs.readdir(outputDirectory)).sort(), ["first.wav.md", "first.wav.srt", "first.wav.txt"]);
+  } finally {
+    process.env.MEETING_TRANSCRIPTION_CONSENT = "yes";
+  }
+});
+
 await test("Whisper POST is binary FormData with exact fields", async () => {
   let seenUrl = "", seenForm: any = null;
   const fetchFn = (async (url: any, init: any) => {

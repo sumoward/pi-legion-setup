@@ -33,7 +33,6 @@ export class WhisperProcessor {
   private timeoutMs: number;
   private fetchFn: FetchFn;
   private model: string;
-  private consent: Promise<void> | undefined;
   private consentDialog?: ConsentDialog;
 
   constructor(options: { url?: string; timeoutMs?: number; fetchFn?: FetchFn; consentDialog?: ConsentDialog } = {}) {
@@ -57,7 +56,7 @@ export class WhisperProcessor {
   }
 
   async processBuffer(fileBuffer: Buffer<ArrayBuffer>, filename: string, hash: string): Promise<WhisperTranscriptResult> {
-    await (this.consent ??= requireTranscriptionConsent(this.consentDialog));
+    await requireTranscriptionConsent(this.consentDialog);
     const form = new FormData();
     form.append("file", new Blob([fileBuffer]), filename);
     form.append("model", this.model);

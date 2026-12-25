@@ -71,6 +71,12 @@ class AgentsPanelTests(unittest.TestCase):
             with self.subTest(agent=agent):
                 self.assertEqual(rows[agent]["reset_at"], "2026-12-26T10:30:00+00:00")
 
+    def test_decimal_utilization_at_warning_threshold(self):
+        self.write_json("subscriptions.json", {"agents": {"devin": {"usage": 9.04, "limit": 11.3}}})
+        row = agents_panel.build_panel(CONFIG, self.collectors)["agents"]["devin"]
+        self.assertEqual(row["status"], "warning")
+        self.assertEqual(row["utilization_pct"], 80.0)
+
     def test_snapshot_override_collector_fallback_and_ollama_health(self):
         self.collector("devin", {"usage": 10, "limit": 20})
         self.collector("ollama", {"running": ["qwen3.5:9b"]})

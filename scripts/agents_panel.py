@@ -6,6 +6,7 @@ import math
 import re
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -65,6 +66,7 @@ def build_panel(config, collectors_dir=COLLECTORS, snapshot=None):
             or len(set(agent_ids)) != len(agent_ids)
             or warning is None or critical is None or not 0 <= warning < critical <= 100):
         raise ValueError("invalid agents list or usage thresholds in panel config")
+    warning, critical = Decimal(str(warning)), Decimal(str(critical))
 
     collectors_dir = Path(collectors_dir)
     snapshot = Path(snapshot) if snapshot is not None else collectors_dir / "subscriptions.json"
@@ -94,10 +96,12 @@ def build_panel(config, collectors_dir=COLLECTORS, snapshot=None):
         quota, source = records.get(agent, ({}, None))
         usage, limit = quota.get("usage"), quota.get("limit")
         remaining = max(limit - usage, 0) if usage is not None and limit is not None else None
-        utilization = (usage / limit) * 100 if usage is not None and limit else None
+        utilization = None
         status = "unknown"
-        if utilization is not None:
-            status = "critical" if utilization >= critical else "warning" if utilization >= warning else "ok"
+        if usage is not None and limit:
+            percent = 100 * Decimal(str(usage)) / Decimal(str(limit))
+            status = "critical" if percent >= critical else "warning" if percent >= warning else "ok"
+            utilization = float(percent)
         rows[agent] = {
             "usage": usage,
             "limit": limit,

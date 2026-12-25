@@ -223,6 +223,13 @@ class MistralTierTest(unittest.TestCase):
                 call.send([{"role": "user", "content": "hi"}], **send)
         self.assertEqual(len(self.requests), 1)
 
+    def test_paid_call_audit_never_lands_in_the_cost_ledger(self):
+        tracker = tier.SpendTracker("paid", self.out / "paid-calls.jsonl", self.out)
+        for _ in range(2):
+            tier.PaidCall(tracker, "tier1", tier.timestamp(), "0.01")
+        self.assertFalse(tracker.cost_path.exists())
+        self.assertEqual(len((self.out / "paid-calls-audit.jsonl").read_text().splitlines()), 2)
+
     def test_evaluation_gates_and_table(self):
         kimi = {"tool_total": 100, "tool_valid": 100, "silent_corruptions": 0, "patches": {"patch": True},
                 "complete": True, "cost_per_completed_task_usd": 0.5,

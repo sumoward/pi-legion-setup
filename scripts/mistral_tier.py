@@ -154,7 +154,10 @@ class PaidCall:
             raise ValueError("not a paid tier")
         if not tracker.permits(now, upper_cost):
             raise ValueError("budget check refused the paid call")
-        append_row(tracker.cost_path.with_name("paid-calls.jsonl"), {
+        audit = tracker.cost_path.with_name("paid-calls.jsonl")
+        if audit.resolve() == tracker.cost_path.resolve():
+            audit = audit.with_name("paid-calls-audit.jsonl")
+        append_row(audit, {
             "ts": now, "taskId": tracker.task_id, "tier": tier, "provider": PROVIDERS[TIERS.index(tier)],
             "model": MODELS[TIERS.index(tier)], "upperCostUsd": float(number(upper_cost))})
         object.__setattr__(self, "tier", tier)

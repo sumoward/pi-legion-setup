@@ -352,10 +352,11 @@ class EvalHarnessTests(unittest.TestCase):
                                             (True, 0.5, 30)):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                agent = ("import os, signal, time; "
+                agent = ("import os, signal, time; from pathlib import Path; "
                          + ("signal.signal(signal.SIGTERM, "
                             "signal.SIG_IGN); " if ignore_term else "")
-                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                         + "Path('agent.pid.tmp').write_text(str(os.getpid())); "
+                           "os.replace('agent.pid.tmp', 'agent.pid'); "
                            "time.sleep(30)")
                 harness = (
                     f"import sys; sys.path.insert(0, {str(repo)!r}); "
@@ -532,10 +533,11 @@ class EvalHarnessTests(unittest.TestCase):
                                             (True, 0.5, 30)):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                agent = ("import os, signal, time; "
+                agent = ("import os, signal, time; from pathlib import Path; "
                          + ("signal.signal(signal.SIGTERM, "
                             "signal.SIG_IGN); " if ignore_term else "")
-                         + "open('agent.pid', 'w').write(str(os.getpid())); "
+                         + "Path('agent.pid.tmp').write_text(str(os.getpid())); "
+                           "os.replace('agent.pid.tmp', 'agent.pid'); "
                            "time.sleep(30)")
                 harness = (
                     f"import sys; sys.path.insert(0, {str(repo)!r}); "

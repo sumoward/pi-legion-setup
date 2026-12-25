@@ -36,6 +36,8 @@ def _nonnegative(value):
 
 def _reset_at(value):
     if isinstance(value, str):
+        if value.endswith(("Z", "z")):
+            value = value[:-1] + "+00:00"
         try:
             timestamp = datetime.fromisoformat(value)
         except ValueError:

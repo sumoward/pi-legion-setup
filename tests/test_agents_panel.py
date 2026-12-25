@@ -61,6 +61,16 @@ class AgentsPanelTests(unittest.TestCase):
         self.assertEqual(rows["kimi"]["remaining"], 0)
         self.assertEqual(rows["kimi"]["utilization_pct"], 120)
 
+    def test_reset_timestamp_accepts_utc_suffix(self):
+        self.write_json("subscriptions.json", {"agents": {
+            "devin": {"reset_at": "2026-12-26T10:30:00Z"},
+            "gemini": {"reset_at": "2026-12-26T10:30:00z"},
+        }})
+        rows = agents_panel.build_panel(CONFIG, self.collectors)["agents"]
+        for agent in ("devin", "gemini"):
+            with self.subTest(agent=agent):
+                self.assertEqual(rows[agent]["reset_at"], "2026-12-26T10:30:00+00:00")
+
     def test_snapshot_override_collector_fallback_and_ollama_health(self):
         self.collector("devin", {"usage": 10, "limit": 20})
         self.collector("ollama", {"running": ["qwen3.5:9b"]})

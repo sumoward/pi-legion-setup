@@ -40,6 +40,12 @@ These four merges have repository and fixture coverage only. None is a Legion ac
 | [#17: Structured handoffs and role limits](https://github.com/sumoward/pi-legion-setup/pull/17) | Operator-dispatched local stages have separate owners and resource limits. The operator freezes a committed candidate; independent review and test receipts must match that exact SHA before human approval. | Follow the [disposable-repository runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) to check the deployed Pi, stage limits, receipts, and drift refusal. Repository fixtures do not verify the Legion. |
 | [#18: Whisper launcher validation](https://github.com/sumoward/pi-legion-setup/pull/18) | Imports Muse's Legion-branch guard into `config/services/run-all.sh`: reject a missing or short token and an invalid or disallowed bind host before starting the proxy. | Launcher tests stub the proxy process. The change's origin does not verify this merged revision or a live proxy start on the Legion. |
 
+## Recent Repository Changes
+
+- [Domain model (PR #59)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/DOMAIN-MODEL.md) documents valid task states, receipt-gated merges, and budget-checked paid eval calls.
+- [pi-vctx evaluation (PR #60)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VCTX-EVAL-RUNBOOK.md) is an opt-in comparison with vanilla Pi. The harness being merged is not a rollout or proof of an improvement; record live results separately.
+- [Agents Panel (PR #60)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AGENTS-PANEL.md) reads local collector and snapshot files, without querying provider accounts. Missing usage is reported as unknown.
+
 ## Future Updates
 
 - **Mistral live evaluation:** Record Nano and Flash outcomes separately once an authorised live evaluation is complete. Keep API mocks separate from live evidence.

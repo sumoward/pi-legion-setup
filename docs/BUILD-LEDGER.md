@@ -42,6 +42,12 @@ built without spending money.
 
 Automatic: cost-ledger turns, queue outcomes, and eval results are
 imported on every read — no new hook needed for those paths.
+
+Factory completion reuses an unchanged duplicate. A changed record is
+appended with a `:vN` ID and a `supersedes` link to the active record.
+History is preserved in JSONL, but reports count only the latest record
+in that chain, so a correction does not double-count builds or spend.
+
 Explicit builds (a feature, PR, or artifact):
 
 ```bash

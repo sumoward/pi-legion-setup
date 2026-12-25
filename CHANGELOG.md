@@ -17,6 +17,20 @@ Work merged after the v0.1.0 cut belongs here.
   `PaidCall` (Pi Eval paid requests need a budget check and a
   `paid-calls.jsonl` entry).
 
+- Default interactive wall: lead, three workers, and a plain shell;
+  tmux keeps an opt-in legacy two-worker layout (PRs #55, #56).
+- Standalone loopback voice page with Herdr-first dispatch, GPU/CPU
+  Whisper, `worker3`, persistent send confirmation, and an activity
+  log (PRs #54, #56, #58).
+- Opt-in pi-vctx evaluation harness and an Agents Panel that reads
+  local collector and snapshot files (PR #60).
+
+### Fixed
+
+- Factory ledger reuses unchanged duplicate records and appends a
+  superseding revision for changed records without double-counting
+  builds or spend (PR #53).
+
 ## [0.1.0] - 2026-12-22
 
 First tagged release (pre-1.0: interfaces may still change).

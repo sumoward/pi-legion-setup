@@ -7,9 +7,10 @@ Prefer separate terminal tabs for Herdr and tmux to avoid a prefix conflict.
 ## tmux: `pi:wall` / `pi:ops`
 
 Attach with `swarm wall attach` (or `tmux attach -t pi:wall`). The wall panes
-are labeled `lead`, `worker1`, `worker2`, and `shell`; `ops` is a separate
-window. Use the role label rather than a pane number when sending a message
-with `swarm wall send` or reading output with `swarm wall peek`.
+are labeled `lead`, `worker1`, `worker2`, `worker3`, and `shell` by
+default; `ops` is a separate window. A new wall started with
+`PI_WORKER_COUNT=2` has no `worker3`. Use the role label rather than a pane
+number with `swarm wall send` or `swarm wall peek`.
 
 | Action | Default keys |
 | --- | --- |

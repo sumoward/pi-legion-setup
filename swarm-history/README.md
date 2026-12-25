@@ -9,6 +9,9 @@ python3 swarm-history/server.py            # http://127.0.0.1:8790
 python3 swarm-history/history.py --json    # raw JSON export
 ```
 
+The same server serves the standalone [voice page](http://127.0.0.1:8790/voice).
+See the [voice runbook](../docs/VOICE-PAGE.md) for local Whisper and dispatch.
+
 ## Data sources (read-only)
 - Pi sessions: `~/.pi/agent/sessions/*/*.jsonl` (prompts, thinking, tool calls/results, model changes)
 - Headless local runs: `~/pi-logs/*.log` — the isolated Basalt/Ollama runner
@@ -23,7 +26,7 @@ Isolation is preserved: nothing mounts the host Pi agent directory into the
 sandbox; the dashboard only reads logs the runners already persist.
 
 ## Features
-Session list by agent (lead/worker1/worker2), timeline with Prev/Next + slider
+Session list by agent (lead, worker1, worker2, worker3, shell), timeline with Prev/Next + slider
 step-through, filter by kind, full-text search, expandable raw log per event,
 queue panel, 15s auto-refresh that preserves the selected session, filter and
 event position (and does nothing when data is unchanged). FT styling, no

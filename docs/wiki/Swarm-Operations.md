@@ -2,14 +2,14 @@
 
 The commands below operate the stock tmux swarm. On 2026-12-20 Muse recorded Herdr as the Legion default with tmux retained for rollback; see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] and the [Herdr launcher guide](https://github.com/sumoward/pi-legion-setup/blob/main/README.herdr.md).
 
-## 1. 4-Pane `tmux` Terminal Wall (`pi:wall`) & Swarm Task Mode
+## 1. Interactive `tmux` Wall (`pi:wall`) & Structured Jobs
 
-Every pane is tagged with an immutable `tmux` user option `@pi_role` (`lead`, `worker1`, `worker2`, `shell`, `ops`) via `~/pi-swarm.sh tag-panes`, and `config/tmux.conf` enables `extended-keys on`, `history-limit 10000`, `mouse on`, and `allow-rename off` so Pi's OSC title rewrites or swapped pane indices never break routing.
+By default the wall has a lead, three workers, and a plain shell; `ops` is a separate window. Start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Every pane is tagged with a stable tmux user option `@pi_role` (`lead`, `worker1`, `worker2`, `worker3`, `shell`, `ops`) so title rewrites or swapped pane indices do not break routing.
 
 ### Structured Swarm Jobs
 
 `dispatch <repo> <task-id> "<purpose>"` is shorthand for `job-init <repo> <task-id> free 0 "<purpose>"`.
-Jobs run in bounded local stages and do not respawn the interactive wall. Worker1 is the
+Jobs write v3 state, run in bounded local stages, and do not respawn the interactive wall. Worker1 is the
 only writer; the operator commits its changes and freezes the SHA with `job-freeze`.
 Worker2 and shell review and test detached snapshots of that SHA. `job-done` requires both
 passing receipts; `approve-merge` requires a human at a terminal and merges only the

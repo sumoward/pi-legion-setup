@@ -21,3 +21,6 @@
 - [Handover & Merge Guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/PI-SWARM-HANDOVER.txt)
 - [Reboot Recovery Checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/REBOOT-RECOVERY-CHECKLIST.txt)
 - [Safety Extensions Policy](https://github.com/sumoward/pi-legion-setup/blob/main/SAFETY-EXTENSIONS.md)
+- [Domain Model](https://github.com/sumoward/pi-legion-setup/blob/main/docs/DOMAIN-MODEL.md)
+- [Opt-in pi-vctx Evaluation](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VCTX-EVAL-RUNBOOK.md)
+- [Agents Panel (Local Data)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AGENTS-PANEL.md)

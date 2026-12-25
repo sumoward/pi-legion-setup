@@ -9,7 +9,7 @@ Automatically brings up the entire Pi Legion stack on Windows sign-in — idempo
 ### What `scripts/legion-autostart.ps1` Does
 1. **One Windows backend**: Defaults to Basalt `qwen4`; pass `-BackendProfile ollama` for the Ollama 9B rollback setup. Autostart requires Windows Python 3.10+ and an already-provisioned backend. It refuses conflicts instead of switching engines or stopping competitors.
 2. **WSL2 Ubuntu**: Boots WSL, probes the selected backend over mirrored loopback, and logs the user supervisor timer's observed state. It does not enable or start that timer for you.
-3. **4-Pane `tmux` Swarm (`pi`)**: Starts `~/pi-swarm.sh start ~/code default` only if session `pi` is not already running.
+3. **`tmux` Swarm (`pi`)**: Starts a lead, three workers, and a plain shell in `wall`, with a separate `ops` window, only if session `pi` is absent. A fresh start with `PI_WORKER_COUNT=2` uses the legacy four-pane wall. Autostart reloads config and re-tags an existing session without resizing it.
 4. **Tailscale Check**: Verifies Tailscale IPv4 and `muse` peer visibility (read-only).
 5. **Logging**: Writes `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log` plus `logs/autostart-backend-*.jsonl` with `listener-up`, `model-ready`, and `first-completion` timings. `-SkipPreload` stops after the readiness check for the listener; Basalt can still load on its own.
 

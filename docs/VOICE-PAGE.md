@@ -12,20 +12,19 @@ focused box, bypassing the frame; it stays the in-space fallback.
 
 ## The working route
 
-Open in Chrome on the Legion (outside Muse):
-
-    http://127.0.0.1:8792/voice
-
-(Once merged, the dashboard serves the same page at
-`http://127.0.0.1:8790/voice`.)
+From the repository root in Legion WSL, run
+`python3 swarm-history/server.py` and open
+[http://127.0.0.1:8790/voice](http://127.0.0.1:8790/voice) in Chrome
+outside Muse. Port `8792` is the build ledger’s default.
 
 Record → Stop & transcribe → check text → Send to swarm. Audio is
 16 kHz mono WAV, forwarded only to local Whisper, never stored.
 Dispatch is Herdr-aware: the role (lead|worker1|worker2|worker3|shell) is
-resolved in the active Herdr pi-swarm workspace first; tmux is only a
-fallback when Herdr is unavailable, and the page reports which
-backend/pane received the text. The Dry-run check button resolves the
-destination without sending. Voice POST endpoints are loopback-only:
+resolved in the Herdr `pi-swarm` workspace first. If that workspace exists
+but lacks the selected role, dispatch refuses rather than sending to tmux.
+Tmux is a fallback only when Herdr or its swarm workspace is unavailable.
+The page reports which backend and pane received the text. The Dry-run check
+button resolves the destination without sending. Voice POST endpoints are loopback-only:
 on a non-loopback bind they are refused (403), so dispatch is never
 unauthenticated off-loopback.
 
@@ -51,7 +50,9 @@ into the transcript box still works.
 
 ## Feedback states (2026-12-22)
 
-Default target is **worker3**. The page shows a state badge
+The default is **worker3** if present, otherwise **lead**, then the first
+available role in `worker1`, `worker2` order. The shell is never selected
+as the default. The page shows a state badge
 (idle / recording / transcribing / ready / sending / sent / failed),
 a persistent confirmation after a real send (`✓ Sent to worker3 via
 herdr pane … at HH:MM:SS`), and a timestamped activity log underneath

@@ -38,16 +38,27 @@ Write-Host "Setting WSL default version to 2..." -ForegroundColor Cyan
 & wsl --set-default-version 2 2>&1 | Out-Host
 
 Write-Host "Installing Ubuntu on WSL2 (this may download ~500MB)..." -ForegroundColor Cyan
-& wsl --install -d Ubuntu --no-launch
-$installCode = $LASTEXITCODE
+$ErrorActionPreference = "Continue"
+try {
+    $installOutput = @(& wsl --install -d Ubuntu --no-launch 2>&1)
+    $installCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = "Stop"
+}
+$installText = ($installOutput -join "`n") -replace "`0", ""
+if ($installText) { Write-Host $installText }
 
-if ($installCode -ne 0) {
-    Write-CheckResult -Name "wsl --install" -Status "WARN" -Detail "Exited with code $installCode. A Windows restart may be required."
-    Write-Host "If Windows asked to restart, reboot now, then launch Ubuntu once to create your Linux user." -ForegroundColor Yellow
-    exit 10
+if ($installCode -eq 0) {
+    Write-CheckResult -Name "WSL Ubuntu Install" -Status "PASS" -Detail "Ubuntu package installed."
+} elseif ($installCode -eq 3010 -or $installText -match '(?i)\b(?:reboot|restart)(?: is)? required\b|\buntil (?:the system|Windows) is (?:rebooted|restarted)\b') {
+    Write-CheckResult -Name "wsl --install" -Status "WARN" -Detail "Exited with code $installCode. Restart Windows to continue."
+} elseif ((Test-WslUbuntuInstalled) -and -not (Test-WslUbuntuInitialized)) {
+    Write-CheckResult -Name "wsl --install" -Status "WARN" -Detail "Exited with code $installCode. Ubuntu is registered and awaiting first launch."
+} else {
+    Write-CheckResult -Name "wsl --install" -Status "FAIL" -Detail "Exited with code $installCode. Resolve the installation error above and retry."
+    exit 1
 }
 
-Write-CheckResult -Name "WSL Ubuntu Install" -Status "PASS" -Detail "Ubuntu package installed."
 Write-Host ""
 Write-Host "MANUAL STEP REQUIRED:" -ForegroundColor Yellow
 Write-Host "  1. Restart Windows if prompted."

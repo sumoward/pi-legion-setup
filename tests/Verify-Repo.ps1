@@ -67,6 +67,18 @@ foreach ($f in $psFiles) {
 # 2. JSON Validity & No-BOM Check
 $jsonFiles = Get-ChildItem -Path $RepoRoot -Recurse -Filter "*.json" |
     Where-Object { $_.FullName -notmatch $excludedDirRegex }
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $jsonParser = 'import json, pathlib, sys; json.loads(pathlib.Path(sys.argv[1]).read_bytes().decode(''utf-8''), parse_constant=int)'
+    $jsonPython = Get-Command py.exe -ErrorAction SilentlyContinue
+    $jsonPythonArgs = @()
+    if ($jsonPython) {
+        $jsonPythonArgs = @('-3')
+    } else {
+        $jsonPython = Get-Command python.exe -ErrorAction SilentlyContinue
+    }
+} else {
+    $utf8 = New-Object System.Text.UTF8Encoding($false, $true)
+}
 
 foreach ($f in $jsonFiles) {
     $rel = $f.FullName.Substring($RepoRoot.Length).TrimStart('\')
@@ -74,7 +86,20 @@ foreach ($f in $jsonFiles) {
     $validJson = $true
     $errMsg = ""
     try {
-        $null = [System.IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            if (-not $jsonPython) { throw "Python 3 is required to verify JSON in Windows PowerShell 5.1." }
+            & $jsonPython.Source @jsonPythonArgs -c $jsonParser $f.FullName 2>$null
+            if ($LASTEXITCODE -ne 0) { throw "Invalid UTF-8 or JSON (Python exited with $LASTEXITCODE)." }
+        } else {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            $null = $utf8.GetCharCount($bytes)
+            $stream = [System.IO.MemoryStream]::new($bytes)
+            try {
+                ([System.Text.Json.JsonDocument]::Parse($stream)).Dispose()
+            } finally {
+                $stream.Dispose()
+            }
+        }
     } catch {
         $validJson = $false
         $errMsg = $_.Exception.Message

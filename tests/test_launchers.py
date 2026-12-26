@@ -36,6 +36,78 @@ class TestAudioGeneratorTest(unittest.TestCase):
 
 @unittest.skipUnless(POWERSHELL, "PowerShell is not installed")
 class WindowsSetupLauncherTest(unittest.TestCase):
+    def test_wsl_install_distinguishes_failure_from_manual_followup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            installer = root / "02-install-wsl-ubuntu.ps1"
+            shutil.copyfile(ROOT / "scripts" / installer.name, installer)
+            (root / "lib").mkdir()
+            (root / "lib/Common.ps1").write_text("""
+function Refresh-SessionPath {}
+function Write-StepHeader {}
+function Write-CheckResult {
+    param($Name, $Status, $Detail)
+    Write-Host "[$Status] ${Name}: $Detail"
+}
+function Test-IsAdmin { $true }
+function Test-WslUbuntuInstalled { $script:installed -eq $true }
+function Test-WslUbuntuInitialized { $false }
+function wsl {
+    if ($args[0] -eq '--install') {
+        $script:installed = $env:UBUNTU_REGISTERED -eq 'true'
+        if ($env:WSL_INSTALL_OUTPUT) { Write-Error $env:WSL_INSTALL_OUTPUT }
+        $global:LASTEXITCODE = [int]$env:WSL_INSTALL_EXIT
+    }
+}
+""")
+            cases = (
+                (0, "", False, 10, "Ubuntu package installed."),
+                (3010, "", False, 10, "Restart Windows to continue."),
+                (1, "Changes will not be effective until the system is rebooted.",
+                 False, 10, "Restart Windows to continue."),
+                (23, "", True, 10, "Ubuntu is registered and awaiting first launch."),
+                (23, "Download failed.", False, 1, "Exited with code 23."),
+            )
+            for code, message, registered, expected_exit, expected_detail in cases:
+                with self.subTest(code=code, message=message, registered=registered):
+                    result = subprocess.run(
+                        [POWERSHELL, "-NoProfile", "-File", installer],
+                        capture_output=True, text=True, timeout=15,
+                        env=dict(os.environ, WSL_INSTALL_EXIT=str(code),
+                                 WSL_INSTALL_OUTPUT=message, UBUNTU_REGISTERED=str(registered).lower()),
+                    )
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, expected_exit, output)
+                    self.assertIn(expected_detail, output)
+                    self.assertIn(message, output)
+                    self.assertEqual("MANUAL STEP REQUIRED:" in output, expected_exit == 10, output)
+
+    def test_repo_verifier_checks_json_without_converting_keys_to_properties(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "tests").mkdir()
+            (root / "scripts/lib").mkdir(parents=True)
+            verifier = root / "tests/Verify-Repo.ps1"
+            shutil.copyfile(ROOT / "tests" / verifier.name, verifier)
+            shutil.copyfile(ROOT / "scripts/lib/Common.ps1", root / "scripts/lib/Common.ps1")
+            for name in ("first.sh", "second.sh"):
+                (root / name).write_bytes(b"#!/bin/sh\n")
+            (root / "lock.json").write_text('{"packages":{"":{}}}')
+            fixture = root / "fixture.json"
+            for content, expected_exit in ((b"{}", 0), (b"", 1), (b'{"key":NaN}', 1),
+                                           (b'{"key":}', 1), (b"\xef\xbb\xbf{}", 1)):
+                with self.subTest(content=content):
+                    fixture.write_bytes(content)
+                    result = subprocess.run(
+                        [POWERSHELL, "-NoProfile", "-File", verifier],
+                        capture_output=True, text=True, timeout=20,
+                    )
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, expected_exit, output)
+                    self.assertRegex(output, r"\[PASS\] JSON/NoBOM: [/\\]?lock\.json")
+                    status = "PASS" if expected_exit == 0 else "FAIL"
+                    self.assertRegex(output, rf"\[{status}\] JSON/NoBOM: [/\\]?fixture\.json")
+
     def test_step_05_status_controls_setup_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

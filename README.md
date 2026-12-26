@@ -116,14 +116,19 @@ sequenceDiagram
 
 ## One-Click Setup (`RUN-ALL.bat`)
 
-On a fresh setup, provision the reviewed native WSL Node/npm, Windows Python
-3.10+ (`py -3`), and Windows Ollama releases first. Then run
-**[RUN-ALL.bat](RUN-ALL.bat)** (or `.\RUN-ALL.ps1` in PowerShell). The
+Before starting, install Windows Python 3.10+ (`py -3`) for the configuration
+backup. Before verification, install Windows Node.js/npm and native Windows Pi
+(`npm install -g @earendil-works/pi-coding-agent@1.10.0`) so `node`, `npm`, and
+`pi` are on your Windows PATH, and start a reviewed Windows Ollama release on
+`127.0.0.1:11434`. Step 03 configures Windows Pi but installs the Pi CLI only
+inside WSL.
+
+Run **[RUN-ALL.bat](RUN-ALL.bat)** (or `.\RUN-ALL.ps1` in PowerShell). The
 orchestrator backs up existing allowlisted configs into each user's private
 `.pi-legion-backups` directory before changing them.
 
 1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale (redacted), and BOM diagnostics.
-2. `scripts/02-install-wsl-ubuntu.ps1` — Self-elevates via UAC **only** if Ubuntu is missing. Restart if asked, launch Ubuntu once to create your non-root Linux user, then re-run `RUN-ALL.bat`.
+2. `scripts/02-install-wsl-ubuntu.ps1` — The runner elevates this step via UAC **only** if Ubuntu is missing. Restart if asked and launch Ubuntu once to create your non-root Linux user. Install the reviewed Linux-native Node.js and npm **inside Ubuntu** (Windows Node/npm do not count), then re-run `RUN-ALL.bat` to continue with step 03.
 3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL Pi config and local extensions, installs Ubuntu packages and pinned Pi `1.10.0`, optionally installs the pinned npm extensions (`-SkipNpmExtensions` to skip), and probes mirrored Ollama loopback. SSH setup is opt-in via `PI_SSH_PUBKEY`.
 4. `scripts/04-tmux-launcher.ps1` — Deploys `~/pi-swarm.sh`, `~/pi-worktree.sh`, `~/pi-github-dispatch.sh`, `~/pi-supervisor.sh`, `~/.tmux.conf`, `model-fallback.json`, `damage-control-rules.yaml`, local `.ts` extensions, and systemd user units (`-EnableSupervisorTimer` to enable timer).
 5. `scripts/05-verify.ps1` — End-to-end verification checklist (including extensions & `model-fallback.json`); writes a secret-free summary to `output.txt`.

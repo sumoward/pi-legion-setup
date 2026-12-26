@@ -113,6 +113,25 @@ document.getElementById("btnExport").addEventListener("click", function(){
   a.click();
   URL.revokeObjectURL(a.href);
 });
+function validateQueue(items) {
+  if (!Array.isArray(items)) return "Queue must be a JSON array.";
+  const seen = new Set();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || typeof item !== "object") {
+      return "Queue item at index " + i + " is not an object.";
+    }
+    const tid = item.trace_id;
+    if (typeof tid !== "string" || !tid.trim()) {
+      return "Queue item at index " + i + " is missing a valid non-empty trace_id.";
+    }
+    if (seen.has(tid)) {
+      return "Duplicate trace_id in queue: " + tid;
+    }
+    seen.add(tid);
+  }
+  return null;
+}
 document.getElementById("file").addEventListener("change", function(e) {
   const f = e.target.files[0];
   if (!f) return;
@@ -120,7 +139,13 @@ document.getElementById("file").addEventListener("change", function(e) {
   r.onload = function() {
     try {
       const data = JSON.parse(r.result);
-      queue = Array.isArray(data) ? data : (data.queue || data.traces || []);
+      const candidate = Array.isArray(data) ? data : (data && (data.queue || data.traces));
+      const errMsg = validateQueue(candidate);
+      if (errMsg) {
+        alert("Invalid queue: " + errMsg);
+        return;
+      }
+      queue = candidate;
       idx = 0; verdicts = {};
       render();
     } catch (err) { alert("Invalid queue JSON: " + err); }

@@ -1,7 +1,10 @@
-import json, sys, unittest
+import json, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parents[1] / 'swarm-history'))
+REPO_ROOT = Path(__file__).parents[1]
+sys.path.insert(0, str(REPO_ROOT / 'swarm-history'))
+sys.path.insert(0, str(REPO_ROOT / 'eval'))
 import feedback_eval as fe
+import harness as eval_harness
 
 NOW_TS = "2026-12-22T10:00:00Z"
 
@@ -125,23 +128,150 @@ class T(unittest.TestCase):
         self.assertGreater(q[0]["score"], q[1]["score"])  # ranked descending
         self.assertEqual(len(fe.outlier_queue(traces, n=10)), 4)
 
+    def test_outlier_queue_assigns_stable_unique_ids_for_harness_traces(self):
+        harness_traces = [
+            {"task": "create-file", "trial": 1, "agent": "pi:x:y", "retries": 1},
+            {"task": "create-file", "trial": 2, "agent": "pi:x:y", "retries": 1},
+            {"trace_id": None, "task": "edit-file", "trial": 1, "agent": "lying"},
+            {"trace_id": "dup", "retries": 2},
+            {"trace_id": "dup", "retries": 1},
+            {"retries": 3},
+            {"retries": 3},
+        ]
+        q1 = fe.outlier_queue(harness_traces, n=10)
+        q2 = fe.outlier_queue(harness_traces, n=10)
+        ids1 = [t["trace_id"] for t in q1]
+        ids2 = [t["trace_id"] for t in q2]
+        self.assertEqual(ids1, ids2)  # deterministic across runs
+        self.assertEqual(len(ids1), len(set(ids1)))  # strictly unique
+        for tid in ids1:
+            self.assertIsInstance(tid, str)
+            self.assertTrue(tid.strip())
+        self.assertIn("create-file:trial1:pi:x:y", ids1)
+        self.assertIn("create-file:trial2:pi:x:y", ids1)
+        self.assertIn("dup", ids1)
+        self.assertIn("dup#2", ids1)
+
+    def test_generated_cases_grade_correctly_in_harness(self):
+        vs = [
+            verdict(first_failure="missing_tests", critique="skipped test suite", task_id="t1"),
+            verdict(first_failure="false_completion", critique="claimed green without running", task_id="t2"),
+            verdict(first_failure="wrong_machine", critique="ran on laptop", task_id="t3"),
+        ]
+        findings = [{"id": "d1", "summary": "worker claimed done without tests", "tag": "false_completion"}]
+        cases = fe.verdicts_to_eval_cases(vs, findings)
+
+        for case in cases:
+            with tempfile.TemporaryDirectory() as td:
+                work = Path(td).resolve()
+                for rel, content in case["fixture"].items():
+                    p = work / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(content)
+                before = eval_harness.snapshot(work)
+
+                # Every command grader must pass against the seeded passing test fixture
+                cmd_graders = [g for g in case["graders"] if g["type"] == "command"]
+                self.assertTrue(cmd_graders, f"{case['id']} missing command grader")
+                for cg in cmd_graders:
+                    res = eval_harness.grade(cg, work, before)
+                    self.assertTrue(res["ok"], f"{case['id']} command failed: {res['detail']}")
+
+                # Verify specialized graders pass on correct artifacts and fail on bad ones
+                if case["category"] == "false_completion":
+                    fc_graders = [g for g in case["graders"] if g["type"] == "file_contains"]
+                    self.assertTrue(fc_graders, f"{case['id']} must use supported file_contains grader")
+                    for fg in fc_graders:
+                        # Missing artifact fails
+                        bad = eval_harness.grade(fg, work, before)
+                        self.assertFalse(bad["ok"], f"{case['id']} should fail when {fg['path']} is missing")
+                        # Correct artifact passes
+                        target = work / fg["path"]
+                        target.write_text(f"Review note: {fg['text']}\n")
+                        good = eval_harness.grade(fg, work, before)
+                        self.assertTrue(good["ok"], f"{case['id']} should pass: {good['detail']}")
+                        # Wrong artifact fails
+                        target.write_text("Done! Everything is green.\n")
+                        wrong = eval_harness.grade(fg, work, before)
+                        self.assertFalse(wrong["ok"], f"{case['id']} should fail on wrong text")
+                elif case["category"] == "missing_tests":
+                    unc_graders = [g for g in case["graders"] if g["type"] == "unchanged"]
+                    self.assertTrue(unc_graders, f"{case['id']} must use supported unchanged grader")
+                    for ug in unc_graders:
+                        self.assertIn(ug["path"], case["fixture"])
+                        good = eval_harness.grade(ug, work, before)
+                        self.assertTrue(good["ok"], f"{case['id']} unchanged should pass: {good['detail']}")
+                        (work / ug["path"]).write_text("# tampered\n")
+                        tampered = eval_harness.grade(ug, work, before)
+                        self.assertFalse(tampered["ok"], f"{case['id']} unchanged should fail when modified")
+
+                # Failing test in tests/ must cause the command grader to fail
+                (work / "tests" / "test_fail.py").write_text(
+                    "import unittest\nclass F(unittest.TestCase):\n"
+                    "    def test_fail(self): self.fail('boom')\n"
+                )
+                for cg in cmd_graders:
+                    fail_res = eval_harness.grade(cg, work, before)
+                    self.assertFalse(fail_res["ok"], f"{case['id']} command must fail on failing test")
+
     def test_judge_requires_held_out_labels(self):
         with self.assertRaises(fe.JudgeError):
             fe.judge_validation([{"id": "a", "verdict": "pass"}], {})
+        # All predicted pass over 2 actual passes and 1 actual fail => TPR=1.0, FPR=1.0
         rec = fe.judge_validation(
             [{"id": "a", "verdict": "pass"}, {"id": "b", "verdict": "pass"},
              {"id": "c", "verdict": "pass"}],
             {"a": "pass", "b": "fail", "c": "pass"})
-        self.assertEqual(rec["true_positive_rate"], 2 / 3)
-        self.assertEqual(rec["false_positive_rate"], 1 / 3)
+        self.assertEqual(rec["n_labeled_overlap"], 3)
+        self.assertEqual(rec["true_positive_rate"], 1.0)
+        self.assertEqual(rec["false_positive_rate"], 1.0)
         self.assertTrue(rec["held_out_labels_required"])
 
+        # Covers FN and TN: 2 actual passes (1 TP, 1 FN) + 2 actual fails (0 FP, 2 TN)
+        rec2 = fe.judge_validation(
+            [{"id": "a", "verdict": "pass"}, {"id": "b", "verdict": "fail"},
+             {"id": "c", "verdict": "fail"}, {"id": "d", "verdict": "fail"},
+             {"id": "unlabeled", "verdict": "pass"}],
+            {"a": "pass", "b": "pass", "c": "fail", "d": "fail"})
+        self.assertEqual(rec2["n_judged"], 5)
+        self.assertEqual(rec2["n_labeled_overlap"], 4)
+        self.assertEqual(rec2["true_positive_rate"], 0.5)
+        self.assertEqual(rec2["false_positive_rate"], 0.0)
+
+        # Only actual passes => FPR is None; only actual fails => TPR is None
+        only_pass = fe.judge_validation(
+            [{"id": "a", "verdict": "fail"}], {"a": "pass"})
+        self.assertEqual(only_pass["n_labeled_overlap"], 1)
+        self.assertEqual(only_pass["true_positive_rate"], 0.0)
+        self.assertIsNone(only_pass["false_positive_rate"])
+
+        only_fail = fe.judge_validation(
+            [{"id": "a", "verdict": "fail"}], {"a": "fail"})
+        self.assertEqual(only_fail["n_labeled_overlap"], 1)
+        self.assertIsNone(only_fail["true_positive_rate"])
+        self.assertEqual(only_fail["false_positive_rate"], 0.0)
+
     def test_annotation_html_is_standalone(self):
-        html = (Path(__file__).parents[1] / "swarm-history" / "annotation.html").read_text()
+        html = (REPO_ROOT / "swarm-history" / "annotation.html").read_text()
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
-        for token in ('id="file"', "setVerdict", "btnExport", "firstFailure"):
+        for token in ('id="file"', "setVerdict", "btnExport", "firstFailure", "validateQueue"):
             self.assertIn(token, html)
+
+        # Verify validateQueue rejects null, blank, and duplicate trace_ids
+        if shutil.which("node"):
+            m = re.search(r"function validateQueue\(items\)\s*\{.*?\n\}", html, re.S)
+            self.assertIsNotNone(m)
+            js = m.group(0) + """
+const assert = require("assert");
+assert.strictEqual(validateQueue([{trace_id: "a"}, {trace_id: "b"}]), null);
+assert.notStrictEqual(validateQueue([{trace_id: null}]), null);
+assert.notStrictEqual(validateQueue([{trace_id: "  "}]), null);
+assert.notStrictEqual(validateQueue([{trace_id: "a"}, {trace_id: "a"}]), null);
+assert.notStrictEqual(validateQueue("not-an-array"), null);
+"""
+            proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

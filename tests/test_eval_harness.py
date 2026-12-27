@@ -1,14 +1,133 @@
+import contextlib
+import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from eval import harness
 from eval.harness import (agent_command, compare, grade, redact,
                           render_report, run_trial, snapshot, summarise)
 
 SUITE = json.loads(
     (Path(__file__).resolve().parents[1] / "eval" / "tasks.json").read_text())
+
+
+class EvalCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.checkpoint = self.out / "checkpoint.json"
+        self.argv = ["run", "--agent", "noop", "--trials", "2",
+                     "--only", "create-file", "--no-warmup", "--out", str(self.out)]
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def interrupt_run(self):
+        first = run_trial(SUITE["tasks"][0], "noop", 1, None)
+        with mock.patch.object(harness, "run_trial",
+                               side_effect=[first, KeyboardInterrupt]):
+            with self.assertRaises(KeyboardInterrupt):
+                harness.main(self.argv)
+        return first
+
+    def test_interrupted_run_preserves_trials_and_resume_publishes_all(self):
+        first = self.interrupt_run()
+        self.assertEqual(json.loads(self.checkpoint.read_text()), {
+            "suite": SUITE["name"], "suite_version": SUITE["version"],
+            "agent": "noop", "trials_per_task": 2, "task_ids": ["create-file"],
+            "traces": [first],
+        })
+        self.assertEqual({p.name for p in self.out.iterdir()}, {"checkpoint.json"})
+
+        with mock.patch.object(harness, "run_trial", wraps=run_trial) as run:
+            self.assertEqual(harness.main(self.argv + ["--resume"]), 0)
+        self.assertEqual([(c.args[0]["id"], c.args[2]) for c in run.call_args_list],
+                         [("create-file", 2)])
+        traces = [json.loads(line) for line in
+                  (self.out / "trace.jsonl").read_text().splitlines()]
+        self.assertEqual(traces[0], first)
+        self.assertEqual([t["trial"] for t in traces], [1, 2])
+        summary = json.loads((self.out / "results.json").read_text())
+        self.assertEqual(summary["totals"]["trials"], 2)
+        self.assertEqual((self.out / "report.md").read_text(), render_report(summary))
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"results.json", "trace.jsonl", "report.md"})
+
+    def test_resume_rejects_mismatched_checkpoint_before_dispatch(self):
+        self.interrupt_run()
+        saved = json.loads(self.checkpoint.read_text())
+        for key, value in (("agent", "lying"), ("suite", "other"),
+                           ("suite_version", 999), ("trials_per_task", 3),
+                           ("task_ids", [])):
+            with self.subTest(key=key):
+                incompatible = json.dumps({**saved, key: value})
+                self.checkpoint.write_text(incompatible)
+                self.stderr.truncate(0)
+                self.stderr.seek(0)
+                with mock.patch.object(harness, "run_trial") as run:
+                    with self.assertRaises(SystemExit) as exc:
+                        harness.main(self.argv + ["--resume"])
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(f"checkpoint does not match this run: {key}",
+                              self.stderr.getvalue())
+                run.assert_not_called()
+                self.assertEqual(self.checkpoint.read_text(), incompatible)
+
+    def test_fresh_run_discards_stale_checkpoint_before_first_trial(self):
+        self.interrupt_run()
+        with mock.patch.object(harness, "run_trial", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                harness.main(self.argv)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+        with mock.patch.object(harness, "run_trial", wraps=run_trial) as run:
+            self.assertEqual(harness.main(self.argv + ["--resume"]), 0)
+        self.assertEqual([c.args[2] for c in run.call_args_list], [1, 2])
+
+    def test_failed_publish_keeps_checkpoint_and_previous_file(self):
+        report = self.out / "report.md"
+        report.write_text("previous report")
+        replace = harness.os.replace
+
+        def fail_report(src, dest):
+            if dest == report:
+                raise OSError("report replace failed")
+            return replace(src, dest)
+
+        with mock.patch.object(harness.os, "replace", side_effect=fail_report):
+            with self.assertRaisesRegex(OSError, "report replace failed"):
+                harness.main(self.argv)
+        self.assertEqual(report.read_text(), "previous report")
+        saved = json.loads(self.checkpoint.read_text())
+        self.assertEqual([t["trial"] for t in saved["traces"]], [1, 2])
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"checkpoint.json", "results.json", "trace.jsonl", "report.md"})
+
+        with mock.patch.object(harness, "run_trial") as run:
+            self.assertEqual(harness.main(self.argv + ["--resume"]), 0)
+        run.assert_not_called()
+        self.assertFalse(self.checkpoint.exists())
+        self.assertNotEqual(report.read_text(), "previous report")
+
+    def test_blocked_warmup_replaces_stale_outputs_without_losing_checkpoint(self):
+        self.interrupt_run()
+        saved = self.checkpoint.read_text()
+        for name in ("results.json", "trace.jsonl", "report.md"):
+            (self.out / name).write_text("stale")
+        argv = [arg for arg in self.argv if arg != "--no-warmup"]
+        with mock.patch.object(harness, "warmup", return_value={"ready": False}):
+            with mock.patch.object(harness, "run_trial") as run:
+                self.assertEqual(harness.main(argv + ["--resume"]), 2)
+        run.assert_not_called()
+        self.assertEqual(self.checkpoint.read_text(), saved)
+        self.assertTrue(json.loads((self.out / "results.json").read_text())["blocked"])
+        self.assertEqual((self.out / "trace.jsonl").read_text(), "")
+        self.assertIn("BLOCKED: warmup gate failed", (self.out / "report.md").read_text())
+        self.assertEqual({p.name for p in self.out.iterdir()},
+                         {"checkpoint.json", "results.json", "trace.jsonl", "report.md"})
 
 
 class EvalHarnessTests(unittest.TestCase):

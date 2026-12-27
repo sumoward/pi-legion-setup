@@ -1,0 +1,19 @@
+[Unit]
+Description=Pi Swarm tmux wall watchdog (auto-recovers pi:wall on WSL boot/restart)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/pi-legion-setup
+EnvironmentFile=-%h/.config/pi-swarm/autostart.env
+ExecStart=/usr/bin/env bash %h/code/pi-legion-setup/wsl/ensure-swarm-wall.sh --watch
+Restart=always
+RestartSec=10
+KillMode=process
+StandardOutput=append:%h/pi-logs/swarm-wall.log
+StandardError=append:%h/pi-logs/swarm-wall.log
+
+[Install]
+WantedBy=default.target

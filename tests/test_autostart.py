@@ -17,7 +17,11 @@ class TestAutostartSetup(unittest.TestCase):
         self.assertNotIn('0.0.0.0', unit)
 
     def test_shell_scripts_pass_bash_syntax_check(self):
-        for rel in ('wsl/install-systemd-autostart.sh', 'scripts/dell-omarchy-autostart.sh'):
+        for rel in (
+            'wsl/install-systemd-autostart.sh',
+            'wsl/ensure-swarm-wall.sh',
+            'scripts/dell-omarchy-autostart.sh',
+        ):
             res = subprocess.run(['bash', '-n', str(REPO / rel)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f'{rel}: {res.stderr}')
 
@@ -154,8 +158,170 @@ class TestAutostartSetup(unittest.TestCase):
     def test_legion_autostart_ps1_invokes_systemd_services_setup(self):
         ps1 = (REPO / 'scripts' / 'legion-autostart.ps1').read_text()
         self.assertIn('wsl/install-systemd-autostart.sh', ps1)
+        self.assertIn('wsl/ensure-swarm-wall.sh', ps1)
+        self.assertIn('swarm-history/peer_link.py', ps1)
         self.assertIn('pi-swarm-dashboard.service', ps1)
         self.assertIn('pi-status-api.service', ps1)
+
+    def test_wall_and_peer_link_systemd_units(self):
+        wall_unit = (REPO / 'supervisor' / 'systemd' / 'pi-swarm-wall.service').read_text()
+        self.assertIn('ensure-swarm-wall.sh --watch', wall_unit)
+        self.assertIn('KillMode=process', wall_unit)
+        self.assertIn('Restart=always', wall_unit)
+        self.assertIn('WantedBy=default.target', wall_unit)
+
+        peer_svc = (REPO / 'supervisor' / 'systemd' / 'pi-peer-link.service').read_text()
+        self.assertIn('swarm-history/peer_link.py probe', peer_svc)
+        peer_timer = (REPO / 'supervisor' / 'systemd' / 'pi-peer-link.timer').read_text()
+        self.assertIn('OnUnitActiveSec=120s', peer_timer)
+        self.assertIn('WantedBy=timers.target', peer_timer)
+
+    def test_wsl_systemd_installer_wall_peer_link_and_no_duplicate_dashboard(self):
+        script = REPO / 'wsl' / 'install-systemd-autostart.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            user_dir = Path(tmp) / '.config' / 'systemd' / 'user'
+            user_dir.mkdir(parents=True)
+            # Simulate existing Legion pi-dashboard.service on :8790
+            (user_dir / 'pi-dashboard.service').write_text('[Unit]\nDescription=Existing\n')
+
+            bin_dir = Path(tmp) / 'bin'
+            bin_dir.mkdir()
+            calls = Path(tmp) / 'calls.log'
+            for tool in ('systemctl', 'loginctl'):
+                p = bin_dir / tool
+                p.write_text(
+                    '#!/usr/bin/env bash\n'
+                    f'echo "{tool} $*" >> "{calls}"\n'
+                    'if [[ "$*" == *"is-active"* ]]; then echo active; exit 0; fi\n'
+                    'if [[ "$*" == *"show-user"* ]]; then echo yes; exit 0; fi\n'
+                    'exit 0\n'
+                )
+                p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+            env = {
+                **os.environ,
+                'HOME': tmp,
+                'XDG_CONFIG_HOME': f'{tmp}/.config',
+                'PATH': f'{bin_dir}:' + os.environ['PATH'],
+            }
+            res = subprocess.run(
+                ['bash', str(script), '--wall', '--peer-link', '--backend', 'ollama'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse((user_dir / 'pi-swarm-dashboard.service').exists())
+            self.assertTrue((user_dir / 'pi-swarm-wall.service').is_file())
+            self.assertTrue((user_dir / 'pi-peer-link.service').is_file())
+            self.assertTrue((user_dir / 'pi-peer-link.timer').is_file())
+            env_file = Path(tmp) / '.config' / 'pi-swarm' / 'autostart.env'
+            self.assertIn('PI_LOCAL_PROFILE=ollama', env_file.read_text())
+            self.assertIn('systemctl --user restart pi-swarm-wall.service', calls.read_text())
+
+            un = subprocess.run(
+                ['bash', str(script), '--uninstall', '--wall', '--peer-link'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(un.returncode, 0, un.stderr)
+            self.assertFalse((user_dir / 'pi-swarm-wall.service').exists())
+            self.assertFalse((user_dir / 'pi-peer-link.timer').exists())
+            self.assertTrue((user_dir / 'pi-dashboard.service').is_file())
+
+    def test_ensure_swarm_wall_once_and_already_running(self):
+        script = REPO / 'wsl' / 'ensure-swarm-wall.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / 'bin'
+            bin_dir.mkdir()
+            marker = Path(tmp) / 'tmux-running'
+            started_log = Path(tmp) / 'swarm-started.log'
+
+            tmux_stub = bin_dir / 'tmux'
+            tmux_stub.write_text(
+                '#!/usr/bin/env bash\n'
+                f'if [[ "$1" == "has-session" ]]; then [[ -f "{marker}" ]]; exit $?; fi\n'
+                f'if [[ "$1" == "list-windows" ]]; then [[ -f "{marker}" ]] && cat "{marker}"; exit 0; fi\n'
+                f'if [[ "$1" == "kill-session" ]]; then rm -f "{marker}"; exit 0; fi\n'
+                'exit 0\n'
+            )
+            tmux_stub.chmod(tmux_stub.stat().st_mode | stat.S_IXUSR)
+
+            curl_stub = bin_dir / 'curl'
+            curl_stub.write_text('#!/usr/bin/env bash\nexit 0\n')
+            curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+
+            swarm_stub = Path(tmp) / 'pi-swarm.sh'
+            swarm_stub.write_text(
+                '#!/usr/bin/env bash\n'
+                f'echo "profile=${{PI_LOCAL_PROFILE}} model=${{PI_LEAD_MODEL}} args=$*" >> "{started_log}"\n'
+                f'if [[ "$1" == "start" ]]; then\n'
+                '  # Spawn a background child (like tmux server) to verify fd 9 is NOT inherited.\n'
+                '  sleep 5 </dev/null >/dev/null 2>&1 &\n'
+                f'  printf "wall\\nops\\n" > "{marker}"\n'
+                'fi\n'
+                'exit 0\n'
+            )
+
+            env = {
+                **os.environ,
+                'HOME': tmp,
+                'XDG_CONFIG_HOME': f'{tmp}/.config',
+                'XDG_STATE_HOME': f'{tmp}/.local/state',
+                'XDG_RUNTIME_DIR': tmp,
+                'PATH': f'{bin_dir}:' + os.environ['PATH'],
+            }
+            first = subprocess.run(
+                ['bash', str(script), '--once', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn('TMUX_ACTION=STARTED backend=ollama', first.stdout)
+            self.assertIn('profile=ollama model=ollama/qwen3.5:9b args=start', started_log.read_text())
+
+            second = subprocess.run(
+                ['bash', str(script), '--once', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn('TMUX_ACTION=ALREADY_RUNNING backend=ollama', second.stdout)
+
+            # Missing wall window (only ops left) must trigger recovery.
+            marker.write_text('ops\n')
+            recovered = subprocess.run(
+                ['bash', str(script), '--once', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertIn('TMUX_ACTION=STARTED backend=ollama', recovered.stdout)
+
+            # Explicit kill-all sentinel (scoped per session) prevents --watch from relaunching.
+            marker.unlink(missing_ok=True)
+            user = os.environ.get('USER') or str(os.getuid())
+            sentinel = Path(tmp) / f'pi-swarm-wall-stopped-{user}-pi'
+            sentinel.touch()
+            watch_env = {**env, 'PI_WALL_WATCH_INTERVAL_SEC': '1'}
+            proc = subprocess.Popen(
+                ['bash', str(script), '--watch', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=watch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                import time
+                time.sleep(1.5)
+                proc.terminate()
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            self.assertFalse(marker.exists(), '--watch must not relaunch after explicit kill-all')
+
+    def test_install_and_uninstall_autostart_support_unattended_mode(self):
+        install_ps1 = (REPO / 'scripts' / 'install-autostart.ps1').read_text()
+        self.assertIn('[switch]$Unattended', install_ps1)
+        self.assertIn('New-ScheduledTaskTrigger -AtStartup', install_ps1)
+        self.assertIn('tailscale set --unattended', install_ps1)
+        self.assertIn('LogonType S4U', install_ps1)
+
+        uninstall_ps1 = (REPO / 'scripts' / 'uninstall-autostart.ps1').read_text()
+        self.assertIn('[switch]$DisableTailscaleUnattended', uninstall_ps1)
+        self.assertIn('tailscale set --unattended=false', uninstall_ps1)
 
 
 if __name__ == '__main__':

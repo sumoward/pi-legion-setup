@@ -670,9 +670,33 @@ def host_allowed(host, allow_remote=False):
         isinstance(addr, ipaddress.IPv6Address) and addr in _TAILSCALE_V6)
 
 
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _is_tailscale_magicdns_host(hostname):
+    """Return True iff hostname is a valid Tailscale MagicDNS FQDN (<node>.<tailnet>.ts.net)."""
+    if not hostname or len(hostname) > 253 or not hostname.endswith(".ts.net"):
+        return False
+    labels = hostname.split(".")
+    if len(labels) < 4:
+        return False
+    return all(_DNS_LABEL_RE.match(label) for label in labels)
+
+
+def _normalize_allow_host(raw):
+    host = raw.strip().lower()
+    if host.startswith("[") and host.endswith("]") and len(host) > 2:
+        host = host[1:-1]
+    return host
+
+
 def make_handler(queue_root="~/pi-queue", swarm_dir="~/code/.swarm",
-                 bind_host="127.0.0.1", allow_remote=False):
-    allowed_hosts = {"localhost", "127.0.0.1", "::1", str(bind_host).lower()}
+                 bind_host="127.0.0.1", allow_remote=False, allow_hosts=()):
+    extra_hosts = {
+        _normalize_allow_host(h) for raw in (allow_hosts or ())
+        for h in str(raw).split(",") if h.strip()
+    }
+    allowed_hosts = {"localhost", "127.0.0.1", "::1", _normalize_allow_host(str(bind_host))} | extra_hosts
 
     class Handler(BaseHTTPRequestHandler):
         # Socket read/write deadline: a peer that never finishes its
@@ -702,7 +726,7 @@ def make_handler(queue_root="~/pi-queue", swarm_dir="~/code/.swarm",
                 host = host[1:].split("]", 1)[0]
             else:
                 host = host.split(":", 1)[0]
-            return host in allowed_hosts
+            return host in allowed_hosts or _is_tailscale_magicdns_host(host)
 
         def do_GET(self):
             if not self._host_ok():
@@ -805,15 +829,20 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8791)
     parser.add_argument("--allow-remote", action="store_true",
                         help="allow a non-loopback/non-Tailscale bind (no auth: risky)")
+    parser.add_argument("--allow-host", action="append", default=[],
+                        help="additional allowed Host hostname (repeatable; also SWARM_ALLOWED_HOSTS)")
     args = parser.parse_args()
     if args.serve:
         if not host_allowed(args.host, args.allow_remote):
             parser.error(f"refusing to bind {args.host}: loopback/Tailscale only "
                          "(--allow-remote overrides; there is no auth)")
+        env_hosts = [h for h in os.environ.get("SWARM_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        allow_hosts = [*env_hosts, *args.allow_host]
         print(f"Pi Swarm status http://{args.host}:{args.port}/api/status")
         make_server(args.host, args.port,
                     make_handler(args.queue, args.swarm_dir,
-                                 args.host, args.allow_remote)).serve_forever()
+                                 args.host, args.allow_remote,
+                                 allow_hosts=allow_hosts)).serve_forever()
     else:
         print(json.dumps(build_status(args.queue, args.swarm_dir),
                          indent=2, allow_nan=False))

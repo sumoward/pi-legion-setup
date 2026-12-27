@@ -29,11 +29,15 @@ on a non-loopback bind they are refused (403), so dispatch is never
 unauthenticated off-loopback.
 
 Requests are also checked against cross-site and DNS-rebinding attacks:
-`Host` must be `localhost`, `127.0.0.1`, `[::1]` or the exact `--host`
-address (403 otherwise), and a voice POST that sends `Origin` must send
-this server's own loopback origin and port. `dispatch` and `new-project`
-need `Content-Type: application/json`; `transcribe` needs `audio/*` or
-`application/octet-stream` (415 otherwise). With curl, set it with `-H`.
+`Host` must be `localhost`, `127.0.0.1`, `[::1]`, the exact `--host`
+address, a Tailscale Serve MagicDNS FQDN (`<node>.<tailnet>.ts.net`, when
+bound on loopback), or an explicit `--allow-host` / `SWARM_ALLOWED_HOSTS`
+entry (403 otherwise). A voice POST that sends `Origin` must match either
+this server's own loopback origin and port, or the same Tailscale Serve
+`https://` host and port (`--allow-host` entries match exact host and port).
+`dispatch` and `new-project` need `Content-Type: application/json`;
+`transcribe` needs `audio/*` or `application/octet-stream` (415 otherwise).
+With curl, set it with `-H`.
 
 Clear any multi-line draft at the lead's Pi prompt before selecting
 **New Project**. After confirmation, it clears the current input line and

@@ -557,6 +557,37 @@ class T(unittest.TestCase):
         self.assertFalse(status.host_allowed('192.168.1.10'))
         self.assertTrue(status.host_allowed('192.168.1.10', allow_remote=True))
 
+    def test_http_tailscale_serve_and_allow_hosts(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, 'queue/queued/a.json', {'id': 'a', 'title': 'A'})
+            server = ThreadingHTTPServer(
+                ('127.0.0.1', 0),
+                status.make_handler(Path(d) / 'queue', Path(d) / 'swarm',
+                                    allow_hosts=('gaming', '[2001:db8::10]', '2001:db8::11')))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f'http://127.0.0.1:{server.server_address[1]}'
+                for ok_host in ('gaming.tail-example.ts.net',
+                                'gaming.tail-example.ts.net:8791',
+                                'gaming:8791',
+                                '[2001:db8::10]:8791',
+                                '[2001:db8::11]:8791'):
+                    req = urllib.request.Request(base + '/api/health',
+                                                 headers={'Host': ok_host})
+                    with urllib.request.urlopen(req) as r:
+                        self.assertEqual(r.status, 200, ok_host)
+                for bad_host in ('ts.net', 'tail-example.ts.net',
+                                 'gaming.tail-example.ts.net.evil.example'):
+                    req = urllib.request.Request(base + '/api/health',
+                                                 headers={'Host': bad_host})
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req)
+                    self.assertEqual(ctx.exception.code, 403, bad_host)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == '__main__':
     unittest.main()

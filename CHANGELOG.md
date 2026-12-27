@@ -34,6 +34,12 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- Dashboard/voice server (`swarm-history/server.py`) and status API
+  (`swarm-history/status.py`) accept Tailscale Serve MagicDNS
+  (`<node>.<tailnet>.ts.net`, HTTPS `Origin` matching `Host` on voice
+  POSTs) and explicit `--allow-host` / `SWARM_ALLOWED_HOSTS` entries when
+  bound on loopback, resolving 403 errors when proxied over Tailscale
+  Serve while keeping DNS-rebinding and cross-origin protections intact.
 - Factory ledger reuses unchanged duplicate records and appends a
   superseding revision for changed records without double-counting
   builds or spend (PR #53).

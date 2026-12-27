@@ -305,3 +305,81 @@ emit("end")
                               held["result"]["provider"],
                               held["result"]["model"]),
                              ("ollama", "", ""))
+
+    def test_malformed_claimed_json_is_quarantined_without_halting_queue_or_replaying(self):
+        self.command("status")
+        live_token = "b" * 32
+        live_path = self.queue / "claimed" / "live-job.json"
+        live_path.write_text(json.dumps({"id": "live-job", "_claim": {"lease": live_token, "at": "fixture"}}))
+        raw_corrupt = "{\nnot json\n"
+        (self.queue / "claimed" / "corrupt.json").write_text(raw_corrupt)
+        self.submit("valid-job")
+
+        with (self.queue / "claimed" / f"{live_token}.lease").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            status = self.command("status").stdout
+            self.assertIn("Active jobs : 1 / 2", status)
+            self.assertTrue(live_path.exists())
+            self.assertFalse((self.queue / "claimed" / "corrupt.json").exists())
+
+        self.command("once")
+        self.assertEqual(self.event_list(), [["valid-job", "start", "basalt"], ["valid-job", "end", "basalt"]])
+        self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
+        self.assertEqual(self.receipt("done", "valid-job")["id"], "valid-job")
+
+        quarantined = list((self.queue / "rejected").glob("claimed-*.json"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].read_text(), raw_corrupt)
+
+        failed = self.receipt("failed", "corrupt")
+        self.assertEqual(failed["id"], "corrupt")
+        self.assertEqual(failed["result"]["status"], "failed")
+        self.assertEqual(failed["result"]["reason"], "malformed_claim")
+        self.assertEqual(failed["result"]["originalFile"], "corrupt.json")
+        self.assertEqual(failed["result"]["quarantinedFile"], str(quarantined[0]))
+        self.assertIn("JSONDecodeError", failed["result"]["error"])
+
+        report = next((self.root / "reports").glob("*.md")).read_text()
+        self.assertIn("malformed_claim", report)
+        self.assertIn(quarantined[0].name, report)
+
+        # Ambiguous claimed work must not be silently replayed on resubmission or file drop.
+        self.assertIn("Duplicate submission ignored", self.submit("corrupt").stdout)
+        (self.queue / "queued" / "corrupt-drop.json").write_text(
+            json.dumps(dict(id="corrupt", repo=str(self.repo), localProfile="basalt")))
+        self.command("once")
+        self.assertEqual(self.event_list(), [["valid-job", "start", "basalt"], ["valid-job", "end", "basalt"]])
+        self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_structurally_malformed_claimed_entries_are_quarantined_and_unrelated_jobs_run(self):
+        self.command("status")
+        claimed = self.queue / "claimed"
+        (claimed / "not-object.json").write_text(json.dumps(["bad"]))
+        (claimed / "bad-dest.json").write_text(json.dumps({"id": "bad-dest", "_destination": "bogus"}))
+        (claimed / "bad-claim.json").write_text(json.dumps({"id": "bad-claim", "_claim": "oops"}))
+        (claimed / "bad-cancel.json").write_text(json.dumps({"id": "bad-cancel", "cancel": "oops"}))
+        (claimed / "bad-attempts.json").write_text(json.dumps({
+            "id": "bad-attempts",
+            "_claim": {"lease": "c" * 32, "at": "fixture"},
+            "attempts": None,
+        }))
+        target = self.root / "external.json"
+        target.write_text("{}")
+        (claimed / "link-claim.json").symlink_to(target)
+
+        self.submit("healthy-after")
+        self.command("once")
+
+        self.assertEqual(self.event_list(), [
+            ["healthy-after", "start", "basalt"],
+            ["healthy-after", "end", "basalt"],
+        ])
+        self.assertEqual(list(claimed.glob("*.json")), [])
+        self.assertEqual(len(list((self.queue / "rejected").glob("claimed-*.json"))), 6)
+        for key in ("not-object", "bad-dest", "bad-claim", "bad-cancel", "bad-attempts", "link-claim"):
+            receipt = self.receipt("failed", key)
+            self.assertEqual(receipt["result"]["reason"], "malformed_claim")
+            self.assertTrue(Path(receipt["result"]["quarantinedFile"]).exists()
+                            or Path(receipt["result"]["quarantinedFile"]).is_symlink())
+        self.assertTrue(target.exists())
+

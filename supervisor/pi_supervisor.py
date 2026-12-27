@@ -223,28 +223,70 @@ class Queue:
     def lease_file(self, token):
         return self.root / "claimed" / (token + ".lease")
 
+    def quarantine_claim(self, path, error, task=None):
+        quarantined = self.path("rejected", f"claimed-{uuid.uuid4().hex}")
+        path.rename(quarantined)
+        key = (task_id(task.get("id")) if isinstance(task, dict) else "") or task_id(path.stem) or "malformed-claim"
+        detail = (f"malformed claimed entry preserved as {quarantined.name} ({type(error).__name__}); "
+                  "inspect preserved claim, worktree and logs before any resubmission")
+        receipt = {
+            "id": key,
+            "result": {
+                "status": "failed",
+                "reason": "malformed_claim",
+                "detail": detail,
+                "exitCode": None,
+                "completedAt": now(),
+                "originalFile": path.name,
+                "quarantinedFile": str(quarantined),
+                "error": f"{type(error).__name__}: {error}",
+            },
+        }
+        write(self.unused_path("failed", key), receipt)
+        self.report(key, "failed", f"malformed_claim: {detail}")
+
     def active(self):
         count = 0
         for path in sorted((self.root / "claimed").glob("*.json")):
-            task = read(path)
-            if "_destination" in task:
-                self.move_result(path, task)
-                continue
-            token = task.get("_claim", {}).get("lease", "")
-            if re.fullmatch(r"[a-f0-9]{32}", token):
-                with open_lock(self.lease_file(token)) as lock:
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        count += 1
-                        continue
-                self.lease_file(token).unlink(missing_ok=True)
-            cancel = task.get("cancel")
-            self.finish(path, task, "cancelled" if cancel else "failed",
-                        "cancelled" if cancel else "ambiguous_side_effect",
-                        cancel["reason"] if cancel else
-                        "stale lease; inspect preserved worktree and logs before any resubmission",
-                        **task.get("_claim", {}).get("evidence", {}))
+            task = None
+            try:
+                task = read(path)
+                if not isinstance(task, dict):
+                    raise ValueError("claimed entry must be a JSON object")
+                if "_destination" in task:
+                    self.move_result(path, task)
+                    continue
+                claim = task.get("_claim")
+                if claim is not None and not isinstance(claim, dict):
+                    raise ValueError("invalid claim metadata")
+                token = claim.get("lease", "") if claim else ""
+                if token and not isinstance(token, str):
+                    raise ValueError("invalid claim lease")
+                stale_lease = None
+                if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
+                    with open_lock(self.lease_file(token)) as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            count += 1
+                            continue
+                    stale_lease = self.lease_file(token)
+                cancel = task.get("cancel")
+                if cancel is not None and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
+                    raise ValueError("invalid cancel metadata")
+                evidence = claim.get("evidence", {}) if claim else {}
+                if not isinstance(evidence, dict):
+                    raise ValueError("invalid claim evidence")
+                self.finish(path, task, "cancelled" if cancel else "failed",
+                            "cancelled" if cancel else "ambiguous_side_effect",
+                            cancel["reason"] if cancel else
+                            "stale lease; inspect preserved worktree and logs before any resubmission",
+                            **evidence)
+                if stale_lease is not None:
+                    stale_lease.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                if path.exists() or path.is_symlink():
+                    self.quarantine_claim(path, error, task)
         return count
 
     def claim(self, seen):

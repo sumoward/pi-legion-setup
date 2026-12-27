@@ -26,12 +26,12 @@ class EvalCheckpointTests(unittest.TestCase):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
-    def interrupt_run(self):
+    def interrupt_run(self, *extra_args):
         first = run_trial(SUITE["tasks"][0], "noop", 1, None)
         with mock.patch.object(harness, "run_trial",
                                side_effect=[first, KeyboardInterrupt]):
             with self.assertRaises(KeyboardInterrupt):
-                harness.main(self.argv)
+                harness.main(self.argv + list(extra_args))
         return first
 
     def test_interrupted_run_preserves_trials_and_resume_publishes_all(self):
@@ -39,6 +39,7 @@ class EvalCheckpointTests(unittest.TestCase):
         self.assertEqual(json.loads(self.checkpoint.read_text()), {
             "suite": SUITE["name"], "suite_version": SUITE["version"],
             "agent": "noop", "trials_per_task": 2, "task_ids": ["create-file"],
+            "cost_per_trial_usd": None,
             "tasks_sha256": hashlib.sha256(
                 json.dumps([SUITE["tasks"][0]], sort_keys=True).encode("utf-8")
             ).hexdigest(),
@@ -95,6 +96,23 @@ class EvalCheckpointTests(unittest.TestCase):
                       self.stderr.getvalue())
         run.assert_not_called()
         self.assertEqual(self.checkpoint.read_text(), saved)
+
+    def test_resume_rejects_changed_or_omitted_cost_per_trial(self):
+        self.interrupt_run("--cost-per-trial-usd", "0.25")
+        saved = self.checkpoint.read_text()
+        self.assertEqual(json.loads(saved)["cost_per_trial_usd"], 0.25)
+        for cost_args in (["--cost-per-trial-usd", "0.50"], []):
+            with self.subTest(cost_args=cost_args):
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                with mock.patch.object(harness, "run_trial") as run:
+                    with self.assertRaises(SystemExit) as exc:
+                        harness.main(self.argv + ["--resume"] + cost_args)
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn("checkpoint does not match this run: cost_per_trial_usd",
+                              self.stderr.getvalue())
+                run.assert_not_called()
+                self.assertEqual(self.checkpoint.read_text(), saved)
 
     def test_fresh_run_discards_stale_checkpoint_before_first_trial(self):
         self.interrupt_run()

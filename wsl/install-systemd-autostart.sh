@@ -148,7 +148,8 @@ for u in "${ENABLE_UNITS[@]}"; do
   esac
   if [[ -n "$port" ]] && ! systemctl --user is-active --quiet "$u" 2>/dev/null &&
       health_responds "http://127.0.0.1:${port}/api/health"; then
-    echo "UNIT=${u} SKIPPED (port ${port} already served by another process or unit)"
+    systemctl --user enable "$u" >/dev/null 2>&1 || true
+    echo "UNIT=${u} enabled_for_boot (start skipped: port ${port} already served)"
     continue
   fi
   systemctl --user enable --now "$u" >/dev/null 2>&1 || true

@@ -106,7 +106,7 @@ class TestAutostartSetup(unittest.TestCase):
                     'PATH': f'{bin_dir}:' + os.environ['PATH'],
                 }
                 stubs = {
-                    'systemctl': f'echo "$*" >> "{calls}"\n'
+                    'systemctl': f'echo "systemctl $*" >> "{calls}"\n'
                                  '[[ "$2" != is-active ]]\n',
                     'loginctl': 'echo yes\n',
                     'curl': f'[[ "$*" == "--noproxy * -fsS --max-time 2 '
@@ -119,9 +119,10 @@ class TestAutostartSetup(unittest.TestCase):
                 res = subprocess.run(['bash', str(script)], env=env,
                                      capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertIn(f'UNIT={unit} SKIPPED (port {port} already served by another '
-                              'process or unit)', res.stdout)
+                self.assertIn(f'UNIT={unit} enabled_for_boot (start skipped: port {port} '
+                              'already served)', res.stdout)
                 systemctl_calls = calls.read_text()
+                self.assertIn(f'systemctl --user enable {unit}', systemctl_calls.splitlines())
                 self.assertNotIn(f'--user enable --now {unit}', systemctl_calls)
                 for other in units.values():
                     if other != unit:

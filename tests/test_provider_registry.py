@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import provider_registry as pr
 
@@ -76,11 +77,12 @@ class ProviderRegistryTests(unittest.TestCase):
 
     def test_config_alone_does_not_make_opencode_ready(self):
         provider = next(p for p in self.registry["providers"] if p["id"] == "opencode-free")
+        provider = dict(provider, windowsPaths=[])
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / ".config" / "opencode" / "opencode.json"
             config.parent.mkdir(parents=True)
             config.write_text("{}", encoding="utf-8")
-            status = pr.provider_status(provider, which=lambda name: None, home=tmp)
+            status = pr.provider_status(provider, environ={}, which=lambda name: None, home=tmp)
         self.assertEqual(status["state"], "not-installed")
         self.assertTrue(status["configFound"])
 
@@ -90,15 +92,14 @@ class ProviderRegistryTests(unittest.TestCase):
             exe = Path(tmp) / "opencode-cli.exe"
             exe.write_text("", encoding="utf-8")
             provider = dict(provider, windowsPaths=[str(exe)])
-            status = pr.provider_status(provider, which=lambda name: None, home=tmp)
+            status = pr.provider_status(provider, environ={}, which=lambda name: None, home=tmp)
         self.assertEqual(status["state"], "ready")
         self.assertEqual(status["commandFound"], str(exe))
         self.assertFalse(status["configFound"])
 
     def test_cli_route_json(self):
-        with tempfile.TemporaryDirectory():
-            pass
-        self.assertEqual(pr.main(["route", "--policy", "free", "--json"]), 0)
+        with patch.object(pr, "provider_status", return_value={"state": "not-installed"}):
+            self.assertEqual(pr.main(["route", "--policy", "free", "--json"]), 0)
 
 
 if __name__ == "__main__":

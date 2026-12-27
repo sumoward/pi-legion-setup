@@ -9,7 +9,8 @@ import unittest
 import wave
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-POWERSHELL = shutil.which("pwsh") or shutil.which("powershell.exe")
+# Windows PowerShell from WSL treats the temporary script fixtures as remote UNC files.
+POWERSHELL = shutil.which("pwsh") or (shutil.which("powershell.exe") if os.name == "nt" else None)
 
 
 class TestAudioGeneratorTest(unittest.TestCase):
@@ -34,7 +35,7 @@ class TestAudioGeneratorTest(unittest.TestCase):
                 self.assertEqual(wav.readframes(12), first)
 
 
-@unittest.skipUnless(POWERSHELL, "PowerShell is not installed")
+@unittest.skipUnless(POWERSHELL, "Native PowerShell is required (Windows interop from WSL is unsupported)")
 class WindowsSetupLauncherTest(unittest.TestCase):
     def test_wsl_install_distinguishes_failure_from_manual_followup(self):
         with tempfile.TemporaryDirectory() as directory:

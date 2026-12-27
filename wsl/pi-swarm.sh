@@ -666,6 +666,7 @@ cmd="${1:-start}"
 case "$cmd" in
   start)
     check_deps
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/pi-swarm-wall-stopped-${USER:-$(id -u)}" 2>/dev/null || true
     repo="${2:-$CODE_DIR}"
     raw_id="${3:-default}"
     repo="${repo/#\~/$HOME}"
@@ -1040,6 +1041,7 @@ case "$cmd" in
     ;;
 
   kill-all)
+    touch "${XDG_RUNTIME_DIR:-/tmp}/pi-swarm-wall-stopped-${USER:-$(id -u)}" 2>/dev/null || true
     if tmux has-session -t "$SESSION" 2>/dev/null; then
       tmux kill-session -t "$SESSION"
       echo "[OK] Killed tmux session '$SESSION' (repos, branches, and checkpoints untouched)."

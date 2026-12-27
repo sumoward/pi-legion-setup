@@ -26,6 +26,7 @@ WATCH_INTERVAL="${PI_WALL_WATCH_INTERVAL_SEC:-15}"
 SESSION="${PI_TMUX_SESSION:-pi}"
 CODE_DIR="${PI_CODE_DIR:-$HOME/code}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-swarm"
+STOP_SENTINEL="${XDG_RUNTIME_DIR:-/tmp}/pi-swarm-wall-stopped-${USER:-$(id -u)}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -93,11 +94,16 @@ wait_for_backend() {
   done
 }
 
+wall_running() {
+  tmux has-session -t "$SESSION" 2>/dev/null &&
+    tmux list-windows -t "$SESSION" -F '#{window_name}' 2>/dev/null | grep -qx 'wall'
+}
+
 ensure_wall_locked() {
-  if tmux has-session -t "$SESSION" 2>/dev/null; then
-    [[ -f "$HOME/.tmux.conf" ]] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
+  if wall_running; then
+    [[ -f "$HOME/.tmux.conf" ]] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null 9>&- || true
     if [[ -f "$SWARM_SCRIPT" ]]; then
-      bash "$SWARM_SCRIPT" tag-panes >/dev/null 2>&1 || true
+      bash "$SWARM_SCRIPT" tag-panes >/dev/null 2>&1 9>&- || true
     fi
     echo "TMUX_ACTION=ALREADY_RUNNING backend=${BACKEND} session=${SESSION}"
     return 0
@@ -113,13 +119,17 @@ ensure_wall_locked() {
     return 1
   fi
 
+  if tmux has-session -t "$SESSION" 2>/dev/null; then
+    tmux kill-session -t "$SESSION" 2>/dev/null 9>&- || true
+  fi
+
   PI_LOCAL_PROFILE="$BACKEND" \
   PI_LEAD_MODEL="$BACKEND_MODEL" \
   PI_WORKER1_MODEL="$BACKEND_MODEL" \
   PI_WORKER2_MODEL="$BACKEND_MODEL" \
   PI_WORKER3_MODEL="$BACKEND_MODEL" \
-    bash "$SWARM_SCRIPT" start "$CODE_DIR" default >/dev/null
-  [[ -f "$HOME/.tmux.conf" ]] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
+    bash "$SWARM_SCRIPT" start "$CODE_DIR" default >/dev/null 9>&-
+  [[ -f "$HOME/.tmux.conf" ]] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null 9>&- || true
   echo "TMUX_ACTION=STARTED backend=${BACKEND} model=${BACKEND_MODEL} session=${SESSION}"
 }
 
@@ -142,7 +152,7 @@ if [[ "$MODE" == "check" ]]; then
   else
     echo "WALL_BACKEND=DOWN (${BACKEND})"
   fi
-  if tmux has-session -t "$SESSION" 2>/dev/null; then
+  if wall_running; then
     echo "WALL_SESSION=RUNNING (${SESSION})"
     exit 0
   else
@@ -152,6 +162,7 @@ if [[ "$MODE" == "check" ]]; then
 fi
 
 if [[ "$MODE" == "once" ]]; then
+  rm -f "$STOP_SENTINEL" 2>/dev/null || true
   ensure_once
   exit $?
 fi
@@ -162,7 +173,7 @@ STOP_WATCH=0
 trap 'STOP_WATCH=1' TERM INT
 
 while (( ! STOP_WATCH )); do
-  if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+  if [[ ! -f "$STOP_SENTINEL" ]] && ! wall_running; then
     ensure_once || true
   fi
   # Sleep in 1s increments so SIGTERM exits promptly.

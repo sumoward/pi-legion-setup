@@ -237,6 +237,8 @@ class TestAutostartSetup(unittest.TestCase):
             tmux_stub.write_text(
                 '#!/usr/bin/env bash\n'
                 f'if [[ "$1" == "has-session" ]]; then [[ -f "{marker}" ]]; exit $?; fi\n'
+                f'if [[ "$1" == "list-windows" ]]; then [[ -f "{marker}" ]] && cat "{marker}"; exit 0; fi\n'
+                f'if [[ "$1" == "kill-session" ]]; then rm -f "{marker}"; exit 0; fi\n'
                 'exit 0\n'
             )
             tmux_stub.chmod(tmux_stub.stat().st_mode | stat.S_IXUSR)
@@ -249,7 +251,11 @@ class TestAutostartSetup(unittest.TestCase):
             swarm_stub.write_text(
                 '#!/usr/bin/env bash\n'
                 f'echo "profile=${{PI_LOCAL_PROFILE}} model=${{PI_LEAD_MODEL}} args=$*" >> "{started_log}"\n'
-                f'if [[ "$1" == "start" ]]; then touch "{marker}"; fi\n'
+                f'if [[ "$1" == "start" ]]; then\n'
+                '  # Spawn a background child (like tmux server) to verify fd 9 is NOT inherited.\n'
+                '  sleep 5 </dev/null >/dev/null 2>&1 &\n'
+                f'  printf "wall\\nops\\n" > "{marker}"\n'
+                'fi\n'
                 'exit 0\n'
             )
 
@@ -258,6 +264,7 @@ class TestAutostartSetup(unittest.TestCase):
                 'HOME': tmp,
                 'XDG_CONFIG_HOME': f'{tmp}/.config',
                 'XDG_STATE_HOME': f'{tmp}/.local/state',
+                'XDG_RUNTIME_DIR': tmp,
                 'PATH': f'{bin_dir}:' + os.environ['PATH'],
             }
             first = subprocess.run(
@@ -270,10 +277,39 @@ class TestAutostartSetup(unittest.TestCase):
 
             second = subprocess.run(
                 ['bash', str(script), '--once', '--backend', 'ollama', '--wait-seconds', '1'],
-                env=env, capture_output=True, text=True,
+                env=env, capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertIn('TMUX_ACTION=ALREADY_RUNNING backend=ollama', second.stdout)
+
+            # Missing wall window (only ops left) must trigger recovery.
+            marker.write_text('ops\n')
+            recovered = subprocess.run(
+                ['bash', str(script), '--once', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertIn('TMUX_ACTION=STARTED backend=ollama', recovered.stdout)
+
+            # Explicit kill-all sentinel prevents --watch from relaunching.
+            marker.unlink(missing_ok=True)
+            user = os.environ.get('USER') or str(os.getuid())
+            sentinel = Path(tmp) / f'pi-swarm-wall-stopped-{user}'
+            sentinel.touch()
+            watch_env = {**env, 'PI_WALL_WATCH_INTERVAL_SEC': '1'}
+            proc = subprocess.Popen(
+                ['bash', str(script), '--watch', '--backend', 'ollama', '--wait-seconds', '1'],
+                env=watch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                import time
+                time.sleep(1.5)
+                proc.terminate()
+                proc.wait(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            self.assertFalse(marker.exists(), '--watch must not relaunch after explicit kill-all')
 
     def test_install_and_uninstall_autostart_support_unattended_mode(self):
         install_ps1 = (REPO / 'scripts' / 'install-autostart.ps1').read_text()

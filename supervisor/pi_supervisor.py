@@ -295,13 +295,17 @@ class Queue:
             token = raw_claim.get("lease", "") if isinstance(raw_claim, dict) else ""
             stale_lease = None
             if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
-                with open_lock(self.lease_file(token)) as lock:
+                lease_path = self.lease_file(token)
+                if lease_path.is_symlink() or lease_path.is_dir():
+                    self.quarantine_claim(path, ValueError("invalid lease file"), task)
+                    continue
+                with open_lock(lease_path) as lock:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
                         count += 1
                         continue
-                stale_lease = self.lease_file(token)
+                stale_lease = lease_path
             try:
                 _, cancel, evidence = self._validate_claimed(task)
             except (ValueError, TypeError, KeyError, AttributeError) as error:

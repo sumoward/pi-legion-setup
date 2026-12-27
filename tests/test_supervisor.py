@@ -368,6 +368,11 @@ emit("end")
             "_claim": {"lease": "c" * 32, "at": "fixture"},
             "attempts": None,
         }))
+        (claimed / "bad-lease-dir.json").write_text(json.dumps({
+            "id": "bad-lease-dir",
+            "_claim": {"lease": "d" * 32, "at": "fixture"},
+        }))
+        (claimed / f"{'d' * 32}.lease").mkdir()
         target = self.root / "external.json"
         target.write_text("{}")
         (claimed / "link-claim.json").symlink_to(target)
@@ -380,8 +385,9 @@ emit("end")
             ["healthy-after", "end", "basalt"],
         ])
         self.assertEqual(list(claimed.glob("*.json")), [])
-        self.assertEqual(len(list((self.queue / "rejected").glob("claimed-*.json"))), 7)
-        for key in ("not-object", "bad-dest", "bad-claim", "null-claim", "bad-cancel", "bad-attempts", "link-claim"):
+        self.assertEqual(len(list((self.queue / "rejected").glob("claimed-*.json"))), 8)
+        for key in ("not-object", "bad-dest", "bad-claim", "null-claim", "bad-cancel", "bad-attempts",
+                    "bad-lease-dir", "link-claim"):
             receipt = self.receipt("failed", key)
             self.assertEqual(receipt["result"]["reason"], "malformed_claim")
             self.assertTrue(Path(receipt["result"]["quarantinedFile"]).exists()

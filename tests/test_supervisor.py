@@ -396,3 +396,25 @@ emit("end")
         self.assertEqual(list((self.queue / "rejected").glob("claimed-*.json")), [])
         self.assertIn("Duplicate submission ignored", self.submit("unwritable-fail").stdout)
 
+    def test_transient_move_error_does_not_quarantine_valid_completed_claim(self):
+        self.command("status")
+        claimed_path = self.queue / "claimed" / "finished-ok.json"
+        claimed_path.write_text(json.dumps({
+            "id": "finished-ok",
+            "_destination": "done",
+            "result": {"status": "done", "reason": "success"},
+        }))
+        done_dir = self.queue / "done"
+        done_dir.chmod(0o500)
+        self.addCleanup(done_dir.chmod, 0o700)
+        res = subprocess.run([SUPERVISOR, "once"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(claimed_path.exists())
+        self.assertEqual(list((self.queue / "rejected").glob("claimed-*.json")), [])
+        self.assertEqual(list((self.queue / "failed").glob("*.json")), [])
+
+        done_dir.chmod(0o700)
+        self.command("once")
+        self.assertFalse(claimed_path.exists())
+        self.assertEqual(self.receipt("done", "finished-ok")["result"]["status"], "done")
+

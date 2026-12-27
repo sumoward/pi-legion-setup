@@ -537,6 +537,101 @@ class ServerGuard(unittest.TestCase):
             self.assertEqual(post(origin), 403, origin)
         self.assertEqual(post(good, good), 403)
 
+    def serve_with(self, host='127.0.0.1', allow_hosts=()):
+        srv = ThreadingHTTPServer(
+            ('127.0.0.1', 0),
+            server.make_handler('s', 'q', host=host, allow_hosts=allow_hosts))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_tailscale_serve_magicdns_host_and_origin_allowed_on_loopback(self):
+        old = voice._run
+        voice._run = FakeRunner()
+        self.addCleanup(setattr, voice, '_run', old)
+        port = self.serve_with('127.0.0.1')
+
+        # GET /api/health and /voice succeed via Tailscale Serve MagicDNS Host.
+        for host in ('gaming.tail-example.ts.net', 'GAMING.Tail-Example.ts.net:443',
+                     'gaming.tail-example.ts.net:8443'):
+            self.assertEqual(
+                self.status_of(port, 'GET /api/health HTTP/1.1', f'Host: {host}'),
+                200, host)
+
+        # Same-origin HTTPS POSTs via Tailscale Serve (default 443 and custom port) succeed.
+        body = json.dumps({'text': 'hi', 'target': 'lead', 'dry_run': True}).encode()
+        for host, origin in (
+            ('gaming.tail-example.ts.net', 'https://gaming.tail-example.ts.net'),
+            ('gaming.tail-example.ts.net', 'https://gaming.tail-example.ts.net:443'),
+            ('gaming.tail-example.ts.net:8443', 'https://gaming.tail-example.ts.net:8443'),
+        ):
+            resp = self.raw_request(
+                port, 'POST /api/voice/dispatch HTTP/1.1',
+                f'Host: {host}', f'Origin: {origin}',
+                'Content-Type: application/json', f'Content-Length: {len(body)}',
+                body=body)
+            self.assertIn(' 200 ', resp.splitlines()[0], (host, origin))
+
+        # Spoofed/short .ts.net hosts are still blocked with 403.
+        for bad_host in ('ts.net', 'tail-example.ts.net', '.ts.net',
+                         'gaming.tail-example.ts.net.evil.example',
+                         '-bad.tail-example.ts.net', 'gaming..ts.net'):
+            self.assertEqual(
+                self.status_of(port, 'GET /api/health HTTP/1.1', f'Host: {bad_host}'),
+                403, bad_host)
+
+        # HTTP downgrade, cross-node Origin, loopback Origin, or mismatched port are blocked.
+        for host, bad_origin in (
+            ('gaming.tail-example.ts.net', 'http://gaming.tail-example.ts.net'),
+            ('gaming.tail-example.ts.net', 'https://other.tail-example.ts.net'),
+            ('gaming.tail-example.ts.net', f'http://127.0.0.1:{port}'),
+            ('gaming.tail-example.ts.net', 'https://gaming.tail-example.ts.net:8443'),
+            ('gaming.tail-example.ts.net:8443', 'https://gaming.tail-example.ts.net'),
+            ('gaming.tail-example.ts.net:8443', 'https://gaming.tail-example.ts.net:9443'),
+        ):
+            resp = self.raw_request(
+                port, 'POST /api/voice/dispatch HTTP/1.1',
+                f'Host: {host}', f'Origin: {bad_origin}',
+                'Content-Type: application/json', f'Content-Length: {len(body)}',
+                body=body)
+            self.assertIn(' 403 ', resp.splitlines()[0], (host, bad_origin))
+            self.assertIn('origin not allowed', resp)
+
+    def test_explicit_allow_hosts_and_non_loopback_still_refuses_voice(self):
+        old = voice._run
+        voice._run = FakeRunner()
+        self.addCleanup(setattr, voice, '_run', old)
+
+        port = self.serve_with('127.0.0.1', allow_hosts=('gaming, legion.internal',))
+        body = json.dumps({'text': 'hi', 'target': 'lead', 'dry_run': True}).encode()
+        resp = self.raw_request(
+            port, 'POST /api/voice/dispatch HTTP/1.1',
+            f'Host: gaming:{port}', f'Origin: http://gaming:{port}',
+            'Content-Type: application/json', f'Content-Length: {len(body)}',
+            body=body)
+        self.assertIn(' 200 ', resp.splitlines()[0])
+        # Mismatched origin against allowlisted host is blocked.
+        resp = self.raw_request(
+            port, 'POST /api/voice/dispatch HTTP/1.1',
+            f'Host: gaming:{port}', f'Origin: http://legion.internal:{port}',
+            'Content-Type: application/json', f'Content-Length: {len(body)}',
+            body=body)
+        self.assertIn(' 403 ', resp.splitlines()[0])
+
+        # Invalid allow_hosts entries are rejected up front.
+        for bad in ('*.ts.net', 'gaming:8790', 'evil/path', 'user@host'):
+            with self.assertRaises(ValueError):
+                server.make_handler('s', 'q', host='127.0.0.1', allow_hosts=(bad,))
+
+        # Non-loopback bind still refuses voice POSTs even with a .ts.net Host header.
+        non_lb = self.serve_with('192.168.50.7')
+        resp = self.raw_request(
+            non_lb, 'POST /api/voice/dispatch HTTP/1.1',
+            'Host: 192.168.50.7:8790', 'Content-Type: application/json',
+            f'Content-Length: {len(body)}', body=body)
+        self.assertIn(' 403 ', resp.splitlines()[0])
+        self.assertIn('loopback-only', resp)
+
 
 if __name__ == '__main__':
     unittest.main()

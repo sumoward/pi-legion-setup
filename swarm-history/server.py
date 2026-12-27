@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Swarm History dashboard server (stdlib only, FT style)."""
-import argparse, json
+import argparse, json, os, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
@@ -55,41 +55,81 @@ load();setInterval(load,15000);
 
 LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
 WILDCARD_HOSTS = ('0.0.0.0', '::', '')
+_DNS_LABEL_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
+
+
+def _is_tailscale_magicdns_host(hostname):
+    """Return True iff hostname is a valid Tailscale MagicDNS FQDN (<node>.<tailnet>.ts.net)."""
+    if not hostname or len(hostname) > 253 or not hostname.endswith('.ts.net'):
+        return False
+    labels = hostname.split('.')
+    if len(labels) < 4:
+        return False
+    return all(_DNS_LABEL_RE.match(label) for label in labels)
+
+
+def _parse_host_and_port(raw):
+    """Extract (lowercase hostname, optional int port) from an HTTP Host header, or (None, None)."""
+    if not raw:
+        return None, None
+    value = raw.strip().lower()
+    if not value or any(ch.isspace() or ch in '/@' for ch in value):
+        return None, None
+    if value.startswith('['):
+        if ']' not in value:
+            return None, None
+        hostname, rest = value[1:].split(']', 1)
+        if not hostname:
+            return None, None
+        if not rest:
+            return hostname, None
+        if not rest.startswith(':') or not rest[1:].isdigit():
+            return None, None
+        port = int(rest[1:])
+        return (hostname, port) if 1 <= port <= 65535 else (None, None)
+    if ':' in value:
+        hostname, port_str = value.split(':', 1)
+        if not hostname or not port_str.isdigit():
+            return None, None
+        port = int(port_str)
+        return (hostname, port) if 1 <= port <= 65535 else (None, None)
+    return value, None
 
 
 def _parse_host_header(raw):
     """Extract lowercase hostname from an HTTP Host header, or None if invalid."""
-    if not raw:
-        return None
-    value = raw.strip().lower()
-    if not value or any(ch.isspace() or ch in '/@' for ch in value):
-        return None
-    if value.startswith('['):
-        if ']' not in value:
-            return None
-        hostname, rest = value[1:].split(']', 1)
-        if rest and (not rest.startswith(':') or not rest[1:].isdigit()):
-            return None
-        return hostname or None
-    if ':' in value:
-        hostname, port_str = value.split(':', 1)
-        if not port_str.isdigit():
-            return None
-        return hostname or None
-    return value
+    return _parse_host_and_port(raw)[0]
+
+
+def _normalize_allow_hosts(allow_hosts):
+    """Normalize explicit extra allowed hostnames (no ports/wildcards/paths)."""
+    out = set()
+    for raw in allow_hosts or ():
+        for part in str(raw).split(','):
+            token = part.strip()
+            if not token:
+                continue
+            hostname, port = _parse_host_and_port(token)
+            if hostname is None or port is not None or '*' in hostname:
+                raise ValueError(f'invalid allowed host: {token!r}')
+            out.add(hostname)
+    return out
 
 
 def _is_audio_content_type(ctype):
     return ctype == 'application/octet-stream' or ctype.startswith('audio/')
 
 
-def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
+def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_hosts=()):
     # Voice POSTs can dispatch text into swarm panes, so they are only
-    # served on a loopback bind. On any other bind they are refused
-    # outright (no unauthenticated dispatch/transcribe).
+    # served on a loopback bind (including Tailscale Serve HTTPS proxying
+    # to loopback). On any other bind they are refused outright.
     voice_allowed = host in LOOPBACK_HOSTS
     check_host = host not in WILDCARD_HOSTS
-    allowed_hosts = set(LOOPBACK_HOSTS) if voice_allowed else (set(LOOPBACK_HOSTS) | {host.lower()})
+    explicit_hosts = _normalize_allow_hosts(allow_hosts)
+    allowed_hosts = (
+        set(LOOPBACK_HOSTS) if voice_allowed else (set(LOOPBACK_HOSTS) | {host.lower()})
+    ) | explicit_hosts
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -100,14 +140,20 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
         def send_json(self, obj, status=200):
             self.send_body(json.dumps(obj), 'application/json', status)
 
+        def _request_host_and_port(self):
+            hosts = self.headers.get_all('Host') or []
+            if len(hosts) != 1:
+                return None, None
+            return _parse_host_and_port(hosts[0])
+
         def _host_ok(self):
             if not check_host:
                 return True
-            hosts = self.headers.get_all('Host') or []
-            if len(hosts) != 1:
+            hostname, _ = self._request_host_and_port()
+            if hostname is None:
                 return False
-            hostname = _parse_host_header(hosts[0])
-            return hostname in allowed_hosts
+            return hostname in allowed_hosts or (
+                voice_allowed and _is_tailscale_magicdns_host(hostname))
 
         def _origin_ok(self):
             origins = self.headers.get_all('Origin')
@@ -125,15 +171,32 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
             if '@' in parsed.netloc or parsed.path or parsed.query or parsed.fragment:
                 return False
             hostname = (parsed.hostname or '').lower()
-            if hostname not in LOOPBACK_HOSTS:
+            if not hostname:
                 return False
-            expected_port = getattr(self.server, 'server_port', None)
-            if expected_port is None:
-                return True
-            if origin_port is None:
-                return (parsed.scheme == 'http' and expected_port == 80) or (
-                    parsed.scheme == 'https' and expected_port == 443)
-            return origin_port == expected_port
+            req_host, req_port = self._request_host_and_port()
+            if req_host is None or req_host in LOOPBACK_HOSTS:
+                if hostname not in LOOPBACK_HOSTS:
+                    return False
+                expected_port = getattr(self.server, 'server_port', None)
+                if expected_port is None:
+                    return True
+                if origin_port is None:
+                    return (parsed.scheme == 'http' and expected_port == 80) or (
+                        parsed.scheme == 'https' and expected_port == 443)
+                return origin_port == expected_port
+            # Reverse-proxied / Tailscale Serve host: Origin must match Host
+            # exactly (host + effective port), and auto-allowed *.ts.net
+            # requires HTTPS unless explicitly allowlisted via --allow-host.
+            if hostname != req_host:
+                return False
+            if _is_tailscale_magicdns_host(req_host) and req_host not in explicit_hosts:
+                if parsed.scheme != 'https':
+                    return False
+            default_port = 443 if parsed.scheme == 'https' else 80
+            eff_origin_port = origin_port if origin_port is not None else default_port
+            if req_port is not None:
+                return eff_origin_port == req_port
+            return eff_origin_port == default_port
 
         def do_GET(self):
             if not self._host_ok():
@@ -206,6 +269,13 @@ if __name__ == '__main__':
     a.add_argument('--sessions', default='~/.pi/agent/sessions')
     a.add_argument('--queue', default='~/pi-queue')
     a.add_argument('--logs', default='~/pi-logs')
+    a.add_argument('--allow-host', action='append', default=[],
+                   help='additional allowed Host/Origin hostname (repeatable; also SWARM_ALLOWED_HOSTS)')
     x = a.parse_args()
+    env_hosts = [h for h in os.environ.get('SWARM_ALLOWED_HOSTS', '').split(',') if h.strip()]
+    allow_hosts = [*env_hosts, *x.allow_host]
     print(f"Pi Swarm History http://{x.host}:{x.port}")
-    ThreadingHTTPServer((x.host, x.port), make_handler(x.sessions, x.queue, x.logs, host=x.host)).serve_forever()
+    ThreadingHTTPServer(
+        (x.host, x.port),
+        make_handler(x.sessions, x.queue, x.logs, host=x.host, allow_hosts=allow_hosts),
+    ).serve_forever()

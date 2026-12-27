@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import sys
@@ -38,6 +39,9 @@ class EvalCheckpointTests(unittest.TestCase):
         self.assertEqual(json.loads(self.checkpoint.read_text()), {
             "suite": SUITE["name"], "suite_version": SUITE["version"],
             "agent": "noop", "trials_per_task": 2, "task_ids": ["create-file"],
+            "tasks_sha256": hashlib.sha256(
+                json.dumps([SUITE["tasks"][0]], sort_keys=True).encode("utf-8")
+            ).hexdigest(),
             "traces": [first],
         })
         self.assertEqual({p.name for p in self.out.iterdir()}, {"checkpoint.json"})
@@ -75,6 +79,22 @@ class EvalCheckpointTests(unittest.TestCase):
                               self.stderr.getvalue())
                 run.assert_not_called()
                 self.assertEqual(self.checkpoint.read_text(), incompatible)
+
+    def test_resume_rejects_edited_task_without_a_suite_version_bump(self):
+        self.interrupt_run()
+        saved = self.checkpoint.read_text()
+        suite_file = self.out / "suite.json"
+        suite_file.write_text(json.dumps({
+            **SUITE, "tasks": [{**SUITE["tasks"][0], "prompt": "Changed prompt"}],
+        }))
+        with mock.patch.object(harness, "run_trial") as run:
+            with self.assertRaises(SystemExit) as exc:
+                harness.main(self.argv + ["--resume", "--suite", str(suite_file)])
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("checkpoint does not match this run: tasks_sha256",
+                      self.stderr.getvalue())
+        run.assert_not_called()
+        self.assertEqual(self.checkpoint.read_text(), saved)
 
     def test_fresh_run_discards_stale_checkpoint_before_first_trial(self):
         self.interrupt_run()

@@ -973,6 +973,9 @@ def main(argv=None) -> int:
         "suite": suite["name"], "suite_version": suite["version"],
         "agent": args.agent, "trials_per_task": args.trials,
         "task_ids": [task["id"] for task in suite["tasks"]],
+        "tasks_sha256": hashlib.sha256(
+            json.dumps(suite["tasks"], sort_keys=True).encode("utf-8")
+        ).hexdigest(),
     }
     traces = []
     if not args.resume:

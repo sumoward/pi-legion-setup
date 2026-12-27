@@ -33,7 +33,9 @@ event position (and does nothing when data is unchanged). FT styling, no
 external assets, stdlib only. All log/queue text is HTML-escaped before render.
 
 ## Privacy
-Localhost by default. Secret-looking values are redacted in summaries and raw
+Localhost by default. Requests whose `Host` is not loopback or the `--host`
+address are refused (403). A wildcard bind (`--host 0.0.0.0`) accepts any
+`Host`, so it has no DNS-rebinding protection. Secret-looking values are redacted in summaries and raw
 detail, including JSON credential fields (`"api_key": "..."`, tokens,
 passwords, Authorization/Bearer). Thinking blocks are shown labelled as
 thinking — this is a local operator tool, do not expose it publicly without auth.

@@ -4,6 +4,7 @@ import argparse, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).parent))
 import history
 import voice
@@ -53,12 +54,43 @@ load();setInterval(load,15000);
 </script></body></html>"""
 
 LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
+WILDCARD_HOSTS = ('0.0.0.0', '::', '')
+
+
+def _parse_host_header(raw):
+    """Extract lowercase hostname from an HTTP Host header, or None if invalid."""
+    if not raw:
+        return None
+    value = raw.strip().lower()
+    if not value or any(ch.isspace() or ch in '/@' for ch in value):
+        return None
+    if value.startswith('['):
+        if ']' not in value:
+            return None
+        hostname, rest = value[1:].split(']', 1)
+        if rest and (not rest.startswith(':') or not rest[1:].isdigit()):
+            return None
+        return hostname or None
+    if ':' in value:
+        hostname, port_str = value.split(':', 1)
+        if not port_str.isdigit():
+            return None
+        return hostname or None
+    return value
+
+
+def _is_audio_content_type(ctype):
+    return ctype == 'application/octet-stream' or ctype.startswith('audio/')
+
 
 def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
     # Voice POSTs can dispatch text into swarm panes, so they are only
     # served on a loopback bind. On any other bind they are refused
     # outright (no unauthenticated dispatch/transcribe).
     voice_allowed = host in LOOPBACK_HOSTS
+    check_host = host not in WILDCARD_HOSTS
+    allowed_hosts = set(LOOPBACK_HOSTS) if voice_allowed else (set(LOOPBACK_HOSTS) | {host.lower()})
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def send_body(self, body, ctype, status=200):
@@ -67,19 +99,62 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
             self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
         def send_json(self, obj, status=200):
             self.send_body(json.dumps(obj), 'application/json', status)
+
+        def _host_ok(self):
+            if not check_host:
+                return True
+            hosts = self.headers.get_all('Host') or []
+            if len(hosts) != 1:
+                return False
+            hostname = _parse_host_header(hosts[0])
+            return hostname in allowed_hosts
+
+        def _origin_ok(self):
+            origins = self.headers.get_all('Origin')
+            if not origins:
+                return True
+            if len(origins) != 1:
+                return False
+            try:
+                parsed = urlsplit(origins[0].strip())
+                origin_port = parsed.port
+            except ValueError:
+                return False
+            if parsed.scheme not in ('http', 'https'):
+                return False
+            if '@' in parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+                return False
+            hostname = (parsed.hostname or '').lower()
+            if hostname not in LOOPBACK_HOSTS:
+                return False
+            expected_port = getattr(self.server, 'server_port', None)
+            if expected_port is None:
+                return True
+            if origin_port is None:
+                return (parsed.scheme == 'http' and expected_port == 80) or (
+                    parsed.scheme == 'https' and expected_port == 443)
+            return origin_port == expected_port
+
         def do_GET(self):
+            if not self._host_ok():
+                return self.send_json({'error': 'host not allowed'}, 403)
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
             elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
             elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status(), 'default_target': voice.default_target(), 'targets': voice.available_targets()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
+
         def do_POST(self):
             try:
+                if not self._host_ok():
+                    return self.send_json({'error': 'host not allowed'}, 403)
                 if self.path.startswith('/api/voice/') and not voice_allowed:
                     return self.send_json(
                         {'error': 'voice endpoints are loopback-only; '
                                   'refusing on non-loopback bind'}, 403)
+                if self.path.startswith('/api/voice/') and not self._origin_ok():
+                    return self.send_json({'error': 'origin not allowed'}, 403)
                 raw_length = self.headers.get('Content-Length')
                 try:
                     length = int(raw_length) if raw_length is not None else 0
@@ -91,6 +166,17 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                         {'error': 'invalid Content-Length'}, 400)
                 if length > voice.MAX_AUDIO_BYTES:
                     return self.send_json({'error': 'audio too large'}, 413)
+                ctype = self.headers.get_content_type()
+                if self.path in ('/api/voice/dispatch', '/api/voice/new-project'):
+                    if ctype != 'application/json':
+                        return self.send_json({'error': 'expected application/json'}, 415)
+                elif self.path == '/api/voice/transcribe':
+                    if not _is_audio_content_type(ctype):
+                        return self.send_json(
+                            {'error': 'expected audio/* or application/octet-stream'}, 415)
+                else:
+                    self.send_response(404); self.end_headers()
+                    return
                 # Read exactly length bytes, in chunks, never past the cap.
                 chunks, remaining = [], length
                 while remaining > 0:
@@ -109,11 +195,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                         req.get('text', ''), req.get('target'),
                         bool(req.get('dry_run'))))
                 elif self.path == '/api/voice/new-project':
-                    if self.headers.get_content_type() != 'application/json':
-                        return self.send_json({'error': 'expected application/json'}, 415)
                     self.send_json(voice.reset_lead())
-                else:
-                    self.send_response(404); self.end_headers()
             except (ValueError, RuntimeError) as e:
                 self.send_json({'error': str(e)}, 400)
     return H

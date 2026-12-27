@@ -286,6 +286,13 @@ class ServerGuard(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    def raw_request(self, port, request_line, *headers, body=b''):
+        head = '\r\n'.join((request_line, *headers, 'Connection: close', '', ''))
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
+            s.sendall(head.encode() + body)
+            # Headers and body can arrive separately: read until close.
+            return b''.join(iter(lambda: s.recv(4096), b'')).decode(errors='replace')
+
     def raw_post(self, port, content_length):
         with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
             s.sendall((f'POST /api/voice/dispatch HTTP/1.1\r\n'
@@ -395,6 +402,140 @@ class ServerGuard(unittest.TestCase):
         port = self.serve('127.0.0.1')
         resp = self.raw_post(port, str(voice.MAX_AUDIO_BYTES + 1))
         self.assertIn(' 413 ', resp.splitlines()[0])
+
+    def test_dns_rebinding_host_rejected_on_get_and_post(self):
+        port = self.serve('127.0.0.1')
+        resp = self.raw_request(port, 'GET /api/health HTTP/1.1', 'Host: evil.example')
+        self.assertIn(' 403 ', resp.splitlines()[0])
+        self.assertIn('host not allowed', resp)
+
+        with mock.patch.object(voice, 'dispatch') as dispatch_mock:
+            body = b'{"text":"pwn","target":"lead"}'
+            resp = self.raw_request(
+                port, 'POST /api/voice/dispatch HTTP/1.1',
+                f'Host: attacker.example:{port}', 'Content-Type: application/json',
+                f'Content-Length: {len(body)}', body=body)
+        self.assertIn(' 403 ', resp.splitlines()[0])
+        self.assertIn('host not allowed', resp)
+        dispatch_mock.assert_not_called()
+
+    def test_voice_dispatch_rejects_non_json_content_types(self):
+        port = self.serve('127.0.0.1')
+        payload = b'{"text":"hi","target":"lead"}'
+        for ctype in ('text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data'):
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{port}/api/voice/dispatch',
+                data=payload, method='POST',
+                headers={'Content-Type': ctype})
+            with mock.patch.object(voice, 'dispatch') as dispatch_mock:
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                body = json.loads(err.exception.read())
+                err.exception.close()
+            self.assertEqual(err.exception.code, 415, ctype)
+            self.assertIn('application/json', body['error'])
+            dispatch_mock.assert_not_called()
+
+    def test_voice_transcribe_enforces_audio_content_type(self):
+        port = self.serve('127.0.0.1')
+        for bad_ctype in ('text/plain', 'application/x-www-form-urlencoded', 'application/json'):
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{port}/api/voice/transcribe',
+                data=b'RIFF', method='POST',
+                headers={'Content-Type': bad_ctype})
+            with mock.patch.object(voice, 'transcribe') as tr_mock:
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                err.exception.close()
+            self.assertEqual(err.exception.code, 415, bad_ctype)
+            tr_mock.assert_not_called()
+
+        for good_ctype in ('audio/wav', 'application/octet-stream'):
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{port}/api/voice/transcribe',
+                data=b'RIFF', method='POST',
+                headers={'Content-Type': good_ctype})
+            with mock.patch.object(voice, 'transcribe', return_value=('hello', 8765)):
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    self.assertEqual(r.status, 200, good_ctype)
+                    self.assertEqual(json.loads(r.read()), {'text': 'hello', 'port': 8765})
+
+    def test_voice_post_origin_validation(self):
+        port = self.serve('127.0.0.1')
+        bad_origins = (
+            'https://evil.example',
+            'null',
+            f'http://127.0.0.1:{port + 1}',
+            'http://evil.example:8790',
+            f'http://127.0.0.1:{port}/extra',
+        )
+        for origin in bad_origins:
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{port}/api/voice/dispatch',
+                data=b'{"text":"hi","target":"lead"}', method='POST',
+                headers={'Content-Type': 'application/json', 'Origin': origin})
+            with mock.patch.object(voice, 'dispatch') as dispatch_mock:
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                body = json.loads(err.exception.read())
+                err.exception.close()
+            self.assertEqual(err.exception.code, 403, origin)
+            self.assertIn('origin not allowed', body['error'])
+            dispatch_mock.assert_not_called()
+
+        # Same-origin loopback with matching port succeeds.
+        old = voice._run
+        voice._run = FakeRunner()
+        self.addCleanup(setattr, voice, '_run', old)
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{port}/api/voice/dispatch',
+            data=json.dumps({'text': 'hi', 'target': 'lead', 'dry_run': True}).encode(),
+            method='POST',
+            headers={'Content-Type': 'application/json', 'Origin': f'http://localhost:{port}'})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(json.loads(r.read())['backend'], 'herdr')
+
+    def status_of(self, port, request_line, *headers):
+        return int(self.raw_request(port, request_line, *headers).split()[1])
+
+    def test_host_header_forms(self):
+        port = self.serve('127.0.0.1')
+        line = 'GET /api/health HTTP/1.1'
+        for good in ('127.0.0.1', f'127.0.0.1:{port}', 'LocalHost:8790', '[::1]', f'[::1]:{port}'):
+            self.assertEqual(self.status_of(port, line, f'Host: {good}'), 200, good)
+        for bad in ('', '::1', '[::1', '[::1]x', '127.0.0.1:', 'localhost:x',
+                    'localhost.evil.example', 'evil@localhost', '192.168.50.7'):
+            self.assertEqual(self.status_of(port, line, f'Host: {bad}'), 403, bad)
+        self.assertEqual(self.status_of(port, line), 403)
+        self.assertEqual(self.status_of(port, line, 'Host: localhost', 'Host: evil.example'), 403)
+
+    def test_host_check_follows_bind_address(self):
+        line = 'GET /api/health HTTP/1.1'
+        port = self.serve('192.168.50.7')
+        for host, status in (('192.168.50.7:8790', 200), ('localhost', 200), ('evil.example', 403)):
+            self.assertEqual(self.status_of(port, line, f'Host: {host}'), status, host)
+        port = self.serve('0.0.0.0')
+        self.assertEqual(self.status_of(port, line, 'Host: legion.lan:8790'), 200)
+
+    def test_origin_header_forms(self):
+        port = self.serve('127.0.0.1')
+
+        def post(*origins):
+            # An unknown voice path answers 404 once Origin has passed.
+            return self.status_of(
+                port, 'POST /api/voice/none HTTP/1.1', f'Host: 127.0.0.1:{port}',
+                *(f'Origin: {o}' for o in origins))
+
+        good = f'http://127.0.0.1:{port}'
+        for origin in (good, f'HTTP://LocalHost:{port}', f'http://[::1]:{port}'):
+            self.assertEqual(post(origin), 404, origin)
+        for origin in ('', 'http://[', f'http://[evil]:{port}', 'http://127.0.0.1:x',
+                       'http://127.0.0.1:99999', f'http://@127.0.0.1:{port}',
+                       f'http://evil.example@127.0.0.1:{port}',
+                       f'http://127.0.0.1.evil.example:{port}', 'http://127.0.0.1'):
+            self.assertEqual(post(origin), 403, origin)
+        self.assertEqual(post(good, good), 403)
 
 
 if __name__ == '__main__':

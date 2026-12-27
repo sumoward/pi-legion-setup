@@ -9,7 +9,7 @@
 #   - pi-supervisor.service + pi-supervisor.timer
 #
 # Usage:
-#   bash wsl/install-systemd-autostart.sh [--with-supervisor] [--check] [--dry-run]
+#   bash wsl/install-systemd-autostart.sh [--with-supervisor] [--check] [--dry-run] [--uninstall [--all]]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,12 +21,16 @@ LOG_DIR="$HOME/pi-logs"
 WITH_SUPERVISOR=0
 CHECK_ONLY=0
 DRY_RUN=0
+UNINSTALL=0
+UNINSTALL_ALL=0
 
 for arg in "$@"; do
   case "$arg" in
     --with-supervisor) WITH_SUPERVISOR=1 ;;
     --check) CHECK_ONLY=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --all) UNINSTALL_ALL=1 ;;
     -h|--help)
       sed -n '2,15p' "$0"
       exit 0
@@ -57,6 +61,29 @@ probe_health() {
     echo "HEALTH_${name}=DOWN"
   fi
 }
+
+if (( UNINSTALL )); then
+  REMOVE_UNITS=("pi-swarm-dashboard.service")
+  if (( UNINSTALL_ALL )); then
+    REMOVE_UNITS+=("pi-status-api.service")
+  fi
+  if (( DRY_RUN )); then
+    echo "DRY_RUN=1 UNINSTALL=${REMOVE_UNITS[*]}"
+    exit 0
+  fi
+  for u in "${REMOVE_UNITS[@]}"; do
+    if has_user_systemd; then
+      systemctl --user disable --now "$u" >/dev/null 2>&1 || true
+    fi
+    rm -f "${UNIT_DST}/${u}"
+    echo "UNINSTALLED=${u}"
+  done
+  if has_user_systemd; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  echo "LINGER=PRESERVED (unchanged so other user services keep running)"
+  exit 0
+fi
 
 if (( CHECK_ONLY )); then
   if has_user_systemd; then

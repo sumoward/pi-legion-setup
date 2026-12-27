@@ -83,8 +83,14 @@ cat ~/.local/state/omarchy-autostart/latest.log
 ## Uninstall (No Admin Needed)
 
 ```powershell
+# 1. Remove Windows logon task / Startup shortcut
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\uninstall-autostart.ps1
+
+# 2. Stop & disable the WSL dashboard unit (add --all to also disable pi-status-api.service; user linger is preserved)
+wsl.exe -d Ubuntu -e bash -lc "bash ~/code/pi-legion-setup/wsl/install-systemd-autostart.sh --uninstall"
 ```
+
+> **Note:** Keep both the Windows checkout (`C:\Users\sumow\PycharmProjects\pi-legion-setup`) and WSL checkout (`~/code/pi-legion-setup`) pulled to the same revision before running `install-autostart.ps1 -RunNow`.
 
 ---
 

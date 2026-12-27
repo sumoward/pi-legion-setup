@@ -58,6 +58,19 @@ class TestAutostartSetup(unittest.TestCase):
             self.assertIn('systemctl --user enable --now pi-swarm-dashboard.service', calls)
             self.assertIn('systemctl --user enable --now pi-status-api.service', calls)
 
+            un = subprocess.run(['bash', str(script), '--uninstall'], env=env,
+                                capture_output=True, text=True)
+            self.assertEqual(un.returncode, 0, un.stderr)
+            self.assertFalse((user_dir / 'pi-swarm-dashboard.service').exists())
+            self.assertTrue((user_dir / 'pi-status-api.service').is_file())
+            self.assertIn('systemctl --user disable --now pi-swarm-dashboard.service',
+                          calls_log.read_text())
+
+            un_all = subprocess.run(['bash', str(script), '--uninstall', '--all'], env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(un_all.returncode, 0, un_all.stderr)
+            self.assertFalse((user_dir / 'pi-status-api.service').exists())
+
     def test_dell_omarchy_autostart_dry_run_and_verify(self):
         script = REPO / 'scripts' / 'dell-omarchy-autostart.sh'
         with tempfile.TemporaryDirectory() as tmp:

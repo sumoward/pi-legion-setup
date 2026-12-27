@@ -134,6 +134,8 @@ else
     if systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "$u"; then
       systemctl --user start "$u" 2>/dev/null || true
       echo "UNIT=${u} active=$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
+    else
+      echo "UNIT=${u} MISSING (pull ~/code/pi-legion-setup in WSL and run wsl/install-systemd-autostart.sh)"
     fi
   done
 fi

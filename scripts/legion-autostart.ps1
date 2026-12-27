@@ -127,6 +127,16 @@ fi
 echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
 TIMER_STATE="$(systemctl --user is-active pi-supervisor.timer 2>/dev/null)" || TIMER_STATE="inactive"
 echo "SUPERVISOR_TIMER=$TIMER_STATE"
+if [ -f "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" ]; then
+  bash "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" || echo "SYSTEMD_AUTOSTART=WARN"
+else
+  for u in pi-swarm-dashboard.service pi-status-api.service; do
+    if systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "$u"; then
+      systemctl --user start "$u" 2>/dev/null || true
+      echo "UNIT=${u} active=$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
+    fi
+  done
+fi
 echo "GH_RUNNER=$(systemctl is-active actions.runner.sumoward-pi-legion-setup.legion-wsl.service 2>/dev/null || echo inactive)"
 
 # Warn on any stale running/planning .swarm jobs (>60m without update)

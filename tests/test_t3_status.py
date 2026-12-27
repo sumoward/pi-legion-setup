@@ -563,14 +563,16 @@ class T(unittest.TestCase):
             server = ThreadingHTTPServer(
                 ('127.0.0.1', 0),
                 status.make_handler(Path(d) / 'queue', Path(d) / 'swarm',
-                                    allow_hosts=('gaming',)))
+                                    allow_hosts=('gaming', '[2001:db8::10]', '2001:db8::11')))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
                 base = f'http://127.0.0.1:{server.server_address[1]}'
                 for ok_host in ('gaming.tail-example.ts.net',
                                 'gaming.tail-example.ts.net:8791',
-                                'gaming:8791'):
+                                'gaming:8791',
+                                '[2001:db8::10]:8791',
+                                '[2001:db8::11]:8791'):
                     req = urllib.request.Request(base + '/api/health',
                                                  headers={'Host': ok_host})
                     with urllib.request.urlopen(req) as r:

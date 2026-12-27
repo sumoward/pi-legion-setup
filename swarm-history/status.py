@@ -683,13 +683,20 @@ def _is_tailscale_magicdns_host(hostname):
     return all(_DNS_LABEL_RE.match(label) for label in labels)
 
 
+def _normalize_allow_host(raw):
+    host = raw.strip().lower()
+    if host.startswith("[") and host.endswith("]") and len(host) > 2:
+        host = host[1:-1]
+    return host
+
+
 def make_handler(queue_root="~/pi-queue", swarm_dir="~/code/.swarm",
                  bind_host="127.0.0.1", allow_remote=False, allow_hosts=()):
     extra_hosts = {
-        h.strip().lower() for raw in (allow_hosts or ())
+        _normalize_allow_host(h) for raw in (allow_hosts or ())
         for h in str(raw).split(",") if h.strip()
     }
-    allowed_hosts = {"localhost", "127.0.0.1", "::1", str(bind_host).lower()} | extra_hosts
+    allowed_hosts = {"localhost", "127.0.0.1", "::1", _normalize_allow_host(str(bind_host))} | extra_hosts
 
     class Handler(BaseHTTPRequestHandler):
         # Socket read/write deadline: a peer that never finishes its

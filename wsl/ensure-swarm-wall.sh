@@ -27,7 +27,7 @@ WATCH_INTERVAL="${PI_WALL_WATCH_INTERVAL_SEC:-15}"
 SESSION="${PI_TMUX_SESSION:-pi}"
 CODE_DIR="${PI_CODE_DIR:-$HOME/code}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-swarm"
-STOP_SENTINEL="${XDG_RUNTIME_DIR:-/tmp}/pi-swarm-wall-stopped-${USER:-$(id -u)}"
+STOP_SENTINEL="${XDG_RUNTIME_DIR:-/tmp}/pi-swarm-wall-stopped-${USER:-$(id -u)}-${SESSION//[^A-Za-z0-9_.-]/_}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

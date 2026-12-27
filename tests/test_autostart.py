@@ -292,10 +292,10 @@ class TestAutostartSetup(unittest.TestCase):
             self.assertEqual(recovered.returncode, 0, recovered.stderr)
             self.assertIn('TMUX_ACTION=STARTED backend=ollama', recovered.stdout)
 
-            # Explicit kill-all sentinel prevents --watch from relaunching.
+            # Explicit kill-all sentinel (scoped per session) prevents --watch from relaunching.
             marker.unlink(missing_ok=True)
             user = os.environ.get('USER') or str(os.getuid())
-            sentinel = Path(tmp) / f'pi-swarm-wall-stopped-{user}'
+            sentinel = Path(tmp) / f'pi-swarm-wall-stopped-{user}-pi'
             sentinel.touch()
             watch_env = {**env, 'PI_WALL_WATCH_INTERVAL_SEC': '1'}
             proc = subprocess.Popen(

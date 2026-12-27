@@ -223,28 +223,102 @@ class Queue:
     def lease_file(self, token):
         return self.root / "claimed" / (token + ".lease")
 
+    def quarantine_claim(self, path, error, task=None):
+        quarantined = self.path("rejected", f"claimed-{uuid.uuid4().hex}")
+        key = (task_id(task.get("id")) if isinstance(task, dict) else "") or task_id(path.stem) or "malformed-claim"
+        detail = (f"malformed claimed entry preserved as {quarantined.name} ({type(error).__name__}); "
+                  "inspect preserved claim, worktree and logs before any resubmission")
+        receipt = {
+            "id": key,
+            "result": {
+                "status": "failed",
+                "reason": "malformed_claim",
+                "detail": detail,
+                "exitCode": None,
+                "completedAt": now(),
+                "originalFile": path.name,
+                "quarantinedFile": str(quarantined),
+                "error": f"{type(error).__name__}: {error}",
+            },
+        }
+        failed_path = self.unused_path("failed", key)
+        write(failed_path, receipt)
+        try:
+            path.rename(quarantined)
+        except OSError:
+            failed_path.unlink(missing_ok=True)
+            raise
+        self.report(key, "failed", f"malformed_claim: {detail}")
+
+    def _validate_claimed(self, task):
+        claim = task.get("_claim")
+        if "_claim" in task:
+            if not isinstance(claim, dict) or not all(isinstance(claim.get(k), str) for k in ("lease", "at")):
+                raise ValueError("invalid claim metadata")
+            if "handoff" in claim:
+                record = claim["handoff"]
+                if (not isinstance(record, dict) or
+                        (record.get("revision"), record.get("owner"), record.get("status")) !=
+                        (claim["lease"], "worker1", "running")):
+                    raise ValueError("invalid claim handoff")
+        if "attempts" in task and not isinstance(task["attempts"], list):
+            raise ValueError("invalid attempts")
+        cancel = task.get("cancel")
+        if (cancel or isinstance(cancel, dict)) and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
+            raise ValueError("invalid cancel metadata")
+        evidence = claim.get("evidence", {}) if claim else {}
+        reserved = {"path", "task", "state", "reason", "detail", "exit_code", "status", "exitCode", "completedAt"}
+        if not isinstance(evidence, dict) or any(not isinstance(k, str) or k in reserved for k in evidence):
+            raise ValueError("invalid claim evidence")
+        return claim, cancel if cancel else None, evidence
+
     def active(self):
         count = 0
         for path in sorted((self.root / "claimed").glob("*.json")):
-            task = read(path)
+            task = None
+            try:
+                task = read(path)
+                if not isinstance(task, dict):
+                    raise ValueError("claimed entry must be a JSON object")
+                if "_destination" in task:
+                    dest = task["_destination"]
+                    if not isinstance(dest, str) or dest not in STATES:
+                        raise ValueError("invalid completion state")
+            except (OSError, ValueError, TypeError) as error:
+                if path.exists() or path.is_symlink():
+                    self.quarantine_claim(path, error, task)
+                continue
             if "_destination" in task:
                 self.move_result(path, task)
                 continue
-            token = task.get("_claim", {}).get("lease", "")
-            if re.fullmatch(r"[a-f0-9]{32}", token):
-                with open_lock(self.lease_file(token)) as lock:
+            raw_claim = task.get("_claim")
+            token = raw_claim.get("lease", "") if isinstance(raw_claim, dict) else ""
+            stale_lease = None
+            if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
+                lease_path = self.lease_file(token)
+                if lease_path.is_symlink() or lease_path.is_dir():
+                    self.quarantine_claim(path, ValueError("invalid lease file"), task)
+                    continue
+                with open_lock(lease_path) as lock:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
                         count += 1
                         continue
-                self.lease_file(token).unlink(missing_ok=True)
-            cancel = task.get("cancel")
+                stale_lease = lease_path
+            try:
+                _, cancel, evidence = self._validate_claimed(task)
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                if path.exists() or path.is_symlink():
+                    self.quarantine_claim(path, error, task)
+                continue
             self.finish(path, task, "cancelled" if cancel else "failed",
                         "cancelled" if cancel else "ambiguous_side_effect",
                         cancel["reason"] if cancel else
                         "stale lease; inspect preserved worktree and logs before any resubmission",
-                        **task.get("_claim", {}).get("evidence", {}))
+                        **evidence)
+            if stale_lease is not None:
+                stale_lease.unlink(missing_ok=True)
         return count
 
     def claim(self, seen):

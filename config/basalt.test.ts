@@ -11,6 +11,12 @@ test("installed WSL template supports the same Basalt model used for autostart",
   expect(providers.basalt).toEqual(example);
 });
 
+test("Basalt example pins the permission system installed by setup", () => {
+  const { packages } = readExample("./settings.basalt.example.json");
+  expect(packages.filter((source: string) => source.startsWith("npm:@gotgenes/pi-permission-system")))
+    .toEqual(["npm:@gotgenes/pi-permission-system@58.1.0"]);
+});
+
 test("Basalt example preserves the Pi model field types and selects a loopback model", () => {
   const { providers } = readExample("./models.basalt.example.json");
   const { defaultProvider, defaultModel } = readExample("./settings.basalt.example.json");

@@ -13,7 +13,7 @@ Third-party Pi extensions execute with user permissions. Every candidate package
 | **`free-mode.ts`** | `extensions/local-templates/free-mode.ts` | Selects and checks the local-only route; not a network boundary. See [Model Routing & Free Mode](https://github.com/sumoward/pi-legion-setup/wiki/Model-Routing-and-Free-Mode). |
 | **`purpose-gate.ts`** | `extensions/local-templates/purpose-gate.ts` | `/purpose` session intent banner and optional strict scope gate (`PI_PURPOSE_GATE=1`). |
 | **`tilldone.ts`** | `extensions/local-templates/tilldone.ts` | `/todo` hook-enforced task checklist for smaller local models (`PI_TILLDONE_ENFORCE=1`). |
-| **`@gotgenes/pi-permission-system`** | `~/.pi/agent/extensions/pi-permission-system/config.json` | Secondary defense-in-depth permission denylist. |
+| **`@gotgenes/pi-permission-system@58.1.0`** | `~/.pi/agent/extensions/pi-permission-system/config.json` | Secondary permission policy. Protected edits require a human and deny without one; Bash checks the effective path after `cd ~`, and skill denies also cover direct Pi reads. Use `/permission-system:settings` and `/permission-system:rules`. The latter can suspend a config rule in memory; the remaining policy decides. See [[Permission System Upgrade and Rollback\|Autostart-and-Rollback#permission-system-upgrade-and-rollback]] before changing an existing Legion profile. |
 
 Full policy details: [SAFETY-EXTENSIONS.md](https://github.com/sumoward/pi-legion-setup/blob/main/SAFETY-EXTENSIONS.md).
 

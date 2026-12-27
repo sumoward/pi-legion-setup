@@ -31,7 +31,7 @@ All four core guardrails are self-authored, zero-dependency TypeScript extension
 
 | Package | Category | What it offers | Status | Notes |
 |---|---|---|---|---|
-| `@gotgenes/pi-permission-system` | Safety | Config-driven permission rules (`~/.pi/agent/extensions/pi-permission-system/config.json`) | **AUDITED & INSTALLED** | Installed idempotently by `03-wsl-pi-tmux-ssh.ps1` (skip with `-SkipNpmExtensions`) |
+| `@gotgenes/pi-permission-system@58.1.0` | Safety | Config-driven permission rules (`~/.pi/agent/extensions/pi-permission-system/config.json`) | **PINNED; LEGION VERIFICATION PENDING** | Optional in `03-wsl-pi-tmux-ssh.ps1` (skip with `-SkipNpmExtensions`); setup refuses to replace a different or unpinned install |
 | `@erikenz/pi-model-fallback` | Routing | Virtual failover chains (`fallback/builder`, `fallback/free`) with 30m cooldown | **AUDITED & INSTALLED** | Configured via `config/model-fallback.json` |
 | `pi-advisor-flow` | Hybrid Cost | Qwen 9B executor + Kimi K3.1 Pro plan/failure/completion gates | **AUDITED & INSTALLED** | Secret redaction enabled |
 | `pi-antigravity-acp-provider` | Provider | Antigravity ACP provider bridge | **AUDITED & INSTALLED** | Optional interactive provider |
@@ -39,6 +39,18 @@ All four core guardrails are self-authored, zero-dependency TypeScript extension
 | `@aliou/pi-guardrails` / `@oisin-ee/pi-guardrails` | Safety | Alternate tool/bash guardrails | **NOT INSTALLED** | Superseded by `damage-control.ts` + YAML rules |
 | `aldoborrero/pi-agent-kit` / `alexoberneyer/pi-extensions` | Swarm / Voice | Third-party swarm/voice toolkits | **NOT INSTALLED** | Superseded by `wsl/pi-swarm.sh` + `plugins/pi-swarm-voice/` |
 | `privateer-speak` | Voice | Local `/talk` & `/speak` | **NOT INSTALLED** | Superseded by `Win+H` + Pi Swarm Voice |
+
+### Permission System 58.1.0
+
+This is a second layer, not a substitute for Damage Control or the Swarm's human-only merge gate. The permission config format has not changed since 54.1.0, but policy decisions and operator commands have:
+
+- **55.0.0:** Protected agent writes to permission policy, agent definitions, or forwarding state require a human decision; protected Pi launches also ask. A configured deny still blocks. A config allow, session approval, or auto-approval cannot satisfy a protected ask, and with no reachable human it is denied. A human's approval is for that call only.
+- **56.0.0:** Use `/permission-system:settings` instead of `/permission-system`; use `/permission-system:rules` to inspect effective rules and edit or remove session rules. A later session rule can supersede a session deny, so keep durable denies in config.
+- **57.0.0:** Bash checks resolve operands after `cd ~` from the home directory. A redirect on the `cd` itself is checked from the directory the shell opens it in, before the directory change.
+- **58.0.0:** A skill deny blocks direct Pi `read` of its files as well as skill invocation, including hidden or symlinked skills. Use path policy for restrictions that must apply across tools.
+- **58.1.0:** An operator can suspend or restore a config rule in `/permission-system:rules`. Suspension is audited, in memory only, and leaves the policy file untouched. The remaining policy decides; suspending a deny does not necessarily cause a prompt. Leave baseline denies active during normal Swarm work.
+
+See [the Legion migration and rollback procedure](docs/wiki/Autostart-and-Rollback.md#permission-system-upgrade-and-rollback). The package-backed tests exercise the Pi hooks without a model or tool execution; they do not verify the Legion profiles.
 
 ---
 

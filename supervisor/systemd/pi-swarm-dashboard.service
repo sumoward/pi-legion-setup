@@ -1,0 +1,17 @@
+[Unit]
+Description=Pi Swarm History & Voice dashboard (loopback 8790)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/pi-legion-setup
+ExecStart=/usr/bin/python3 %h/code/pi-legion-setup/swarm-history/server.py --host 127.0.0.1 --port 8790
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/pi-logs/dashboard.log
+StandardError=append:%h/pi-logs/dashboard.log
+
+[Install]
+WantedBy=default.target

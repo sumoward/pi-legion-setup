@@ -6,8 +6,9 @@ Automatically brings up Brian's entire Pi Legion bench when signing in to Window
 1. **One Windows backend**: Basalt/qwen4 on `127.0.0.1:8080` by default; select Ollama/qwen3.5:9b on `127.0.0.1:11434` explicitly for rollback. Autostart never switches engines or stops competitors; it refuses a conflict. It preloads only the selected model if needed (Ollama keep-alive: 30m).
 2. **WSL2 Ubuntu + mirrored loopback**: Boots WSL2 and probes the selected Windows backend. New wall panes select that same model.
 3. **`tmux` Session `pi`**: If absent, starts the wall with a lead, three workers, and a plain shell, plus a separate `ops` window. A fresh start with `PI_WORKER_COUNT=2` uses the legacy four-pane wall. If already running, autostart reloads the tmux config and re-tags panes without respawning them.
-4. **Tailscale Status Check**: Verifies Tailscale IPv4 and `muse` peer visibility (read-only).
-5. **Logs**: Writes to `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log`. `logs/autostart-backend-*.jsonl` contains UTC timestamps and elapsed milliseconds since backend warm-up began for `listener-up`, `model-ready` and the first successful completion probe of that run. `-SkipPreload` stops after listener-up; Basalt can still load on its own.
+4. **Pi Swarm Dashboard & Status API (`systemd --user`)**: Runs `wsl/install-systemd-autostart.sh` idempotently to install, enable, and start `pi-swarm-dashboard.service` (`127.0.0.1:8790` history + `/voice`) and `pi-status-api.service` (`127.0.0.1:8791` read-only status API), then probes both `/api/health` endpoints.
+5. **Tailscale Status Check**: Verifies Tailscale IPv4 and `muse` peer visibility (read-only).
+6. **Logs**: Writes to `logs/autostart-YYYYMMDD.log` and `logs/autostart-latest.log`. `logs/autostart-backend-*.jsonl` contains UTC timestamps and elapsed milliseconds since backend warm-up began for `listener-up`, `model-ready` and the first successful completion probe of that run. `-SkipPreload` stops after listener-up; Basalt can still load on its own.
 
 ---
 
@@ -45,7 +46,7 @@ Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest
 
 ---
 
-## Verify After Reboot
+## Verify After Reboot — Lenovo Legion (`gaming-1`)
 
 After signing back in to Windows (wait ~20–30 seconds for the 15s logon delay + WSL boot):
 
@@ -56,9 +57,25 @@ Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest
 # 2. Check Scheduled Task last run result (0 = success)
 Get-ScheduledTaskInfo -TaskName "PiLegionAutostart" | Select-Object LastRunTime, LastTaskResult
 
-# 3. Verify the tmux wall and attach
+# 3. Verify WSL services (:8790 dashboard/voice, :8791 status API) and tmux wall
+wsl.exe -d Ubuntu -e bash -lc "bash ~/code/pi-legion-setup/wsl/install-systemd-autostart.sh --check"
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\swarm.ps1 status
 wsl.exe -d Ubuntu -e bash -lc "~/pi-swarm.sh attach"
+```
+
+---
+
+## Boot Autostart — Omarchy Dell (`omarchy-dell`, Latitude 5310 `sumom`)
+
+Run from the repo checkout on **Omarchy Dell** (no `sudo` invoked silently; if `tailscaled` is disabled, the script prints the exact `sudo systemctl enable --now tailscaled` command):
+
+```bash
+# 1. Enable user linger, enable any installed user units, and audit plugins/Hyprland autostart
+bash scripts/dell-omarchy-autostart.sh --install
+
+# 2. After rebooting the Dell, verify everything came up cleanly
+bash scripts/dell-omarchy-autostart.sh --verify
+cat ~/.local/state/omarchy-autostart/latest.log
 ```
 
 ---
@@ -66,13 +83,19 @@ wsl.exe -d Ubuntu -e bash -lc "~/pi-swarm.sh attach"
 ## Uninstall (No Admin Needed)
 
 ```powershell
+# 1. Remove Windows logon task / Startup shortcut
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\uninstall-autostart.ps1
+
+# 2. Stop & disable the WSL dashboard unit (add --all to also disable pi-status-api.service; user linger is preserved)
+wsl.exe -d Ubuntu -e bash -lc "bash ~/code/pi-legion-setup/wsl/install-systemd-autostart.sh --uninstall"
 ```
+
+> **Note:** Keep both the Windows checkout (`C:\Users\sumow\PycharmProjects\pi-legion-setup`) and WSL checkout (`~/code/pi-legion-setup`) pulled to the same revision before running `install-autostart.ps1 -RunNow`.
 
 ---
 
 ## Copy-Paste Prompt for Other AIs (Muse / Antigravity / PyCharm)
 
 ```text
-Brian's Legion laptop uses non-admin logon autostart via `scripts/legion-autostart.ps1`. Check the selected backend (Basalt by default), `logs/autostart-latest.log` and the per-run `autostart-backend-*.jsonl` timings. Never kill an existing `pi` tmux session unless Brian asks.
+Brian's Legion laptop uses non-admin logon autostart via `scripts/legion-autostart.ps1` (which also enables WSL systemd units `pi-swarm-dashboard.service` :8790 and `pi-status-api.service` :8791). Check the selected backend (Basalt by default), `logs/autostart-latest.log`, and `wsl/install-systemd-autostart.sh --check`. On Omarchy Dell, run `scripts/dell-omarchy-autostart.sh --verify`. Never kill an existing `pi` tmux session unless Brian asks.
 ```

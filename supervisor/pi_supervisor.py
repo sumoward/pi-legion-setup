@@ -252,7 +252,7 @@ class Queue:
                 raise ValueError("invalid completion state")
             return None, None, None
         claim = task.get("_claim")
-        if claim is not None:
+        if "_claim" in task:
             if not isinstance(claim, dict) or not all(isinstance(claim.get(k), str) for k in ("lease", "at")):
                 raise ValueError("invalid claim metadata")
             if "handoff" in claim:

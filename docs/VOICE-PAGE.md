@@ -28,6 +28,13 @@ button resolves the destination without sending. Voice POST endpoints are loopba
 on a non-loopback bind they are refused (403), so dispatch is never
 unauthenticated off-loopback.
 
+Requests are also checked against cross-site and DNS-rebinding attacks:
+`Host` must be `localhost`, `127.0.0.1`, `[::1]` or the exact `--host`
+address (403 otherwise), and a voice POST that sends `Origin` must send
+this server's own loopback origin and port. `dispatch` and `new-project`
+need `Content-Type: application/json`; `transcribe` needs `audio/*` or
+`application/octet-stream` (415 otherwise). With curl, set it with `-H`.
+
 Clear any multi-line draft at the lead's Pi prompt before selecting
 **New Project**. After confirmation, it clears the current input line and
 sends Pi's `/new` command only to the lead, regardless of the selected dispatch

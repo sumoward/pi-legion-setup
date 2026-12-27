@@ -286,6 +286,13 @@ class ServerGuard(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    def raw_request(self, port, request_line, *headers, body=b''):
+        head = '\r\n'.join((request_line, *headers, 'Connection: close', '', ''))
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
+            s.sendall(head.encode() + body)
+            # Headers and body can arrive separately: read until close.
+            return b''.join(iter(lambda: s.recv(4096), b'')).decode(errors='replace')
+
     def raw_post(self, port, content_length):
         with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
             s.sendall((f'POST /api/voice/dispatch HTTP/1.1\r\n'
@@ -398,23 +405,16 @@ class ServerGuard(unittest.TestCase):
 
     def test_dns_rebinding_host_rejected_on_get_and_post(self):
         port = self.serve('127.0.0.1')
-        with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
-            s.sendall(b'GET /api/health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n')
-            resp = s.recv(4096).decode(errors='replace')
+        resp = self.raw_request(port, 'GET /api/health HTTP/1.1', 'Host: evil.example')
         self.assertIn(' 403 ', resp.splitlines()[0])
         self.assertIn('host not allowed', resp)
 
         with mock.patch.object(voice, 'dispatch') as dispatch_mock:
-            with socket.create_connection(('127.0.0.1', port), timeout=5) as s:
-                body = b'{"text":"pwn","target":"lead"}'
-                s.sendall((
-                    f'POST /api/voice/dispatch HTTP/1.1\r\n'
-                    f'Host: attacker.example:{port}\r\n'
-                    f'Content-Type: application/json\r\n'
-                    f'Content-Length: {len(body)}\r\n'
-                    f'Connection: close\r\n\r\n'
-                ).encode() + body)
-                resp = s.recv(4096).decode(errors='replace')
+            body = b'{"text":"pwn","target":"lead"}'
+            resp = self.raw_request(
+                port, 'POST /api/voice/dispatch HTTP/1.1',
+                f'Host: attacker.example:{port}', 'Content-Type: application/json',
+                f'Content-Length: {len(body)}', body=body)
         self.assertIn(' 403 ', resp.splitlines()[0])
         self.assertIn('host not allowed', resp)
         dispatch_mock.assert_not_called()
@@ -495,6 +495,47 @@ class ServerGuard(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as r:
             self.assertEqual(r.status, 200)
             self.assertEqual(json.loads(r.read())['backend'], 'herdr')
+
+    def status_of(self, port, request_line, *headers):
+        return int(self.raw_request(port, request_line, *headers).split()[1])
+
+    def test_host_header_forms(self):
+        port = self.serve('127.0.0.1')
+        line = 'GET /api/health HTTP/1.1'
+        for good in ('127.0.0.1', f'127.0.0.1:{port}', 'LocalHost:8790', '[::1]', f'[::1]:{port}'):
+            self.assertEqual(self.status_of(port, line, f'Host: {good}'), 200, good)
+        for bad in ('', '::1', '[::1', '[::1]x', '127.0.0.1:', 'localhost:x',
+                    'localhost.evil.example', 'evil@localhost', '192.168.50.7'):
+            self.assertEqual(self.status_of(port, line, f'Host: {bad}'), 403, bad)
+        self.assertEqual(self.status_of(port, line), 403)
+        self.assertEqual(self.status_of(port, line, 'Host: localhost', 'Host: evil.example'), 403)
+
+    def test_host_check_follows_bind_address(self):
+        line = 'GET /api/health HTTP/1.1'
+        port = self.serve('192.168.50.7')
+        for host, status in (('192.168.50.7:8790', 200), ('localhost', 200), ('evil.example', 403)):
+            self.assertEqual(self.status_of(port, line, f'Host: {host}'), status, host)
+        port = self.serve('0.0.0.0')
+        self.assertEqual(self.status_of(port, line, 'Host: legion.lan:8790'), 200)
+
+    def test_origin_header_forms(self):
+        port = self.serve('127.0.0.1')
+
+        def post(*origins):
+            # An unknown voice path answers 404 once Origin has passed.
+            return self.status_of(
+                port, 'POST /api/voice/none HTTP/1.1', f'Host: 127.0.0.1:{port}',
+                *(f'Origin: {o}' for o in origins))
+
+        good = f'http://127.0.0.1:{port}'
+        for origin in (good, f'HTTP://LocalHost:{port}', f'http://[::1]:{port}'):
+            self.assertEqual(post(origin), 404, origin)
+        for origin in ('', 'http://[', f'http://[evil]:{port}', 'http://127.0.0.1:x',
+                       'http://127.0.0.1:99999', f'http://@127.0.0.1:{port}',
+                       f'http://evil.example@127.0.0.1:{port}',
+                       f'http://127.0.0.1.evil.example:{port}', 'http://127.0.0.1'):
+            self.assertEqual(post(origin), 403, origin)
+        self.assertEqual(post(good, good), 403)
 
 
 if __name__ == '__main__':

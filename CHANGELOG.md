@@ -25,6 +25,13 @@ Work merged after the v0.1.0 cut belongs here.
 - Opt-in pi-vctx evaluation harness and an Agents Panel that reads
   local collector and snapshot files (PR #60).
 
+### Security
+
+- Dashboard and voice server (`swarm-history/server.py`) checks `Host`
+  on every request (except on a wildcard bind), and `Origin` and
+  `Content-Type` on voice POSTs, blocking DNS rebinding and cross-site
+  dispatch into swarm panes (PR #68).
+
 ### Fixed
 
 - Factory ledger reuses unchanged duplicate records and appends a

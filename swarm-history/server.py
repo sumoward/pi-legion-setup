@@ -115,17 +115,17 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                 return True
             if len(origins) != 1:
                 return False
-            parsed = urlsplit(origins[0].strip())
+            try:
+                parsed = urlsplit(origins[0].strip())
+                origin_port = parsed.port
+            except ValueError:
+                return False
             if parsed.scheme not in ('http', 'https'):
                 return False
-            if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+            if '@' in parsed.netloc or parsed.path or parsed.query or parsed.fragment:
                 return False
             hostname = (parsed.hostname or '').lower()
             if hostname not in LOOPBACK_HOSTS:
-                return False
-            try:
-                origin_port = parsed.port
-            except ValueError:
                 return False
             expected_port = getattr(self.server, 'server_port', None)
             if expected_port is None:
@@ -174,7 +174,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1'):
                     if not _is_audio_content_type(ctype):
                         return self.send_json(
                             {'error': 'expected audio/* or application/octet-stream'}, 415)
-                elif self.path not in ('/api/voice/dispatch', '/api/voice/new-project', '/api/voice/transcribe'):
+                else:
                     self.send_response(404); self.end_headers()
                     return
                 # Read exactly length bytes, in chunks, never past the cap.

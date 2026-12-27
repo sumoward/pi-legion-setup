@@ -225,7 +225,6 @@ class Queue:
 
     def quarantine_claim(self, path, error, task=None):
         quarantined = self.path("rejected", f"claimed-{uuid.uuid4().hex}")
-        path.rename(quarantined)
         key = (task_id(task.get("id")) if isinstance(task, dict) else "") or task_id(path.stem) or "malformed-claim"
         detail = (f"malformed claimed entry preserved as {quarantined.name} ({type(error).__name__}); "
                   "inspect preserved claim, worktree and logs before any resubmission")
@@ -243,6 +242,7 @@ class Queue:
             },
         }
         write(self.unused_path("failed", key), receipt)
+        path.rename(quarantined)
         self.report(key, "failed", f"malformed_claim: {detail}")
 
     def active(self):

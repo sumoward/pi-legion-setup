@@ -383,3 +383,16 @@ emit("end")
                             or Path(receipt["result"]["quarantinedFile"]).is_symlink())
         self.assertTrue(target.exists())
 
+    def test_quarantine_keeps_claim_if_failed_receipt_write_fails(self):
+        self.command("status")
+        claimed_path = self.queue / "claimed" / "unwritable-fail.json"
+        claimed_path.write_text(json.dumps({"id": "unwritable-fail", "_claim": "bad"}))
+        failed_dir = self.queue / "failed"
+        failed_dir.chmod(0o500)
+        self.addCleanup(failed_dir.chmod, 0o700)
+        res = subprocess.run([SUPERVISOR, "once"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(claimed_path.exists())
+        self.assertEqual(list((self.queue / "rejected").glob("claimed-*.json")), [])
+        self.assertIn("Duplicate submission ignored", self.submit("unwritable-fail").stdout)
+

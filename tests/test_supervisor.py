@@ -363,6 +363,7 @@ emit("end")
         (claimed / "bad-claim.json").write_text(json.dumps({"id": "bad-claim", "_claim": "oops"}))
         (claimed / "null-claim.json").write_text(json.dumps({"id": "null-claim", "_claim": None}))
         (claimed / "bad-cancel.json").write_text(json.dumps({"id": "bad-cancel", "cancel": "oops"}))
+        (claimed / "empty-cancel.json").write_text(json.dumps({"id": "empty-cancel", "cancel": {}}))
         (claimed / "bad-attempts.json").write_text(json.dumps({
             "id": "bad-attempts",
             "_claim": {"lease": "c" * 32, "at": "fixture"},
@@ -385,9 +386,9 @@ emit("end")
             ["healthy-after", "end", "basalt"],
         ])
         self.assertEqual(list(claimed.glob("*.json")), [])
-        self.assertEqual(len(list((self.queue / "rejected").glob("claimed-*.json"))), 8)
-        for key in ("not-object", "bad-dest", "bad-claim", "null-claim", "bad-cancel", "bad-attempts",
-                    "bad-lease-dir", "link-claim"):
+        self.assertEqual(len(list((self.queue / "rejected").glob("claimed-*.json"))), 9)
+        for key in ("not-object", "bad-dest", "bad-claim", "null-claim", "bad-cancel", "empty-cancel",
+                    "bad-attempts", "bad-lease-dir", "link-claim"):
             receipt = self.receipt("failed", key)
             self.assertEqual(receipt["result"]["reason"], "malformed_claim")
             self.assertTrue(Path(receipt["result"]["quarantinedFile"]).exists()

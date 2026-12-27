@@ -264,7 +264,7 @@ class Queue:
         if "attempts" in task and not isinstance(task["attempts"], list):
             raise ValueError("invalid attempts")
         cancel = task.get("cancel")
-        if cancel and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
+        if (cancel or isinstance(cancel, dict)) and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
             raise ValueError("invalid cancel metadata")
         evidence = claim.get("evidence", {}) if claim else {}
         reserved = {"path", "task", "state", "reason", "detail", "exit_code", "status", "exitCode", "completedAt"}

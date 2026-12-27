@@ -330,10 +330,6 @@ def _candidate_assessment(job, stages):
     return False, live
 
 
-def _pr_ready(job, stages):
-    return _candidate_assessment(job, stages)[0]
-
-
 def _job_item(path, job):
     revision = job.get("revision")
     handoffs = job.get("handoffs") if isinstance(job.get("handoffs"), dict) else {}

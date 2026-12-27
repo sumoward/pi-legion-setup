@@ -898,6 +898,21 @@ def compare(a: dict, b: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    fh = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                     dir=path.parent, prefix=f".{path.name}.",
+                                     delete=False)
+    temp = Path(fh.name)
+    try:
+        with fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="eval.harness")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -907,6 +922,8 @@ def main(argv=None) -> int:
                      help="lying | noop | pi:<provider>:<model> | command:<template>")
     run.add_argument("--trials", type=int, default=3)
     run.add_argument("--out", required=True)
+    run.add_argument("--resume", action="store_true",
+                     help="resume completed trials from a matching checkpoint in --out")
     run.add_argument("--only", help="comma-separated task ids")
     run.add_argument("--keep-workspaces", action="store_true")
     run.add_argument("--workspace-root",
@@ -951,6 +968,31 @@ def main(argv=None) -> int:
                                      if t["id"] in wanted]}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    checkpoint = out / "checkpoint.json"
+    run_identity = {
+        "suite": suite["name"], "suite_version": suite["version"],
+        "agent": args.agent, "trials_per_task": args.trials,
+        "cost_per_trial_usd": args.cost_per_trial_usd,
+        "task_ids": [task["id"] for task in suite["tasks"]],
+        "tasks_sha256": hashlib.sha256(
+            json.dumps(suite["tasks"], sort_keys=True).encode("utf-8")
+        ).hexdigest(),
+    }
+    traces = []
+    if not args.resume:
+        checkpoint.unlink(missing_ok=True)
+    elif checkpoint.exists():
+        try:
+            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            parser.error(f"cannot read checkpoint: {checkpoint}")
+        if not isinstance(saved, dict) or not isinstance(saved.get("traces"), list):
+            parser.error(f"invalid checkpoint: {checkpoint}")
+        for key, value in run_identity.items():
+            if saved.get(key) != value:
+                parser.error(f"checkpoint does not match this run: {key}")
+        traces = saved["traces"]
+    completed = {(trace["task"], trace["trial"]) for trace in traces}
     gate = ({"url": None, "ready": None, "waited_s": 0.0,
              "detail": "warmup skipped"} if args.no_warmup
             else warmup(args.agent, timeout=args.warmup_timeout))
@@ -964,15 +1006,16 @@ def main(argv=None) -> int:
         summary = summarise(suite, args.agent, args.trials, [])
         summary["warmup"] = gate
         summary["blocked"] = True
-        (out / "results.json").write_text(json.dumps(summary, indent=2))
-        (out / "trace.jsonl").write_text("")
-        (out / "report.md").write_text(
-            render_report(summary)
+        _atomic_write_text(out / "results.json", json.dumps(summary, indent=2))
+        _atomic_write_text(out / "trace.jsonl", "")
+        _atomic_write_text(
+            out / "report.md", render_report(summary)
             + "\n**BLOCKED: warmup gate failed; no trials ran.**\n")
         return 2
-    traces = []
     for task in suite["tasks"]:
         for trial in range(1, args.trials + 1):
+            if (task["id"], trial) in completed:
+                continue
             trace = run_trial(
                 task, args.agent, trial,
                 out / "workspaces" if args.keep_workspaces else None,
@@ -980,17 +1023,19 @@ def main(argv=None) -> int:
                                 if args.workspace_root else None),
                 cost_per_trial_usd=args.cost_per_trial_usd)
             traces.append(trace)
+            _atomic_write_text(checkpoint, json.dumps({**run_identity, "traces": traces}))
             print(f"{task['id']} trial {trial}: "
                   f"{'PASS' if trace['passed'] else 'FAIL ' + str(trace['failure'])}"
                   f" {trace['duration_s']}s", flush=True)
     summary = summarise(suite, args.agent, args.trials, traces)
     summary["warmup"] = gate
-    (out / "results.json").write_text(json.dumps(summary, indent=2))
-    with (out / "trace.jsonl").open("w") as fh:
-        for trace in traces:
-            fh.write(json.dumps(trace) + "\n")
-    (out / "report.md").write_text(render_report(summary))
-    print(render_report(summary))
+    report = render_report(summary)
+    _atomic_write_text(out / "results.json", json.dumps(summary, indent=2))
+    _atomic_write_text(out / "trace.jsonl",
+                       "".join(json.dumps(trace) + "\n" for trace in traces))
+    _atomic_write_text(out / "report.md", report)
+    checkpoint.unlink(missing_ok=True)
+    print(report)
     return 0
 
 

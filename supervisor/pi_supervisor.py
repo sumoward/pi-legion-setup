@@ -241,8 +241,13 @@ class Queue:
                 "error": f"{type(error).__name__}: {error}",
             },
         }
-        write(self.unused_path("failed", key), receipt)
-        path.rename(quarantined)
+        failed_path = self.unused_path("failed", key)
+        write(failed_path, receipt)
+        try:
+            path.rename(quarantined)
+        except OSError:
+            failed_path.unlink(missing_ok=True)
+            raise
         self.report(key, "failed", f"malformed_claim: {detail}")
 
     def _validate_claimed(self, task):

@@ -423,3 +423,23 @@ emit("end")
         self.assertFalse(claimed_path.exists())
         self.assertEqual(self.receipt("done", "finished-ok")["result"]["status"], "done")
 
+    def test_quarantine_rolls_back_failed_receipt_if_rename_fails(self):
+        self.command("status")
+        claimed_path = self.queue / "claimed" / "rename-fail.json"
+        claimed_path.write_text("{\nnot json\n")
+        rejected_dir = self.queue / "rejected"
+        rejected_dir.chmod(0o500)
+        self.addCleanup(rejected_dir.chmod, 0o700)
+        res = subprocess.run([SUPERVISOR, "once"], text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(claimed_path.exists())
+        self.assertEqual(list((self.queue / "failed").glob("*.json")), [])
+
+        rejected_dir.chmod(0o700)
+        self.command("once")
+        self.assertFalse(claimed_path.exists())
+        failed_files = list((self.queue / "failed").glob("*.json"))
+        self.assertEqual(len(failed_files), 1)
+        receipt = json.loads(failed_files[0].read_text())
+        self.assertTrue(Path(receipt["result"]["quarantinedFile"]).exists())
+

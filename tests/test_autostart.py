@@ -71,6 +71,62 @@ class TestAutostartSetup(unittest.TestCase):
             self.assertEqual(un_all.returncode, 0, un_all.stderr)
             self.assertFalse((user_dir / 'pi-status-api.service').exists())
 
+    def test_wsl_systemd_installer_rejects_check_with_uninstall(self):
+        script = REPO / 'wsl' / 'install-systemd-autostart.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, 'HOME': tmp, 'XDG_CONFIG_HOME': f'{tmp}/.config'}
+            unit = Path(tmp) / '.config' / 'systemd' / 'user' / 'pi-swarm-dashboard.service'
+            unit.parent.mkdir(parents=True)
+            unit.write_text('existing dashboard unit\n')
+            res = subprocess.run(['bash', str(script), '--check', '--uninstall'],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertIn('--uninstall --dry-run', res.stderr)
+            self.assertEqual(unit.read_text(), 'existing dashboard unit\n')
+
+    def test_wsl_systemd_installer_rejects_all_without_uninstall(self):
+        script = REPO / 'wsl' / 'install-systemd-autostart.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, 'HOME': tmp, 'XDG_CONFIG_HOME': f'{tmp}/.config'}
+            res = subprocess.run(['bash', str(script), '--all'],
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, res.stderr)
+            self.assertIn('--all requires --uninstall', res.stderr)
+
+    def test_wsl_systemd_installer_skips_inactive_units_on_healthy_ports(self):
+        script = REPO / 'wsl' / 'install-systemd-autostart.sh'
+        units = {8790: 'pi-swarm-dashboard.service', 8791: 'pi-status-api.service'}
+        for port, unit in units.items():
+            with self.subTest(port=port), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = Path(tmp) / 'bin'
+                bin_dir.mkdir()
+                calls = Path(tmp) / 'calls.log'
+                env = {
+                    **os.environ, 'HOME': tmp, 'XDG_CONFIG_HOME': f'{tmp}/.config',
+                    'PATH': f'{bin_dir}:' + os.environ['PATH'],
+                }
+                stubs = {
+                    'systemctl': f'echo "$*" >> "{calls}"\n'
+                                 '[[ "$2" != is-active ]]\n',
+                    'loginctl': 'echo yes\n',
+                    'curl': f'[[ "$*" == "--noproxy * -fsS --max-time 2 '
+                            f'http://127.0.0.1:{port}/api/health" ]]\n',
+                }
+                for tool, body in stubs.items():
+                    path = bin_dir / tool
+                    path.write_text('#!/usr/bin/env bash\n' + body)
+                    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+                res = subprocess.run(['bash', str(script)], env=env,
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f'UNIT={unit} SKIPPED (port {port} already served by another '
+                              'process or unit)', res.stdout)
+                systemctl_calls = calls.read_text()
+                self.assertNotIn(f'--user enable --now {unit}', systemctl_calls)
+                for other in units.values():
+                    if other != unit:
+                        self.assertIn(f'--user enable --now {other}', systemctl_calls)
+
     def test_dell_omarchy_autostart_dry_run_and_verify(self):
         script = REPO / 'scripts' / 'dell-omarchy-autostart.sh'
         with tempfile.TemporaryDirectory() as tmp:

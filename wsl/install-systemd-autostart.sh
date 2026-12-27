@@ -9,7 +9,7 @@
 #   - pi-supervisor.service + pi-supervisor.timer
 #
 # Usage:
-#   bash wsl/install-systemd-autostart.sh [--with-supervisor] [--check] [--dry-run] [--uninstall [--all]]
+#   bash wsl/install-systemd-autostart.sh [--with-supervisor] [--dry-run] | --check [--with-supervisor] | --uninstall [--all] [--dry-run]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +42,15 @@ for arg in "$@"; do
   esac
 done
 
+if (( CHECK_ONLY && UNINSTALL )); then
+  echo "Cannot combine --check and --uninstall; use --uninstall --dry-run to preview removal." >&2
+  exit 2
+fi
+if (( UNINSTALL_ALL && ! UNINSTALL )); then
+  echo "--all requires --uninstall." >&2
+  exit 2
+fi
+
 UNITS=("pi-swarm-dashboard.service" "pi-status-api.service")
 ENABLE_UNITS=("pi-swarm-dashboard.service" "pi-status-api.service")
 if (( WITH_SUPERVISOR )); then
@@ -53,9 +62,13 @@ has_user_systemd() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user list-units >/dev/null 2>&1
 }
 
+health_responds() {
+  curl --noproxy '*' -fsS --max-time 2 "$1" >/dev/null 2>&1
+}
+
 probe_health() {
   local name="$1" url="$2"
-  if command -v curl >/dev/null 2>&1 && curl --noproxy '*' -fsS --max-time 2 "$url" >/dev/null 2>&1; then
+  if health_responds "$url"; then
     echo "HEALTH_${name}=OK"
   else
     echo "HEALTH_${name}=DOWN"
@@ -128,6 +141,16 @@ fi
 
 systemctl --user daemon-reload
 for u in "${ENABLE_UNITS[@]}"; do
+  case "$u" in
+    pi-swarm-dashboard.service) port=8790 ;;
+    pi-status-api.service) port=8791 ;;
+    *) port= ;;
+  esac
+  if [[ -n "$port" ]] && ! systemctl --user is-active --quiet "$u" 2>/dev/null &&
+      health_responds "http://127.0.0.1:${port}/api/health"; then
+    echo "UNIT=${u} SKIPPED (port ${port} already served by another process or unit)"
+    continue
+  fi
   systemctl --user enable --now "$u" >/dev/null 2>&1 || true
   st="$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
   echo "UNIT=${u} active=${st}"

@@ -196,12 +196,15 @@ def ssh_collect_load(host, user="", port=22, timeout=4.0):
         return None, "ssh_timeout"
     if res.returncode != 0:
         return None, "ssh_failed"
+    raw_out = (res.stdout or "").strip()
+    if len(raw_out) > 8192:
+        return None, "invalid_telemetry"
     try:
-        data = json.loads((res.stdout or "").strip() or "{}")
+        data = json.loads(raw_out or "{}")
         if not isinstance(data, dict):
             return None, "invalid_telemetry"
         return data, "ok"
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError, ValueError):
         return None, "invalid_telemetry"
 
 
@@ -251,6 +254,14 @@ def probe_peer(peer, *, tcp_timeout=2.0, ssh_timeout=4.0,
     }
 
 
+def _merge_load(existing, fresh):
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    for key, val in (fresh or {}).items():
+        if val is not None:
+            merged[key] = val
+    return merged
+
+
 def run_probe(*, registry_path=machines.DEFAULT_REGISTRY,
               peers_config=DEFAULT_PEERS_CONFIG,
               state_path=DEFAULT_STATE_PATH,
@@ -273,7 +284,8 @@ def run_probe(*, registry_path=machines.DEFAULT_REGISTRY,
 
         if local_id and local_id in by_id:
             if by_id[local_id]["trust"] != "revoked":
-                machines.heartbeat(reg, local_id, load=local_load)
+                merged_local = _merge_load(by_id[local_id].get("load"), local_load)
+                machines.heartbeat(reg, local_id, load=merged_local)
                 local_recorded = True
                 dirty = True
 
@@ -290,7 +302,8 @@ def run_probe(*, registry_path=machines.DEFAULT_REGISTRY,
                 result["online"] = False
                 result["reason"] = "revoked"
                 continue
-            machines.heartbeat(reg, result["id"], load=result.get("load") or {})
+            merged_peer = _merge_load(entry.get("load"), result.get("load") or {})
+            machines.heartbeat(reg, result["id"], load=merged_peer)
             result["registered"] = True
             result["heartbeatRecorded"] = True
             dirty = True

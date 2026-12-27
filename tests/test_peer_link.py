@@ -179,6 +179,38 @@ class TestPeerLink(unittest.TestCase):
             ])
             self.assertEqual(rc_status, 0)
 
+    def test_probe_preserves_existing_active_model_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_path = Path(tmp) / "machines.json"
+            peers_path = Path(tmp) / "peers.json"
+            state_path = Path(tmp) / "peer-link.json"
+            _seed_registry(reg_path, include_dell=True)
+            reg = machines.load_registry(reg_path)
+            machines.heartbeat(reg, "legion", load={"activeModelCalls": 4, "cpuPercent": 10})
+            machines.save_registry(reg, reg_path)
+
+            peer_link.run_probe(
+                registry_path=reg_path,
+                peers_config=peers_path,
+                state_path=state_path,
+                local_load_fn=lambda: {"cpuPercent": 20.0},
+                tcp_probe=lambda host, port, timeout: False,
+            )
+            reloaded = machines.load_registry(reg_path)
+            legion = [m for m in reloaded["machines"] if m["id"] == "legion"][0]
+            self.assertEqual(legion["load"]["activeModelCalls"], 4)
+            self.assertIsNone(machines.route_task(reloaded, "gpu_inference")["chosen"])
+
+    def test_deeply_nested_remote_json_does_not_abort_probe(self):
+        from unittest import mock
+
+        deep = "[" * 2000 + "]" * 2000
+        fake_proc = mock.Mock(returncode=0, stdout=deep)
+        with mock.patch.object(peer_link.subprocess, "run", return_value=fake_proc):
+            load, reason = peer_link.ssh_collect_load("omarchy-dell", "sumom", 22, 2.0)
+        self.assertIsNone(load)
+        self.assertEqual(reason, "invalid_telemetry")
+
 
 if __name__ == "__main__":
     unittest.main()

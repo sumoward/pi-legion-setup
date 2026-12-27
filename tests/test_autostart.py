@@ -215,6 +215,7 @@ class TestAutostartSetup(unittest.TestCase):
             self.assertTrue((user_dir / 'pi-peer-link.timer').is_file())
             env_file = Path(tmp) / '.config' / 'pi-swarm' / 'autostart.env'
             self.assertIn('PI_LOCAL_PROFILE=ollama', env_file.read_text())
+            self.assertIn('systemctl --user restart pi-swarm-wall.service', calls.read_text())
 
             un = subprocess.run(
                 ['bash', str(script), '--uninstall', '--wall', '--peer-link'],

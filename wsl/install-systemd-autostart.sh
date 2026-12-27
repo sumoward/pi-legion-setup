@@ -238,9 +238,17 @@ for u in "${ENABLE_UNITS[@]}"; do
     continue
   fi
   systemctl --user enable --now "$u" >/dev/null 2>&1 || true
+  if [[ "$u" == "pi-swarm-wall.service" && -n "$BACKEND_PROFILE" ]]; then
+    systemctl --user restart "$u" >/dev/null 2>&1 || true
+  fi
   st="$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
   echo "UNIT=${u} active=${st}"
 done
+if [[ -n "$BACKEND_PROFILE" && "$WITH_WALL" -eq 0 ]] &&
+    systemctl --user is-active --quiet pi-swarm-wall.service 2>/dev/null; then
+  systemctl --user restart pi-swarm-wall.service >/dev/null 2>&1 || true
+  echo "UNIT=pi-swarm-wall.service restarted (backend=${BACKEND_PROFILE})"
+fi
 
 if command -v loginctl >/dev/null 2>&1; then
   linger="$(loginctl show-user "${USER:-$(whoami)}" -p Linger --value 2>/dev/null || echo unknown)"

@@ -20,6 +20,7 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 MODE="once"
+BACKEND_EXPLICIT=0
 BACKEND="${PI_LOCAL_PROFILE:-ollama}"
 WAIT_SECONDS="${PI_WALL_BACKEND_WAIT_SEC:-90}"
 WATCH_INTERVAL="${PI_WALL_WATCH_INTERVAL_SEC:-15}"
@@ -35,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     --check) MODE="check"; shift ;;
     --backend)
       [[ $# -ge 2 ]] || { echo "--backend requires ollama or basalt" >&2; exit 2; }
-      BACKEND="$2"; shift 2 ;;
+      BACKEND="$2"; BACKEND_EXPLICIT=1; shift 2 ;;
     --wait-seconds)
       [[ $# -ge 2 ]] || { echo "--wait-seconds requires an integer" >&2; exit 2; }
       WAIT_SECONDS="$2"; shift 2 ;;
@@ -48,20 +49,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$BACKEND" in
-  ollama)
-    BACKEND_URL="http://127.0.0.1:11434/api/tags"
-    BACKEND_MODEL="ollama/qwen3.5:9b"
-    ;;
-  basalt)
-    BACKEND_URL="http://127.0.0.1:8080/health"
-    BACKEND_MODEL="basalt/qwen4"
-    ;;
-  *)
-    echo "Unsupported backend profile: ${BACKEND} (expected ollama or basalt)" >&2
-    exit 2
-    ;;
-esac
+resolve_backend() {
+  if (( ! BACKEND_EXPLICIT )) && [[ -f "$ENV_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    BACKEND="${PI_LOCAL_PROFILE:-ollama}"
+  fi
+  case "$BACKEND" in
+    ollama)
+      BACKEND_URL="http://127.0.0.1:11434/api/tags"
+      BACKEND_MODEL="ollama/qwen3.5:9b"
+      ;;
+    basalt)
+      BACKEND_URL="http://127.0.0.1:8080/health"
+      BACKEND_MODEL="basalt/qwen4"
+      ;;
+    *)
+      echo "Unsupported backend profile: ${BACKEND} (expected ollama or basalt)" >&2
+      return 2
+      ;;
+  esac
+}
+
+resolve_backend || exit $?
 
 if ! [[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
   echo "Invalid --wait-seconds value: ${WAIT_SECONDS}" >&2
@@ -174,7 +184,7 @@ trap 'STOP_WATCH=1' TERM INT
 
 while (( ! STOP_WATCH )); do
   if [[ ! -f "$STOP_SENTINEL" ]] && ! wall_running; then
-    ensure_once || true
+    resolve_backend && ensure_once || true
   fi
   # Sleep in 1s increments so SIGTERM exits promptly.
   for (( i = 0; i < WATCH_INTERVAL && ! STOP_WATCH; i++ )); do

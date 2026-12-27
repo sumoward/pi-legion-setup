@@ -254,11 +254,15 @@ def probe_peer(peer, *, tcp_timeout=2.0, ssh_timeout=4.0,
     }
 
 
+_PRESERVED_LOAD_KEYS = ("activeModelCalls", "onSolar", "powerWatts")
+
+
 def _merge_load(existing, fresh):
-    merged = dict(existing) if isinstance(existing, dict) else {}
-    for key, val in (fresh or {}).items():
-        if val is not None:
-            merged[key] = val
+    merged = {k: v for k, v in (fresh or {}).items() if v is not None}
+    if isinstance(existing, dict):
+        for key in _PRESERVED_LOAD_KEYS:
+            if key not in merged and existing.get(key) is not None:
+                merged[key] = existing[key]
     return merged
 
 

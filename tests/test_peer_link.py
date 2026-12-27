@@ -186,7 +186,11 @@ class TestPeerLink(unittest.TestCase):
             state_path = Path(tmp) / "peer-link.json"
             _seed_registry(reg_path, include_dell=True)
             reg = machines.load_registry(reg_path)
-            machines.heartbeat(reg, "legion", load={"activeModelCalls": 4, "cpuPercent": 10})
+            machines.heartbeat(reg, "legion", load={
+                "activeModelCalls": 4,
+                "cpuPercent": 10,
+                "cpuTempC": 99,
+            })
             machines.save_registry(reg, reg_path)
 
             peer_link.run_probe(
@@ -199,6 +203,7 @@ class TestPeerLink(unittest.TestCase):
             reloaded = machines.load_registry(reg_path)
             legion = [m for m in reloaded["machines"] if m["id"] == "legion"][0]
             self.assertEqual(legion["load"]["activeModelCalls"], 4)
+            self.assertIsNone(legion["load"].get("cpuTempC"))
             self.assertIsNone(machines.route_task(reloaded, "gpu_inference")["chosen"])
 
     def test_deeply_nested_remote_json_does_not_abort_probe(self):

@@ -246,11 +246,6 @@ class Queue:
         self.report(key, "failed", f"malformed_claim: {detail}")
 
     def _validate_claimed(self, task):
-        if "_destination" in task:
-            dest = task["_destination"]
-            if not isinstance(dest, str) or dest not in STATES:
-                raise ValueError("invalid completion state")
-            return None, None, None
         claim = task.get("_claim")
         if "_claim" in task:
             if not isinstance(claim, dict) or not all(isinstance(claim.get(k), str) for k in ("lease", "at")):
@@ -264,13 +259,13 @@ class Queue:
         if "attempts" in task and not isinstance(task["attempts"], list):
             raise ValueError("invalid attempts")
         cancel = task.get("cancel")
-        if cancel is not None and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
+        if cancel and (not isinstance(cancel, dict) or not isinstance(cancel.get("reason"), str)):
             raise ValueError("invalid cancel metadata")
         evidence = claim.get("evidence", {}) if claim else {}
         reserved = {"path", "task", "state", "reason", "detail", "exit_code", "status", "exitCode", "completedAt"}
         if not isinstance(evidence, dict) or any(not isinstance(k, str) or k in reserved for k in evidence):
             raise ValueError("invalid claim evidence")
-        return claim, cancel, evidence
+        return claim, cancel if cancel else None, evidence
 
     def active(self):
         count = 0
@@ -280,17 +275,21 @@ class Queue:
                 task = read(path)
                 if not isinstance(task, dict):
                     raise ValueError("claimed entry must be a JSON object")
-                claim, cancel, evidence = self._validate_claimed(task)
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                if "_destination" in task:
+                    dest = task["_destination"]
+                    if not isinstance(dest, str) or dest not in STATES:
+                        raise ValueError("invalid completion state")
+            except (OSError, ValueError, TypeError) as error:
                 if path.exists() or path.is_symlink():
                     self.quarantine_claim(path, error, task)
                 continue
             if "_destination" in task:
                 self.move_result(path, task)
                 continue
-            token = claim["lease"] if claim else ""
+            raw_claim = task.get("_claim")
+            token = raw_claim.get("lease", "") if isinstance(raw_claim, dict) else ""
             stale_lease = None
-            if re.fullmatch(r"[a-f0-9]{32}", token):
+            if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
                 with open_lock(self.lease_file(token)) as lock:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -298,6 +297,12 @@ class Queue:
                         count += 1
                         continue
                 stale_lease = self.lease_file(token)
+            try:
+                _, cancel, evidence = self._validate_claimed(task)
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                if path.exists() or path.is_symlink():
+                    self.quarantine_claim(path, error, task)
+                continue
             self.finish(path, task, "cancelled" if cancel else "failed",
                         "cancelled" if cancel else "ambiguous_side_effect",
                         cancel["reason"] if cancel else

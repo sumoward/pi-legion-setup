@@ -310,7 +310,11 @@ emit("end")
         self.command("status")
         live_token = "b" * 32
         live_path = self.queue / "claimed" / "live-job.json"
-        live_path.write_text(json.dumps({"id": "live-job", "_claim": {"lease": live_token, "at": "fixture"}}))
+        live_path.write_text(json.dumps({
+            "id": "live-job",
+            "cancel": False,
+            "_claim": {"lease": live_token, "at": "fixture"},
+        }))
         raw_corrupt = "{\nnot json\n"
         (self.queue / "claimed" / "corrupt.json").write_text(raw_corrupt)
         self.submit("valid-job")

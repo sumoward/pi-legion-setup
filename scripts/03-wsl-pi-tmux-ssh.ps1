@@ -10,14 +10,14 @@
 .PARAMETER SkipNpmExtensions
     Skip idempotent `pi install` of @erikenz/pi-model-fallback and @gotgenes/pi-permission-system.
 .PARAMETER PiVersion
-    Pinned @earendil-works/pi-coding-agent version to install in WSL (default: 1.10.0).
+    Pinned @earendil-works/pi-coding-agent version to install in WSL (default: 1.12.0).
 #>
 [CmdletBinding()]
 param(
     [switch]$WindowsOnly,
     [switch]$SkipNpmExtensions,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
-    [string]$PiVersion = "1.10.0"
+    [string]$PiVersion = "1.12.0"
 )
 
 $ErrorActionPreference = "Stop"

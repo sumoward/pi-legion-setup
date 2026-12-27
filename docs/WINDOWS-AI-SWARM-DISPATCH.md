@@ -9,7 +9,7 @@
 
 - **Orchestrator (You, on Windows)**: Talk to Brian, break work into isolated tasks, dispatch into WSL2 via `scripts\swarm.ps1` (or the `pi-swarm-voice` MCP App), monitor progress, verify diffs/tests, and present the Merge Recommendation for Brian's approval.
 - **Execution Swarm (WSL2 Ubuntu `tmux` session `pi`)**:
-  - Runs native Linux Pi (`1.10.0`) on fast WSL ext4 (**`~/code/`**, with backward-compatible support for legacy `~/repos/` checkouts).
+  - Runs native Linux Pi (setup defaults to `1.12.0`) on fast WSL ext4 (**`~/code/`**, with backward-compatible support for legacy `~/repos/` checkouts).
   - **Window 0 (`pi:wall`)**: Lead, three workers, and a plain shell tagged with immutable `@pi_role` options. Start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout.
     - **`lead`** runs with `--exclude-tools write,edit` + `PI_LEAD_STRICT=1` in Swarm Task Mode (opt-out: `PI_LEAD_ALLOW_EDITS=1`), guaranteeing it plans, delegates, and reviews instead of hoarding code solo.
     - **`worker1`** builds & tests in real git worktree `~/code/.worktrees/<repo>/<task>-worker1` (branch `pi/<task>-worker1`).

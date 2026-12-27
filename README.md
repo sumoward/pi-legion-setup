@@ -105,7 +105,7 @@ sequenceDiagram
     CLI->>Human: merged into main
 ```
 
-- **Windows Pi (`1.10.0`)** = Direct desktop chat, with **`Win+H`** as a separate OS dictation option. Native Pi and the optional Kimi-first route (`fallback/builder`) are not isolated; launch fail-closed Free Mode through WSL.
+- **Windows Pi** = Direct desktop chat, with **`Win+H`** as a separate OS dictation option. Native Pi and the optional Kimi-first route (`fallback/builder`) are not isolated; launch fail-closed Free Mode through WSL.
 - **WSL2 Ubuntu Pi + Herdr (default) / `tmux` (fallback)** — The default interactive wall has `lead`, `worker1`, `worker2`, `worker3`, and a plain `shell`. Tmux uses immutable `@pi_role` tags and a separate `ops` window; start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Structured jobs use revisioned v3 `.swarm/<task-id>.json` state and do not respawn the wall.
 - **Basalt by default, Ollama rollback** — Basalt serves Qwen4 on `127.0.0.1:8080`; Ollama on Windows (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) is the explicit rollback backend, shared into WSL2 over mirrored networking with a 12 GB VRAM admission guard (`check-vram`). GPU Whisper stays off while Basalt serves; the standalone voice page can use CPU Whisper instead.
 - **Local Whisper Dictation (`127.0.0.1:8765`)** — Resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
@@ -118,7 +118,7 @@ sequenceDiagram
 
 Before starting, install Windows Python 3.10+ (`py -3`) for the configuration
 backup. Before verification, install Windows Node.js/npm and native Windows Pi
-(`npm install -g @earendil-works/pi-coding-agent@1.10.0`) so `node`, `npm`, and
+(`npm install -g @earendil-works/pi-coding-agent@1.12.0`) so `node`, `npm`, and
 `pi` are on your Windows PATH, and start a reviewed Windows Ollama release on
 `127.0.0.1:11434`. Step 03 configures Windows Pi but installs the Pi CLI only
 inside WSL.
@@ -129,7 +129,7 @@ orchestrator backs up existing allowlisted configs into each user's private
 
 1. `scripts/01-check.ps1` — Strictly read-only hardware, tool, Ollama, WSL, Tailscale (redacted), and BOM diagnostics.
 2. `scripts/02-install-wsl-ubuntu.ps1` — The runner elevates this step via UAC **only** if Ubuntu is missing. Restart if asked and launch Ubuntu once to create your non-root Linux user. Install the reviewed Linux-native Node.js and npm **inside Ubuntu** (Windows Node/npm do not count), then re-run `RUN-ALL.bat` to continue with step 03.
-3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL Pi config and local extensions, installs Ubuntu packages and pinned Pi `1.10.0`, optionally installs the pinned npm extensions (`-SkipNpmExtensions` to skip), and probes mirrored Ollama loopback. SSH setup is opt-in via `PI_SSH_PUBKEY`.
+3. `scripts/03-wsl-pi-tmux-ssh.ps1` — Writes Windows + WSL Pi config and local extensions, installs Ubuntu packages and pinned Pi `1.12.0`, optionally installs the pinned npm extensions (`-SkipNpmExtensions` to skip), and probes mirrored Ollama loopback. SSH setup is opt-in via `PI_SSH_PUBKEY`.
 4. `scripts/04-tmux-launcher.ps1` — Deploys `~/pi-swarm.sh`, `~/pi-worktree.sh`, `~/pi-github-dispatch.sh`, `~/pi-supervisor.sh`, `~/.tmux.conf`, `model-fallback.json`, `damage-control-rules.yaml`, local `.ts` extensions, and systemd user units (`-EnableSupervisorTimer` to enable timer).
 5. `scripts/05-verify.ps1` — End-to-end verification checklist (including extensions & `model-fallback.json`); writes a secret-free summary to `output.txt`.
 6. *(Optional)* `scripts/06-install-voice-plugin.ps1` — Syncs, builds, and tests `plugins/pi-swarm-voice/` into `~/.gemini/config/plugins/pi-swarm-voice` while preserving `data/state.json`.

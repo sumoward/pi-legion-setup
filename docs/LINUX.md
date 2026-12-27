@@ -27,7 +27,7 @@ files without an Ollama health check; does not select a different backend), or
 1. Requires `python3` for the pre-setup backup. Checks for `git`, `tmux`,
    `curl`, `node`, `npm`, Bubblewrap (`bwrap`), `socat`, and `jq`; installs
    missing packages via apt, dnf, or pacman (asks first unless `--yes`).
-   Provision a supported native Node release first; Pi 1.10.0 requires
+   Provision a supported native Node release first; Pi 1.12.0 requires
    Node 22.19.0 or newer.
 2. Installs Pi (`@earendil-works/pi-coding-agent`) into `~/.npm-global`, so no
    sudo is needed for npm.

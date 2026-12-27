@@ -17,7 +17,7 @@ Check failover state anytime with `/fallback` or clear cooldowns with `/fallback
 
 - **Commands**: `/free` (toggle), `/free on`, `/free off`, `/free status`.
 - **Headless / Swarm env var**: Set `PI_FREE_MODE=1` and choose the local-only `fallback/free` chain. `PI_BUDGET_CAP_USD=0` sets the budget; it does not enable the Free Mode extension.
-- **Limits**: Treat these hooks as guardrails, not a network boundary. Pi 1.10.0 catches request-hook exceptions and returns the payload, so do not rely on a throw to stop cloud traffic. The updated hook recognises Ollama and Basalt as local; keep paid providers out of a local-only configuration.
+- **Limits**: Treat these hooks as guardrails, not a network boundary. Pi 1.12.0 catches request-hook exceptions and returns the payload, so do not rely on a throw to stop cloud traffic. The updated hook recognises Ollama and Basalt as local; keep paid providers out of a local-only configuration.
 - **Visibility & Ledger**: Displays a `FREE $0` status badge and appends `$0` cost entries to `~/.pi/agent/free-mode-cost.jsonl`.
 
 ### Fail-closed WSL Free Mode (Prompt 9)

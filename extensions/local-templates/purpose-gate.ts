@@ -1,5 +1,5 @@
 /**
- * purpose-gate.ts — Self-authored Pi 1.10.0 extension for session purpose discipline.
+ * purpose-gate.ts — Self-authored Pi extension for session purpose discipline.
  *
  * Behavior:
  *   - Reads initial purpose from PI_PURPOSE env var (set automatically by ~/pi-swarm.sh)

@@ -8,7 +8,6 @@
     "skipLibCheck": true,
     "outDir": "./tests-out",
     "rootDir": ".",
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./meeting-recorder/src/*"],
       "@tests/*": ["./tests/*"]

@@ -1,5 +1,5 @@
 /**
- * free-mode.ts — Self-authored, zero-dependency Pi 1.10.0 extension for strict Free Local Mode.
+ * free-mode.ts — Self-authored, zero-dependency Pi extension for strict Free Local Mode.
  *
  * Behavior:
  *   - `/free` (or `/free on|off|status`) toggles local-only Free Mode per session.

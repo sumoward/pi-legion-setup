@@ -65,10 +65,28 @@ python3 swarm-history/machines.py revoke dell
    same registry takes a refurb desktop or a Pi-class box later
    (control/tiny-model tier).
 
+## Automatic peer link (`swarm-history/peer_link.py`)
+
+`swarm-history/peer_link.py` runs every 2 minutes via `pi-peer-link.timer`
+(installed with `wsl/install-systemd-autostart.sh --peer-link`):
+
+- Records local Legion load heartbeats (`nvidia-smi` via `/usr/lib/wsl/lib` when present).
+- Probes `omarchy-dell` on TCP port 22 (2s timeout). When the Dell is off or
+  unreachable, exits 0 quietly without mutating `machines.json` — `machines.py`'s
+  5-minute staleness timeout naturally marks `dell` offline and routes work back
+  to `legion`.
+- When `omarchy-dell` is reachable and paired in `~/pi-factory/machines.json`,
+  collects lightweight load over `ssh -o BatchMode=yes` and records a fresh
+  heartbeat. Unregistered or revoked machines are never auto-joined.
+
+```bash
+python3 swarm-history/peer_link.py init-peers --host omarchy-dell --user sumom
+python3 swarm-history/peer_link.py probe
+python3 swarm-history/peer_link.py status
+```
+
 ## Not yet
 
-- Live Dell↔Legion proof (Dell offline/Tailscale pending Brian;
-  Basalt tailnet auth bind not yet configured — do not expose
-  `:8080` beyond loopback until auth is in place).
-- Automatic heartbeat agent + dispatch transport wiring into
-  queue/Herdr/T3; Omarchy panel rendering of machine status.
+- Live Dell↔Legion proof (Basalt tailnet auth bind not yet configured — do not
+  expose `:8080` beyond loopback until auth is in place).
+- Dispatch transport wiring into queue/Herdr/T3; Omarchy panel rendering of machine status.

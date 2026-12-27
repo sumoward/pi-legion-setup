@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Pi Swarm peer link probe (every 2 minutes)
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=120s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

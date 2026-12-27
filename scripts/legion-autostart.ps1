@@ -1,13 +1,15 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Idempotent Windows logon autostart script for Brian's Pi Legion setup (NO admin required).
+    Idempotent Windows boot/logon autostart script for Brian's Pi Legion setup.
 .DESCRIPTION
     1. Starts or warms only the selected Windows loopback backend; never switches engines.
     2. Boots WSL2 Ubuntu and probes the selected backend over mirrored loopback.
-    3. Starts tmux session 'pi' (4-pane wall: lead / worker1 / worker2 / shell + ops) ONLY if absent.
-    4. Checks Tailscale status and logs peer reachability.
-    5. Writes timestamped logs to logs/autostart-YYYYMMDD.log (and logs/autostart-latest.log).
+    3. Ensures WSL systemd user units (including self-healing tmux wall + Dell peer link timer)
+       and tmux session 'pi' are running without duplicating existing units or panes.
+    4. Runs one quiet Dell peer link probe (no-op when omarchy-dell is off).
+    5. Checks Tailscale status and logs peer reachability (no raw IPs logged).
+    6. Writes timestamped logs to logs/autostart-YYYYMMDD.log (and logs/autostart-latest.log).
 .PARAMETER SkipPreload
     Stop backend verification after listener-up (Basalt may load on its own).
 .PARAMETER BackendProfile
@@ -24,6 +26,21 @@ $ErrorActionPreference = "Continue"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot  = Split-Path -Parent $ScriptDir
 . (Join-Path $ScriptDir "lib\Common.ps1")
+
+# Defensive Session 0 profile environment population for unattended AtStartup runs
+if (-not $env:USERPROFILE) {
+    $env:USERPROFILE = [Environment]::GetFolderPath("UserProfile")
+}
+if (-not $env:LOCALAPPDATA) {
+    $localApp = [Environment]::GetFolderPath("LocalApplicationData")
+    if (-not $localApp -and $env:USERPROFILE) { $localApp = Join-Path $env:USERPROFILE "AppData\Local" }
+    if ($localApp) { $env:LOCALAPPDATA = $localApp }
+}
+if (-not $env:APPDATA) {
+    $roamingApp = [Environment]::GetFolderPath("ApplicationData")
+    if (-not $roamingApp -and $env:USERPROFILE) { $roamingApp = Join-Path $env:USERPROFILE "AppData\Roaming" }
+    if ($roamingApp) { $env:APPDATA = $roamingApp }
+}
 
 Refresh-SessionPath
 
@@ -58,7 +75,7 @@ function Write-AutoLog {
 }
 
 $exitCode = 0
-Write-AutoLog "INFO" "=== Pi Legion Autostart Begin (User=$env:USERNAME, Host=$env:COMPUTERNAME) ==="
+Write-AutoLog "INFO" "=== Pi Legion Autostart Begin (User=$env:USERNAME, Host=$env:COMPUTERNAME, Backend=$BackendProfile) ==="
 
 # Prune autostart logs older than 14 days
 try {
@@ -85,7 +102,7 @@ if (-not (Get-Command py.exe -ErrorAction SilentlyContinue)) {
 }
 
 # -------------------------------------------------------------------------
-# 2. Boot WSL2 Ubuntu + verify selected backend + start tmux 'pi' if absent
+# 2. Boot WSL2 Ubuntu + verify selected backend + ensure tmux 'pi' & units
 # -------------------------------------------------------------------------
 $distro = Get-WslUbuntuName
 if (-not $distro) {
@@ -93,8 +110,9 @@ if (-not $distro) {
     $exitCode = 1
 } elseif ($exitCode -eq 0) {
     Write-AutoLog "INFO" "Booting WSL2 distro '$distro' and checking tmux session 'pi'..."
-    $backendUrl = if ($BackendProfile -eq "basalt") { "http://127.0.0.1:8080/health" } else { "http://127.0.0.1:11434/api/tags" }
-    $backendModel = if ($BackendProfile -eq "basalt") { "basalt/qwen4" } else { "ollama/qwen3.5:9b" }
+    $backendProfileLower = $BackendProfile.ToLowerInvariant()
+    $backendUrl = if ($backendProfileLower -eq "basalt") { "http://127.0.0.1:8080/health" } else { "http://127.0.0.1:11434/api/tags" }
+    $backendModel = if ($backendProfileLower -eq "basalt") { "basalt/qwen4" } else { "ollama/qwen3.5:9b" }
     $curlFlags = if ($SkipPreload) { "-sS" } else { "-fsS" }
     $wslBootScript = @'
 set -euo pipefail
@@ -104,13 +122,15 @@ echo "WSL_USER=$(whoami)"
 curl --noproxy '*' @CURL_FLAGS@ --max-time 3 '@BACKEND_URL@' >/dev/null
 echo "WSL_BACKEND=OK"
 
-if tmux has-session -t pi 2>/dev/null; then
+if [ -f "$HOME/code/pi-legion-setup/wsl/ensure-swarm-wall.sh" ]; then
+  bash "$HOME/code/pi-legion-setup/wsl/ensure-swarm-wall.sh" --once --backend '@BACKEND_PROFILE@' --wait-seconds 30
+elif tmux has-session -t pi 2>/dev/null; then
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
-  ~/pi-swarm.sh tag-panes >/dev/null 2>&1 || true
+  bash ~/pi-swarm.sh tag-panes >/dev/null 2>&1 || true
   echo "TMUX_ACTION=ALREADY_RUNNING (re-tagged @pi_role, sourced ~/.tmux.conf)"
 else
-  PI_LEAD_MODEL='@BACKEND_MODEL@' PI_WORKER1_MODEL='@BACKEND_MODEL@' PI_WORKER2_MODEL='@BACKEND_MODEL@' PI_WORKER3_MODEL='@BACKEND_MODEL@' \
-    ~/pi-swarm.sh start "$HOME/code" default >/dev/null
+  PI_LOCAL_PROFILE='@BACKEND_PROFILE@' PI_LEAD_MODEL='@BACKEND_MODEL@' PI_WORKER1_MODEL='@BACKEND_MODEL@' PI_WORKER2_MODEL='@BACKEND_MODEL@' PI_WORKER3_MODEL='@BACKEND_MODEL@' \
+    bash ~/pi-swarm.sh start "$HOME/code" default >/dev/null
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
   echo "TMUX_ACTION=STARTED"
 fi
@@ -118,7 +138,8 @@ fi
 echo "TMUX_EXTENDED_KEYS=$(tmux show-options -sv extended-keys 2>/dev/null || echo unset)"
 echo "TMUX_WINDOWS=$(tmux list-windows -t pi -F '#{window_name}' 2>/dev/null | paste -sd, -)"
 tmux list-panes -t pi:wall -F "PANE=#{pane_index}(#{pane_id}):@pi_role=#{@pi_role}:#{pane_current_command}" 2>/dev/null || true
-echo "SSHD=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED)"
+SSHD_EN="$(systemctl is-enabled ssh 2>/dev/null || systemctl is-enabled sshd 2>/dev/null || echo unknown)"
+echo "SSHD=$(service ssh status >/dev/null 2>&1 && echo RUNNING || echo STOPPED) ENABLED=${SSHD_EN}"
 KEY_COUNT=0
 if [ -f "$HOME/.ssh/authorized_keys" ]; then
   KEY_COUNT=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$HOME/.ssh/authorized_keys" 2>/dev/null || true)
@@ -128,7 +149,7 @@ echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
 TIMER_STATE="$(systemctl --user is-active pi-supervisor.timer 2>/dev/null)" || TIMER_STATE="inactive"
 echo "SUPERVISOR_TIMER=$TIMER_STATE"
 if [ -f "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" ]; then
-  bash "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" || echo "SYSTEMD_AUTOSTART=WARN"
+  bash "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" --wall --peer-link --backend '@BACKEND_PROFILE@' || echo "SYSTEMD_AUTOSTART=WARN"
 else
   for u in pi-swarm-dashboard.service pi-status-api.service; do
     if systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "$u"; then
@@ -138,6 +159,10 @@ else
       echo "UNIT=${u} MISSING (pull ~/code/pi-legion-setup in WSL and run wsl/install-systemd-autostart.sh)"
     fi
   done
+fi
+if [ -f "$HOME/code/pi-legion-setup/swarm-history/peer_link.py" ]; then
+  python3 "$HOME/code/pi-legion-setup/swarm-history/peer_link.py" probe --quiet || true
+  echo "PEER_LINK=PROBED"
 fi
 echo "GH_RUNNER=$(systemctl is-active actions.runner.sumoward-pi-legion-setup.legion-wsl.service 2>/dev/null || echo inactive)"
 
@@ -157,7 +182,7 @@ if [ -d "$HOME/code/.swarm" ]; then
   done
 fi
 '@
-    $wslBootScript = $wslBootScript.Replace("@BACKEND_URL@", $backendUrl).Replace("@BACKEND_MODEL@", $backendModel).Replace("@CURL_FLAGS@", $curlFlags)
+    $wslBootScript = $wslBootScript.Replace("@BACKEND_URL@", $backendUrl).Replace("@BACKEND_MODEL@", $backendModel).Replace("@BACKEND_PROFILE@", $backendProfileLower).Replace("@CURL_FLAGS@", $curlFlags)
     $wslOut = @(Invoke-WslBash -Distro $distro -Script $wslBootScript -LoginShell 2>&1)
     if ($LASTEXITCODE -ne 0) {
         Write-AutoLog "FAIL" ("WSL bootstrap failed (exit {0}): {1}" -f $LASTEXITCODE, ($wslOut -join " | "))
@@ -179,12 +204,13 @@ if (Get-Command tailscale -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE -eq 0 -and $tsIp) {
         $tsIpTrim = $tsIp.Trim()
         $hasMuse = ($tsStatus -match "\bmuse\b")
+        $hasDell = ($tsStatus -match "\bomarchy-dell\b")
         $magicDnsOk = $false
         try {
             $resolved = [System.Net.Dns]::GetHostAddresses("gaming") | ForEach-Object { $_.IPAddressToString }
             if ($resolved -contains $tsIpTrim) { $magicDnsOk = $true }
         } catch {}
-        Write-AutoLog "PASS" ("Tailscale connected (ipv4_present=True, magicdns_gaming_ok={0}, muse_visible={1})." -f $magicDnsOk, $hasMuse)
+        Write-AutoLog "PASS" ("Tailscale connected (ipv4_present=True, magicdns_gaming_ok={0}, muse_visible={1}, dell_visible={2})." -f $magicDnsOk, $hasMuse, $hasDell)
     } else {
         Write-AutoLog "WARN" "Tailscale installed but not connected/logged in."
     }

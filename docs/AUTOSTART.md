@@ -12,7 +12,27 @@ Automatically brings up Brian's entire Pi Legion bench when signing in to Window
 
 ---
 
-## Install (No Admin Needed)
+## Install Unattended Boot (One UAC Admin Prompt)
+
+To bring up Ollama, WSL2, the self-healing `tmux` wall (`pi-swarm-wall.service`),
+the automatic Dell peer link timer (`pi-peer-link.timer`), and Tailscale at
+**power-on before anyone signs in**, run once in an elevated PowerShell window:
+
+```powershell
+# Default AuthMode=S4U (no Windows password required; one UAC prompt)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -BackendProfile ollama -RunNow
+
+# Optional fallback if S4U hits a Windows 11 WSL2 token restriction (prompts on screen; never logged):
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -AuthMode Password -BackendProfile ollama -RunNow
+```
+
+In WSL, enable `ssh.service` once if you want WSL SSH on port 22 after every WSL restart:
+
+```bash
+sudo systemctl enable --now ssh
+```
+
+## Install Logon-Only (No Admin Needed)
 
 Requires Windows Python 3.10+ (`py -3`) and an already-provisioned backend. Prefers a per-user Scheduled Task (`PiLegionAutostart`, `RunLevel=Limited`, 15-second logon delay, runs on battery too). Automatically falls back to the user Startup folder (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PiLegionAutostart.lnk`) if Task Scheduler is restricted. Use `-BackendProfile ollama` instead for an Ollama installation.
 
@@ -80,14 +100,14 @@ cat ~/.local/state/omarchy-autostart/latest.log
 
 ---
 
-## Uninstall (No Admin Needed)
+## Uninstall / Rollback
 
 ```powershell
-# 1. Remove Windows logon task / Startup shortcut
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\uninstall-autostart.ps1
+# 1. Remove Windows boot/logon task / Startup shortcut (add -DisableTailscaleUnattended as admin to undo Tailscale unattended mode)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\uninstall-autostart.ps1 -DisableTailscaleUnattended
 
-# 2. Stop & disable the WSL dashboard unit (add --all to also disable pi-status-api.service; user linger is preserved)
-wsl.exe -d Ubuntu -e bash -lc "bash ~/code/pi-legion-setup/wsl/install-systemd-autostart.sh --uninstall"
+# 2. Stop & disable the WSL wall watchdog and peer link timer (never kills an existing tmux 'pi' session)
+wsl.exe -d Ubuntu -e bash -lc "bash ~/code/pi-legion-setup/wsl/install-systemd-autostart.sh --uninstall --wall --peer-link"
 ```
 
 > **Note:** Keep both the Windows checkout (`C:\Users\sumow\PycharmProjects\pi-legion-setup`) and WSL checkout (`~/code/pi-legion-setup`) pulled to the same revision before running `install-autostart.ps1 -RunNow`.

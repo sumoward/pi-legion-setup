@@ -2,7 +2,7 @@
 # Native Linux setup for Pi Legion Swarm (no Windows/WSL required).
 # Usage: ./linux/setup.sh [--check] [--yes] [--skip-ollama]
 set -euo pipefail
-CHECK=0; YES=0; SKIP_OLLAMA=0; PI_VERSION="${PI_VERSION:-1.10.0}"
+CHECK=0; YES=0; SKIP_OLLAMA=0; PI_VERSION="${PI_VERSION:-1.12.0}"
 for a in "$@"; do case "$a" in
   --check) CHECK=1;; --yes|-y) YES=1;; --skip-ollama) SKIP_OLLAMA=1;;
   -h|--help) sed -n '2,4p' "$0"; exit 0;; *) echo "Unknown option: $a" >&2; exit 2;; esac; done

@@ -1,5 +1,5 @@
 /**
- * damage-control.ts — Self-authored, zero-dependency Pi 1.10.0 safety & budget extension.
+ * damage-control.ts — Self-authored, zero-dependency Pi safety & budget extension.
  *
  * Behavior:
  *   - Loads custom blocked bash patterns & protected read/write path globs dynamically
@@ -728,7 +728,7 @@ function parseBudgetCapUsd(variable: string, fallback: number): number {
 }
 
 /**
- * Pi Extension entry point (compatible with Pi 1.10.0 hook API).
+ * Pi Extension entry point (compatible with Pi 1.12.0 hook API).
  */
 export default function registerDamageControl(pi: {
   on?: (event: string, handler: (...args: any[]) => any) => void;

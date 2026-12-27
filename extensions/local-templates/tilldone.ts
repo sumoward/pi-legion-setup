@@ -1,5 +1,5 @@
 /**
- * tilldone.ts — Self-authored Pi 1.10.0 extension for deterministic task discipline.
+ * tilldone.ts — Self-authored Pi extension for deterministic task discipline.
  *
  * Behavior:
  *   - Provides `/todo [add <title> | done <id> | list | clear --confirm]` to track tasks.

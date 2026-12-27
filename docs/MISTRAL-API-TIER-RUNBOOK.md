@@ -186,7 +186,7 @@ PI_TASK_ID='approved-nano-job' PI_ROLE='worker1' pi --model mistral/mistral-5-na
 Verify `cachedTokensIn`, per-pane tokens, and paid cost in the configured ledgers,
 `~/code/.swarm/<task-id>.json` for a tracked job, and Pi Swarm Monitor. A standalone
 Pi command does not create a swarm state file. The two Pi hooks are secondary
-controls: Pi 1.10.0 can catch request-hook errors, and already in-flight turns
+controls: Pi 1.12.0 can catch request-hook errors, and already in-flight turns
 can incur spend. Use provider-side limits, stop or explicitly re-run with
 `python3 wsl/pi_local.py basalt` from a dedicated worktree when capped, and keep
 the bubblewrap launcher as the fail-closed Free Mode boundary.

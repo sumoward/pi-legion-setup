@@ -22,6 +22,10 @@ Work merged after the v0.1.0 cut belongs here.
   builder, tester and judge take turns, each in its own sandboxed pane
   (lead and judge read-only). `timeoutSec` covers all four turns; the
   headless fallback stays single-agent.
+- Work trail: every claimed queue attempt appends its inputs, decisions and
+  rejected alternatives, commands, test result, evidence, cost and open
+  questions to `~/pi-logs/work-trail.jsonl`; `pi-supervisor.sh morning [N]`
+  prints the decision log for the latest tasks.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

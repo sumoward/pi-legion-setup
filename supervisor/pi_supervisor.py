@@ -17,6 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from supervisor import work_trail
 from supervisor.herdr_runner import (JOB_ROLES, HerdrClient, HerdrUnavailableError, agent_label,
                                      role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
@@ -177,6 +178,7 @@ class Queue:
         self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
         self.run_ledger = Path(os.environ.get("PI_RUN_LEDGER_PATH", self.logs / "run-ledger.jsonl"))
         self.corrections = Path(os.environ.get("PI_CORRECTIONS_PATH", self.logs / "corrections.jsonl"))
+        self.trail = Path(os.environ.get("PI_WORK_TRAIL_PATH", self.logs / "work-trail.jsonl"))
         runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
         self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
         self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
@@ -379,6 +381,7 @@ class Queue:
         result = dict(status=state, reason=reason, detail=detail, exitCode=exit_code,
                       completedAt=now(), **evidence)
         task["result"] = result
+        attempt = None
         if "_claim" in task:
             claim = task.pop("_claim")
             attempt = {"lease": claim["lease"], "startedAt": claim["at"], **result}
@@ -392,6 +395,11 @@ class Queue:
         write(path, task)
         self.move_result(path, task)
         self.report(key, state, f"{reason}: {detail}")
+        if attempt:
+            try:
+                work_trail.append(self.trail, key, task, attempt)
+            except Exception as exc:  # the audit trail must never strand a queue entry
+                print(f"Supervisor: work trail not written: {exc}", file=sys.stderr)
 
     def move_result(self, path, task):
         state = task["_destination"]
@@ -733,26 +741,34 @@ class Queue:
             evidence.update(provider="", model="")  # no model has been prompted yet
             return True
 
+        def stop_startup(rc):
+            evidence.update(pane_evidence(list(tab.panes)[-1]))
+            cause = "the job was cancelled" if rc is None else "the job deadline passed"
+            work_trail.decided(evidence, "visible Herdr panes", "the headless runner",
+                               f"Herdr was available; {cause} during pane startup, before any prompt")
+            return rc
+
         try:
             # Every agent is ready before the first prompt, so a Herdr failure can still fall back.
             for role, anchor, direction, read_only, _ in JOB_ROLES:
                 # "job-" keeps these apart from the interactive wall's "lead" and "worker*" labels.
                 if out_of_time():
-                    return 124
+                    return stop_startup(124)
                 if anchor:
                     tab.add_role_pane(client, role, worktree, pane_env(role), anchor, direction, f"job-{role}")
                 if self.save_evidence(key, token, evidence | pane_evidence(role)):
-                    return None
+                    return stop_startup(None)
                 if not anchor:
                     client.rename_pane(tab.panes[role], f"job-{role}")
                 argv = runner + ["--lead-strict"] if read_only else runner
                 label = agent_label(key, role)
                 if cancelled() or not client.start_agent(label, tab.panes[role], argv, cancelled, deadline):
-                    return None if cancelled() or not out_of_time() else 124
+                    return stop_startup(None if cancelled() or not out_of_time() else 124)
                 tab.agents[role] = label
 
             reports = {}
             cancelled_result = None  # HERDR_PROMPT_CANCELLED once a model has run
+            work_trail.decided(evidence, "visible Herdr panes", "the headless runner", "Herdr was available")
             for role, _, _, _, brief in JOB_ROLES:
                 evidence.update(pane_evidence(role))
                 if self.save_evidence(key, token, evidence):
@@ -764,10 +780,13 @@ class Queue:
                     return 124
                 log.write(f"=== {role} ===\n".encode())
                 label = tab.agents[role]
+                step = work_trail.ran(evidence, f"herdr agent prompt {label} (sandboxed pi_local.py {profile})")
+                self.save_evidence(key, token, evidence)
                 try:
                     rc = self.run_child(client.prompt_argv(label, role_prompt(role, brief, prompt, reports)),
                                         key, token, fd, log, cwd=worktree, timeout=remaining,
                                         running_cancel_result=HERDR_PROMPT_CANCELLED)
+                    step["exit"] = None if rc is HERDR_PROMPT_CANCELLED else rc
                 finally:
                     output = client.read_agent_output(label, tab.panes[role])
                     log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())
@@ -784,12 +803,15 @@ class Queue:
 
     def execute(self, task, key, token, fd, log, evidence):
         profile = task.get("localProfile")
+        source = "submission localProfile"
         if profile is None:
             model = task.get("model")
             if model in (None, "fallback/free"):
                 profile = os.environ.get("PI_LOCAL_PROFILE", "basalt")
+                source = "PI_LOCAL_PROFILE or the basalt default"
             elif isinstance(model, str):
                 profile = LEGACY.get(model)
+                source = f"legacy model {model}"
         if not isinstance(profile, str) or profile not in PROFILES or not self.runner.is_file():
             return "held", "profile_unavailable", "request localProfile basalt or ollama and install the isolated runner", HELD
         evidence["profile"] = profile
@@ -806,14 +828,19 @@ class Queue:
             return "failed", "invalid_payload", "timeoutSec must be positive", 1
 
         runner = [sys.executable, str(self.runner), profile]
-        rc = self.run_child(runner + ["--check"], key, token, fd, log, timeout=90 if profile == "basalt" else 30)
+        work_trail.decided(evidence, f"local profile {profile}", "another backend or a paid model", source)
+        step = work_trail.ran(evidence, f"pi_local.py {profile} --check")
+        rc = step["exit"] = self.run_child(runner + ["--check"], key, token, fd, log,
+                                           timeout=90 if profile == "basalt" else 30)
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc:
+            work_trail.decided(evidence, "holding the job", "switching backend", "the profile failed readiness")
             return "held", "profile_unavailable", "selected local profile did not pass readiness; see log", rc
         with tempfile.TemporaryFile() as output:
-            rc = self.run_child([self.helper, "create", str(repo), key], key, token, fd,
-                                log, timeout=timeout, stdout=output)
+            step = work_trail.ran(evidence, f"pi-worktree.sh create {repo} {key}")
+            rc = step["exit"] = self.run_child([self.helper, "create", str(repo), key], key, token, fd,
+                                               log, timeout=timeout, stdout=output)
             output.seek(0)
             data = output.read().decode(errors="replace")
             log.write(data.encode())
@@ -839,6 +866,7 @@ class Queue:
             if not isinstance(verify, list) or not verify or not all(isinstance(arg, str) and arg for arg in verify):
                 return "failed", "invalid_payload", "verifyArgv must be a nonempty string array", 1
             args += ["--verify-argv", json.dumps(verify)]
+        evidence["verification"] = "not requested" if verify is None else "not run"
         # Persist the resolved provider/model as result evidence only
         # now that execution is actually starting: the requested
         # localProfile/model may have resolved (fallback/env/legacy)
@@ -856,8 +884,14 @@ class Queue:
             log.write(f"{message}\n".encode())
             print(f"[pi_supervisor] {key}: {message}", file=sys.stderr, flush=True)
             evidence.update(executionMode="headless", herdrFallbackReason=str(exc))
+            work_trail.decided(evidence, "the headless runner", "visible Herdr panes", f"Herdr unavailable: {exc}")
+            step = work_trail.ran(evidence, f"pi_local.py {profile} --headless"
+                                  + (f" --verify-argv {json.dumps(verify)}" if verify else ""))
             self.save_evidence(key, token, evidence)
-            rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
+            rc = step["exit"] = self.run_child(args, key, token, fd, log, cwd=worktree,
+                                               timeout=timeout, prompt=prompt)
+            if verify and rc in {0, VERIFY_FAILED}:
+                evidence["verification"] = "passed" if rc == 0 else "failed"
         else:
             if rc is None:
                 evidence.update(provider="", model="")
@@ -868,10 +902,15 @@ class Queue:
                 if remaining <= 0:
                     rc = 124
                 else:
-                    rc = self.run_child(runner + ["--test-only", json.dumps(verify)], key, token, fd, log,
-                                        cwd=worktree, timeout=remaining)
+                    step = work_trail.ran(evidence, f"pi_local.py {profile} --test-only {json.dumps(verify)}")
+                    rc = step["exit"] = self.run_child(runner + ["--test-only", json.dumps(verify)], key,
+                                                       token, fd, log, cwd=worktree, timeout=remaining)
                     if rc not in {None, 0, ROLE_STOPPED, 124}:
                         rc = VERIFY_FAILED
+                    if rc in {0, VERIFY_FAILED}:
+                        evidence["verification"] = "passed" if rc == 0 else "failed"
+                    elif rc in {ROLE_STOPPED, 124}:
+                        evidence["verification"] = "timed out"
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:
@@ -880,15 +919,20 @@ class Queue:
             tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
+                work_trail.decided(evidence, "a delayed retry", "failing now",
+                                   f"idempotent, attempt {tries} of {MAX_ATTEMPTS}")
                 return "retry", "backend_overloaded", "Basalt returned HTTP 429; backing off", rc
+            work_trail.decided(evidence, "lead review", "another retry", "retry cap reached or not idempotent")
             return "failed", "backend_overloaded", "Basalt HTTP 429 retry cap reached or work not marked idempotent; lead review required", rc
         if rc in {ROLE_STOPPED, 124}:
+            work_trail.decided(evidence, "stopping", "an automatic retry", "role ceiling or timeout")
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
         if rc == HELD:
             # Readiness was lost before execution: no model ran.
             evidence.update(provider="", model="")
             return "held", "profile_unavailable", "profile lost readiness before execution; see log", rc
         if rc == VERIFY_FAILED:
+            work_trail.decided(evidence, "failing the job", "a retry", "failed verification is never retried")
             return "failed", "deterministic_test_failure", "operator-specified sandbox verification failed; see log", rc
         if rc == TRANSIENT:
             # No model request was delivered: no model ran.
@@ -896,8 +940,12 @@ class Queue:
             tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
+                work_trail.decided(evidence, "a delayed retry", "failing now",
+                                   f"idempotent, attempt {tries} of {MAX_ATTEMPTS}")
                 return "retry", "transient_transport", "no model request was delivered; backing off", rc
+            work_trail.decided(evidence, "lead review", "another retry", "retry cap reached or not idempotent")
             return "failed", "transient_transport", "retry cap reached or work not marked idempotent; lead review required", rc
+        work_trail.decided(evidence, "lead review", "replaying the job", "side effects are unknown")
         return "failed", "ambiguous_side_effect", f"runner exit {rc}; lead review required; see log", rc
 
     def worker(self, key, token, fd):
@@ -963,6 +1011,8 @@ def main():
     correct.add_argument("--fix", required=True)
     correct.add_argument("--guard-kind", required=True, choices=sorted(GUARD_KINDS))
     correct.add_argument("--guard", required=True)
+    commands.add_parser("morning", help="print the decision log for recent runs").add_argument(
+        "count", nargs="?", type=int, default=5)
     for command in ("pause", "drain", "resume", "cancel"):
         sub = commands.add_parser(command)
         if command == "cancel":
@@ -999,6 +1049,8 @@ def main():
             return queue.guards()
         elif args.command == "correct":
             queue.correct(args.task_id, args.root_cause, args.fix, args.guard_kind, args.guard)
+        elif args.command == "morning":
+            print(work_trail.morning_text(work_trail.latest(queue.trail, args.count), queue.trail))
         else:
             reason = args.reason.strip()
             if not reason:

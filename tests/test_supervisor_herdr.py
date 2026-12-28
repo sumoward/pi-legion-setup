@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from supervisor.herdr_runner import JOB_ROLES, HerdrClient, agent_label
-from supervisor.pi_supervisor import Queue
+from supervisor.pi_supervisor import ROLE_STOPPED, Queue
 
 if __package__:
     from .test_supervisor import SupervisorFixture
@@ -152,6 +152,14 @@ if mode == "--check":"""))
         last_start = max(i for i, kind in enumerate(kinds) if kind == ["agent", "rename"])
         self.assertLess(last_start, kinds.index(["agent", "prompt"]))
         self.assertEqual(calls[-4:], [["pane", "close", pane] for pane in panes.values()])
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertEqual(record["verification"], "passed")
+        self.assertEqual(record["decisions"][-1]["chose"], "visible Herdr panes")
+        self.assertEqual([step["exit"] for step in record["commands"]], [0] * 7)
+        for step, role in zip(record["commands"][2:6], panes):
+            self.assertIn(f"herdr agent prompt visible-{role}", step["run"])
+        self.assertIn("--test-only", record["commands"][6]["run"])
+        self.assertIn("Herdr only reports", " ".join(record["uncertainty"]))
         self.assertEqual(self.event_list(), [])
 
     def test_partial_tab_falls_back_and_closes_created_panes(self):
@@ -199,6 +207,10 @@ if mode == "--check":"""))
         self.assertEqual(len([c for c in calls if c[:2] == ["pane", "run"]]), 1)
         self.assertFalse(any(c[:2] in (["pane", "split"], ["agent", "prompt"]) for c in calls))
         self.assertEqual(calls[-1], ["pane", "close", "w3:p9"])
+        self.assertEqual((result["executionMode"], result["herdrPane"]), ("herdr", "w3:p9"))
+        morning = self.command("morning").stdout
+        self.assertIn("chose visible Herdr panes, not the headless runner: Herdr was available; "
+                      "the job deadline passed during pane startup, before any prompt", morning)
 
     def test_long_task_ids_keep_distinct_valid_agent_labels(self):
         labels = [agent_label(key, role[0]) for key in ("a" * 40, "a" * 39 + "b", "1-numeric")
@@ -260,6 +272,9 @@ if mode == "--check":"""))
                          ("basalt", "qwen4", 0.0))
         self.assertEqual([c[2] for c in self.herdr_calls() if c[:2] == ["pane", "close"]],
                          ["w3:p9", "w3:p10", "w3:p11", "w3:p12"])
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertIn("herdr agent prompt", record["commands"][-1]["run"])
+        self.assertIsNone(record["commands"][-1]["exit"])
         self.assertEqual(self.event_list(), [])
 
     def test_cancel_between_roles_still_attributes_the_model(self):
@@ -286,6 +301,9 @@ if mode == "--check":"""))
         row = json.loads(self.run_ledger.read_text())
         self.assertEqual((row["status"], row["provider"], row["model"], row["costUsd"]),
                          ("cancelled", "", "", None))
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertEqual(record["evidence"]["herdrPanes"], {"lead": "w3:p9"})
+        self.assertIn("cancelled during pane startup", record["decisions"][-1]["why"])
         self.assertFalse(any(call[:2] == ["agent", "prompt"] for call in self.herdr_calls()))
 
     def test_prompt_failure_never_replays_headless(self):
@@ -413,6 +431,31 @@ if mode == "--check":"""))
                     self.assertEqual(child.call_count, 3)
                     self.assertEqual(child.call_args.args[0][-2:], ["--test-only", json.dumps(verify)])
                     self.assertEqual(child.call_args.kwargs["timeout"], 3)
+
+    def test_verification_past_its_deadline_is_recorded_as_timed_out(self):
+        with patch.dict("os.environ", self.env):
+            queue = Queue()
+        task = dict(repo=str(self.repo), localProfile="basalt", timeoutSec=10,
+                    verifyArgv=[sys.executable, "-c", "pass"])
+
+        # The supervisor deadline returns 124; the runner's own test ceiling returns ROLE_STOPPED.
+        for code in (124, ROLE_STOPPED):
+            def run_child(args, *rest, stdout=None, **kwargs):
+                if stdout is not None:
+                    stdout.write(f"{self.repo}\n".encode())
+                return code if "--test-only" in args else 0
+
+            evidence = {}
+            with (
+                self.subTest(code=code),
+                patch.object(queue, "run_child", side_effect=run_child),
+                patch.object(queue, "run_herdr", return_value=0),
+                patch.object(queue, "save_evidence"),
+            ):
+                state, reason, _, rc = queue.execute(task, "visible", "token", 0, BytesIO(), evidence)
+                self.assertEqual((state, reason, rc), ("failed", "role_stopped", code))
+                self.assertEqual(evidence["verification"], "timed out")
+                self.assertEqual(evidence["commands"][-1]["exit"], code)
 
     def test_split_role_pane_in_same_job_tab(self):
         with patch.dict("os.environ", self.env):

@@ -86,7 +86,15 @@ def open_lock(path, *, create=True):
     return os.fdopen(fd, "r+")
 
 
-def process_alive(pid, probe):
+def process_start_time(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+        return int(stat.rsplit(b")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def process_alive(pid, probe, expected_start=None):
     if type(pid) is not int or not 0 < pid <= 2**31 - 1:
         return False
     try:
@@ -94,8 +102,9 @@ def process_alive(pid, probe):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    return True
+        pass
+    actual = process_start_time(pid) if expected_start is not None else None
+    return actual is None or actual == expected_start
 
 
 def stop_child(child):
@@ -315,12 +324,14 @@ class Queue:
                 continue
             raw_claim = task.get("_claim")
             token = raw_claim.get("lease", "") if isinstance(raw_claim, dict) else ""
-            if isinstance(raw_claim, dict) and (
-                    process_alive(raw_claim.get("pid"), os.kill)
-                    or process_alive(raw_claim.get("pgid"), os.killpg)
-                    or process_alive(raw_claim.get("childPgid"), os.killpg)):
-                count += 1
-                continue
+            if isinstance(raw_claim, dict):
+                pid, pgid = raw_claim.get("pid"), raw_claim.get("pgid")
+                pid_start = raw_claim.get("pidStart")
+                if (process_alive(pid, os.kill, pid_start)
+                        or process_alive(pgid, os.killpg, pid_start if pid == pgid else None)
+                        or process_alive(raw_claim.get("childPgid"), os.killpg, raw_claim.get("childPgidStart"))):
+                    count += 1
+                    continue
             stale_lease = None
             if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
                 lease_path = self.lease_file(token)
@@ -418,7 +429,7 @@ class Queue:
                     [sys.executable, __file__, "_worker", key, token, str(lock.fileno())],
                     pass_fds=(lock.fileno(),), start_new_session=True,
                 )
-                task["_claim"].update(pid=child.pid, pgid=child.pid)
+                task["_claim"].update(pid=child.pid, pgid=child.pid, pidStart=process_start_time(child.pid))
                 write(claim_path, task)
             finally:
                 lock.close()
@@ -480,7 +491,7 @@ class Queue:
                                      start_new_session=True,
                                      pass_fds=(fd,))
             try:
-                task["_claim"]["childPgid"] = child.pid
+                task["_claim"].update(childPgid=child.pid, childPgidStart=process_start_time(child.pid))
                 write(path, task)
             except BaseException:
                 stop_child(child)
@@ -505,6 +516,7 @@ class Queue:
             with self.locked():
                 path, task = self.owned_task(key, token)
                 task["_claim"].pop("childPgid")
+                task["_claim"].pop("childPgidStart")
                 write(path, task)
 
     def save_evidence(self, key, token, evidence):

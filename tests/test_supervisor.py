@@ -272,6 +272,25 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.command("once")
         self.assertEqual(self.receipt("failed", "orphan")["result"]["reason"], "ambiguous_side_effect")
 
+    def test_recycled_worker_and_runner_ids_do_not_keep_a_stale_lease_alive(self):
+        self.command("status")
+        with subprocess.Popen(["sleep", "15"], start_new_session=True) as unrelated:
+            try:
+                stat = Path(f"/proc/{unrelated.pid}/stat").read_text()
+                different_start = int(stat.rsplit(")", 1)[1].split()[19]) + 1
+                for key, fields in (
+                        ("worker-reused", {"pid": unrelated.pid, "pgid": unrelated.pid, "pidStart": different_start}),
+                        ("runner-reused", {"childPgid": unrelated.pid, "childPgidStart": different_start})):
+                    path = self.queue / "claimed" / f"{key}.json"
+                    path.write_text(json.dumps({"id": key, "_claim": {"at": "fixture", "lease": "f" * 32} | fields}))
+                self.assertIn("Active jobs : 0 / 2", self.command("status").stdout)
+                self.command("once")
+                for key in ("worker-reused", "runner-reused"):
+                    self.assertEqual(self.receipt("failed", key)["result"]["reason"], "ambiguous_side_effect")
+                self.assertIsNone(unrelated.poll())
+            finally:
+                unrelated.terminate()
+
     def test_pause_drain_and_cancel_keep_evidence(self):
         self.command("pause", "operator checking profile")
         self.submit("a-pending")

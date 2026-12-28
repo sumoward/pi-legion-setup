@@ -10,6 +10,11 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- Correction-to-guard loop: `pi-supervisor.sh correct` records a failed job's
+  root cause, fix and a permanent guard (test, check, prompt or routing)
+  in `~/pi-logs/corrections.jsonl`; `pi-supervisor.sh guards` lists guards
+  and fails while any `failed/` entry has no guard. Exposed as
+  `swarm job correct` / `swarm job guards`.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

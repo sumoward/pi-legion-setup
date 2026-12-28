@@ -59,6 +59,10 @@ GROUPS = {
                          "supervisor/pi-supervisor.sh", "supervisor"),
         "master": Command("Run one job end to end: intake, sharpen, plan, dispatch, verify, report and log",
                           "wsl/pi_master.py", "python"),
+        "correct": Command("Record a failure correction with a permanent guard",
+                           "supervisor/pi-supervisor.sh", "supervisor", ("correct",)),
+        "guards": Command("List permanent guards; fail if a recorded failure has no guard",
+                          "supervisor/pi-supervisor.sh", "supervisor", ("guards",)),
     },
     "herdr": {
         "launch": Command("Launch the Herdr view-wall", HERDR),

@@ -78,6 +78,10 @@ class HerdrUnavailableError(RuntimeError):
     """Herdr could not prepare a pane before a queue prompt was sent."""
 
 
+class HerdrUnreachableError(HerdrUnavailableError):
+    """Herdr did not answer at all, so whether a pane still exists is unknown."""
+
+
 @dataclass
 class JobTab:
     workspace_id: str
@@ -121,7 +125,7 @@ class HerdrClient:
             default if os.access(default, os.X_OK) else "herdr")
         self.binary = shutil.which(binary)
         if not self.binary:
-            raise HerdrUnavailableError(f"Herdr executable not found: {binary}")
+            raise HerdrUnreachableError(f"Herdr executable not found: {binary}")
         self.workspace = os.environ.get("PI_HERDR_WORKSPACE", "pi-swarm")
 
     def _call(self, *args):
@@ -235,7 +239,10 @@ class HerdrClient:
         try:
             self._call("pane", "close", pane)
         except HerdrUnavailableError:
-            panes = self._result("pane", "list").get("panes")
+            try:
+                panes = self._result("pane", "list").get("panes")
+            except HerdrUnavailableError as exc:
+                raise HerdrUnreachableError(str(exc)) from exc
             if (not isinstance(panes, list)
                     or any(not isinstance(item, dict) or not item.get("pane_id") for item in panes)
                     or any(item["pane_id"] == pane for item in panes)):
@@ -248,6 +255,9 @@ class HerdrClient:
             try:
                 self.close_pane(pane)
             except HerdrUnavailableError as exc:
-                failure = failure or HerdrUnavailableError(f"{pane}: {exc}")
+                # A pane that is known to be open matters more than one that cannot be checked.
+                if failure is None or (isinstance(failure, HerdrUnreachableError)
+                                       and not isinstance(exc, HerdrUnreachableError)):
+                    failure = type(exc)(f"{pane}: {exc}")
         if failure:
             raise failure

@@ -91,8 +91,8 @@ class RunRecordTest(unittest.TestCase):
     def test_quality_maps_every_terminal_state(self):
         evidence = {"provider": "basalt", "model": "qwen4"}
         quality = {state: run_record("t", LEASE, evidence, state, "r", 1.0)["quality"]
-                   for state in ("done", "failed", "cancelled", "held", "retry")}
-        self.assertEqual(quality, {"done": "passed", "failed": "failed",
+                   for state in ("done", "needs_review", "failed", "cancelled", "held", "retry")}
+        self.assertEqual(quality, {"done": "passed", "failed": "failed", "needs_review": "unreviewed",
                                    "cancelled": "cancelled", "held": "not-run",
                                    "retry": "retry"})
 
@@ -116,7 +116,7 @@ class RunLedgerSupervisorTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual((row["taskId"], row["status"], row["quality"]),
-                         ("run-ok", "done", "passed"))
+                         ("run-ok", "needs_review", "unreviewed"))
         self.assertEqual(row["mode"], "free")
         self.assertEqual((row["provider"], row["model"]), ("basalt", "qwen4"))
         self.assertIn(row["tool"], ("herdr", "headless"))
@@ -141,7 +141,7 @@ class RunLedgerSupervisorTest(SupervisorFixture, unittest.TestCase):
         Path(self.env["PI_RUN_LEDGER_PATH"]).parent.touch()
         self.submit("run-no-ledger")
         self.command("once")
-        self.assertEqual(self.receipt("done", "run-no-ledger")["result"]["status"], "done")
+        self.assertEqual(self.receipt("needs_review", "run-no-ledger")["result"]["status"], "needs_review")
 
 
 class RunSummaryTest(unittest.TestCase):

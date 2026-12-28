@@ -110,7 +110,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
     def test_renamed_completion_blocks_submission_and_file_drop(self):
         self.submit("completed")
         self.command("once")
-        done = self.queue / "done"
+        done = self.queue / "needs_review"
         (done / "completed.json").rename(done / "renamed.json")
         self.assertIn("Duplicate submission ignored", self.submit("completed").stdout)
         (self.queue / "queued" / "another-drop.json").write_text(
@@ -206,7 +206,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(report.count("invalid_payload: malformed pending entry"), 2)
         self.assertIn("Queued: a-attempts", self.submit("a-attempts").stdout)
         self.command("once")
-        self.assertEqual(self.receipt("done", "a-attempts")["id"], "a-attempts")
+        self.assertEqual(self.receipt("needs_review", "a-attempts")["id"], "a-attempts")
 
     def test_parallel_claim_duplicate_submission_and_completion_driven_refill(self):
         for key in ("a-fast", "b-slow", "c-refill"):
@@ -221,7 +221,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(poller.wait(timeout=5), 0, poller.stdout.read())
         self.assertEqual(sum(e[1] == "start" for e in self.event_list()), 3)
         self.assertIn("Duplicate", self.submit("a-fast").stdout)
-        self.assertEqual(len(self.receipt("done", "a-fast")["attempts"]), 1)
+        self.assertEqual(len(self.receipt("needs_review", "a-fast")["attempts"]), 1)
 
     def test_live_and_stale_leases_never_replay(self):
         self.command("status")
@@ -268,7 +268,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
             ["b-slow", "start", "basalt"], ["b-slow", "end", "basalt"],
             ["c-refill", "start", "basalt"], ["c-refill", "end", "basalt"],
         ])
-        self.assertEqual(self.receipt("done", "b-slow")["result"]["reason"], "success")
+        self.assertEqual(self.receipt("needs_review", "b-slow")["result"]["reason"], "not_reviewed")
 
     def test_live_child_group_counts_even_without_worker_or_lease(self):
         self.command("status")
@@ -403,7 +403,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
                     model="ollama/qwen3.5:9b")
         self.submit("fallback-free", localProfile=None, model="fallback/free")
         self.command("once")
-        done = self.receipt("done", "completed")
+        done = self.receipt("needs_review", "completed")
         self.assertEqual((done["result"]["profile"],
                           done["result"]["provider"],
                           done["result"]["model"]),
@@ -444,7 +444,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.assertFalse((self.queue / "claimed" / "corrupt.json").exists())
         self.assertEqual(self.event_list(), [["valid-job", "start", "basalt"], ["valid-job", "end", "basalt"]])
         self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
-        self.assertEqual(self.receipt("done", "valid-job")["id"], "valid-job")
+        self.assertEqual(self.receipt("needs_review", "valid-job")["id"], "valid-job")
 
         quarantined = list((self.queue / "rejected").glob("claimed-*.json"))
         self.assertEqual(len(quarantined), 1)

@@ -169,7 +169,7 @@ def load_headless_logs(root):
 
 def load_queue(root):
     root = Path(os.path.expanduser(str(root))); out = []
-    for state in ('queued', 'claimed', 'done', 'failed', 'cancelled', 'rejected'):
+    for state in ('queued', 'claimed', 'done', 'failed', 'needs_review', 'cancelled', 'rejected'):
         for p in sorted((root / state).glob('*.json')):
             try:
                 d = json.loads(p.read_text())

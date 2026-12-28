@@ -32,6 +32,11 @@ def uncertainty(attempt):
         if attempt.get("executionMode") == "herdr":
             notes.append("Herdr only reports that Pi went idle; verdicts were parsed from pane output")
         return notes
+    if state == "needs_review":
+        notes = ["no tester or judge has seen this work"]
+        if attempt.get("verification") != "passed":
+            notes.append("no verification command passed; the work is untested")
+        return notes
     if state == "held":
         return ["the job has not run; restore the local profile"]
     if state == "retry":

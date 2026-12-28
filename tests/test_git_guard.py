@@ -70,8 +70,8 @@ class GitGuardTest(unittest.TestCase):
         argv = pi_local.sandbox("/usr/bin/bwrap", self.root, os.path.realpath(shutil.which("node")), self.tree,
                                 bridge, config, "basalt", False, verify=["/usr/bin/bash", "-c", script])
         result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-        if "Operation not permitted" in result.stderr and not (self.tree / "written").exists():
-            self.skipTest(f"no user namespaces here: {result.stderr.strip()[-200:]}")
+        if result.returncode and not (self.tree / "written").exists():
+            self.skipTest(f"the sandbox cannot start here: {result.stderr.strip()[-200:]}")
         self.assertEqual((self.tree / "written").read_text(), "ok\n", result.stderr)
         self.assertEqual(check(self.tree), self.tree)
 

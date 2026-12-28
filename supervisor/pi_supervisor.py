@@ -19,7 +19,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supervisor import work_trail
 from supervisor.herdr_runner import (JOB_ROLES, VERDICT_ROLES, HerdrClient, HerdrUnavailableError,
-                                     agent_label, parse_verdict, role_prompt)
+                                     HerdrUnreachableError, agent_label, parse_verdict, role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
 from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
@@ -31,13 +31,16 @@ LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
 HELD, VERIFY_FAILED, VERDICT_FAILED, VERDICT_MISSING, TRANSIENT, ROLE_STOPPED = 69, 65, 66, 67, 75, 76
 HERDR_PROMPT_CANCELLED = object()
 MAX_ATTEMPTS = 3
+# How long a dead job may hold its slot while Herdr does not answer at all.
+HERDR_GRACE_SEC = 20
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 GUARD_KINDS = {"test", "check", "prompt", "routing"}
+NEEDS_REVIEW = "needs_review"  # built, but no tester or judge has passed it
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
-          "cancelled", "duplicates", "rejected")
+          NEEDS_REVIEW, "cancelled", "duplicates", "rejected")
 # Outcome quality per terminal dispatch state; held/retry dispatches
 # built nothing, so they are "not-run", never a passed/failed quality.
-RUN_QUALITY = {"done": "passed", "failed": "failed", "cancelled": "cancelled",
+RUN_QUALITY = {"done": "passed", NEEDS_REVIEW: "unreviewed", "failed": "failed", "cancelled": "cancelled",
                "held": "not-run", "retry": "retry"}
 
 
@@ -69,6 +72,8 @@ def run_record(key, token, evidence, state, reason, latency_sec):
         "tool": str(evidence.get("executionMode") or ""),
         "latencySec": latency_sec,
         "costUsd": 0.0 if local_default else None,
+        # Why $0 is claimed: the sandbox can only reach one loopback model.
+        "costBasis": evidence.get("costBasis") if local_default else None,
         "quality": RUN_QUALITY.get(str(state), "unknown"),
         "status": str(state),
         "reason": str(reason),
@@ -88,6 +93,32 @@ class HerdrCleanupError(RuntimeError):
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def version():
+    """The commit this copy runs from, so installs can be compared."""
+    root = Path(__file__).resolve().parents[1]
+    try:
+        child = subprocess.run(["git", "-C", root, "describe", "--always", "--dirty", "--exclude=*"],
+                               capture_output=True, text=True, timeout=10)
+        commit = child.stdout.strip() if child.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        commit = ""
+    return f"{commit or 'unknown commit (not a checkout)'} at {root}"
+
+
+def start_service():
+    """Run the queue now if its timer is on, instead of waiting for the next tick."""
+    if "PI_QUEUE_DIR" in os.environ:
+        return
+    try:
+        timer = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "pi-supervisor.timer"],
+                               capture_output=True, timeout=10)
+        if timer.returncode == 0:
+            subprocess.run(["systemctl", "--user", "start", "--no-block", "pi-supervisor.service"],
+                           capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the timer remains the backup
 
 
 def task_id(value):
@@ -182,7 +213,7 @@ class Queue:
         runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
         self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
         self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
-        self.capacity = max(1, int(os.environ.get("PI_MAX_PARALLEL", "2")))
+        self.capacity = max(1, int(os.environ.get("PI_MAX_PARALLEL", "1")))
         for path in (self.root, *(self.root / state for state in STATES)):
             path.mkdir(parents=True, exist_ok=True)
             stat = path.stat()
@@ -345,7 +376,7 @@ class Queue:
             raise ValueError(gate_message(errors))
         task = submission_payload(task)
         with self.locked():
-            if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
+            if any(next(self.matching_paths(state, key), None) for state in STATES[:6]):
                 print(f"Duplicate submission ignored: {key}")
                 return
             write(self.unused_path("queued", key), task)
@@ -387,7 +418,7 @@ class Queue:
             attempt = {"lease": claim["lease"], "startedAt": claim["at"], **result}
             if "handoff" in claim:
                 record = claim["handoff"]
-                complete(record, claim["lease"], "worker1", "passed" if state == "done" else "stopped",
+                complete(record, claim["lease"], "worker1", "passed" if state in {"done", NEEDS_REVIEW} else "stopped",
                          reason=reason, exitCode=exit_code)
                 attempt["handoff"] = record
             task.setdefault("attempts", []).append(attempt)
@@ -534,9 +565,21 @@ class Queue:
                 try:
                     HerdrClient().close_panes(panes)
                 except HerdrUnavailableError as exc:
-                    print(f"Could not close orphaned Herdr pane {exc}; keeping claim", file=sys.stderr)
-                    count += 1
-                    continue
+                    since = raw_claim.get("herdrUnreachableSince")
+                    unreachable = isinstance(exc, HerdrUnreachableError)
+                    if unreachable and type(since) in (int, float) and not 0 <= time.time() - since < HERDR_GRACE_SEC:
+                        evidence = {**evidence, "orphanPanes": panes}
+                        print(f"Herdr unreachable ({exc}); releasing the dead job's slot", file=sys.stderr)
+                    else:
+                        if unreachable != (since is not None):
+                            if unreachable:
+                                raw_claim["herdrUnreachableSince"] = time.time()
+                            else:
+                                raw_claim.pop("herdrUnreachableSince")
+                            write(path, task)
+                            print(f"Could not close orphaned Herdr pane {exc}; keeping claim", file=sys.stderr)
+                        count += 1
+                        continue
             self.finish(path, task, "cancelled" if cancel else "failed",
                         "cancelled" if cancel else "ambiguous_side_effect",
                         cancel["reason"] if cancel else
@@ -564,7 +607,7 @@ class Queue:
                 continue
             pending.setdefault(key, []).append((path, task))
         for key, entries in pending.items():
-            if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]):
+            if any(next(self.matching_paths(state, key), None) for state in STATES[1:6]):
                 for path, _ in entries:
                     self.archive_duplicate(path)
                 continue
@@ -882,7 +925,9 @@ class Queue:
         # established profile -> model mapping (basalt -> qwen4,
         # ollama -> qwen3.5:9b). Claim evidence is updated first so a
         # stale-lease finish preserves the attribution too.
-        evidence.update(provider=profile, model=local_target(profile)[1])
+        own_runner = self.runner.resolve() == (Path(__file__).resolve().parents[1] / "wsl/pi_local.py")
+        evidence.update(provider=profile, model=local_target(profile)[1],
+                        costBasis="loopback-relay" if own_runner else "custom-runner-unverified")
         deadline = time.monotonic() + timeout
         try:
             rc = self.run_herdr(runner, key, token, fd, log, worktree, deadline, profile, prompt, evidence)
@@ -924,7 +969,7 @@ class Queue:
             verdicts = evidence.get("roleVerdicts")
             if isinstance(verdicts, dict) and all(verdicts.get(role) == "pass" for role in VERDICT_ROLES):
                 return "done", "success", "tester and judge passed", 0
-            return "done", "success", "build handoff only; independent review and tests still required", 0
+            return NEEDS_REVIEW, "not_reviewed", "built without a tester or judge; review the worktree before use", 0
         if rc == VERDICT_FAILED and evidence.get("executionMode") == "herdr":
             verdicts = evidence.get("roleVerdicts", {})
             summary = ", ".join(f"{role}={verdicts.get(role, 'missing')}" for role in VERDICT_ROLES)
@@ -1058,9 +1103,11 @@ def main():
             return queue.worker(args.task_id, args.token, args.fd)
         elif args.command == "submit":
             queue.submit(json.load(sys.stdin))
+            start_service()
         elif args.command == "status":
             with queue.locked():
                 print(f"Active jobs : {queue.active(reap=False)} / {queue.capacity}")
+                print(f"Version     : {version()}")
                 print("Admission   : " + json.dumps(queue.control()))
                 for state in STATES:
                     print(f"{state.title():12}: {len(list((queue.root / state).glob('*.json')))}")

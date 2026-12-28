@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SCHEMA_VERSION = 1
-QUEUE_STATES = ("queued", "claimed", "done", "failed", "cancelled",
+QUEUE_STATES = ("queued", "claimed", "done", "failed", "needs_review", "cancelled",
                 "duplicates", "rejected")
 MAX_ITEMS = 50
 # HTTP bounds: a tailnet peer must not be able to occupy unbounded
@@ -467,7 +467,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
     # IDs already claimed/done/failed/cancelled: pending copies are
     # archived as duplicates by the supervisor, never conflict-held.
     existing_ids = {_norm_id(data.get("id"))
-                    for state in ("claimed", "done", "failed", "cancelled")
+                    for state in ("claimed", "done", "failed", "needs_review", "cancelled")
                     for _, data, _ in raw_by_state[state]}
     existing_ids.discard("")
     groups = {}

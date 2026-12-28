@@ -4,3 +4,6 @@ dist/
 *.log
 benchmarks/basalt/evidence/
 .worktrees/
+
+__pycache__/
+*.pyc

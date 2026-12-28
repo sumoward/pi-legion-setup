@@ -20,6 +20,8 @@ else:
 class SupervisorHerdrTest(SupervisorFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.run_ledger = self.root / "run-ledger.jsonl"
+        self.env["PI_RUN_LEDGER_PATH"] = str(self.run_ledger)
         binary = self.root / "herdr"
         self.calls = self.root / "herdr-calls"
         binary.write_text("""#!/usr/bin/env python3
@@ -41,7 +43,8 @@ elif command == ["tab", "create"]:
 elif command == ["pane", "split"]:
     result = {"pane": {"pane_id": "w3:p10"}}
 elif command == ["agent", "get"]:
-    result = {"agent": {"agent": "pi", "agent_status": "blocked" if mode == "blocked" else "idle"}}
+    status = {"blocked": "blocked", "startup": "starting"}.get(mode, "idle")
+    result = {"agent": {"agent": "pi", "agent_status": status}}
 elif command == ["agent", "prompt"]:
     if mode == "wait":
         time.sleep(30)
@@ -167,8 +170,23 @@ if mode == "--check":"""))
         child.wait(timeout=5)
         result, _ = self.result_and_log("cancelled", "cancel-visible")
         self.assertEqual((result["reason"], result["detail"]), ("cancelled", "fixture cancellation"))
+        row = json.loads(self.run_ledger.read_text())
+        self.assertEqual((row["provider"], row["model"], row["costUsd"]),
+                         ("basalt", "qwen4", 0.0))
         self.assertEqual(self.herdr_calls()[-1], ["pane", "close", "w3:p9"])
         self.assertEqual(self.event_list(), [])
+
+    def test_cancel_during_startup_records_no_model_or_cost(self):
+        self.env["HERDR_TEST_MODE"] = "startup"
+        self.submit("cancel-startup")
+        child = self.poller()
+        self.wait_for(lambda: any(call[:2] == ["agent", "get"] for call in self.herdr_calls()))
+        self.command("cancel", "cancel-startup", "fixture cancellation")
+        child.wait(timeout=5)
+        row = json.loads(self.run_ledger.read_text())
+        self.assertEqual((row["status"], row["provider"], row["model"], row["costUsd"]),
+                         ("cancelled", "", "", None))
+        self.assertFalse(any(call[:2] == ["agent", "prompt"] for call in self.herdr_calls()))
 
     def test_prompt_failure_never_replays_headless(self):
         self.env["HERDR_TEST_MODE"] = "prompt-error"

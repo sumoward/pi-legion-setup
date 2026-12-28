@@ -15,7 +15,7 @@ The first line of every answer is one of:
 | --- | --- |
 | `[handled by: Pi Swarm lead in Herdr, <provider>/<model>]` | Swarm answered |
 | `[handled by: FALLBACK Legion Ollama ollama/qwen3.5:9b, not the swarm: <reason>]` | Fallback answered |
-| `[handled by: Pi Swarm lead in Herdr, NO ANSWER: ...]` | The lead took the request but did not finish it. It is not re-run, so work is never done twice |
+| `[handled by: Pi Swarm lead in Herdr, NO ANSWER: ...]` | The lead took the request but did not finish it. It is not re-run, so work is never done twice. The exception: Basalt fails and the lead stopped without calling any tool, which falls back |
 | `[not handled: ...]` | Nothing answered, or the Legion is unreachable |
 
 ## Behaviour to know

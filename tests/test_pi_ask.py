@@ -12,6 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "wsl" / "pi_ask.py"
 
 FAKE_HERDR = '''#!/usr/bin/env python3
 import json, os, sys
+import urllib.request
 state = json.load(open(os.environ["FAKE_STATE"]))
 args = sys.argv[1:]
 with open(state["log"], "a") as log:
@@ -29,10 +30,15 @@ elif args[:2] == ["agent", "prompt"]:
         with open(state["session"], "a") as s:
             s.write(json.dumps({"type": "message", "message": {"role": "user",
                     "content": [{"type": "text", "text": args[3]}]}}) + "\\n")
+            if state["tool_call"]:
+                s.write(json.dumps({"type": "message", "message": {
+                    "role": "assistant", "content": [{"type": "toolCall", "name": "bash"}]}}) + "\\n")
             if state["reply"]:
                 s.write(json.dumps({"type": "message", "message": {
                     "role": "assistant", "provider": "basalt", "model": "qwen4", "stopReason": "stop",
                     "content": [{"type": "text", "text": state["reply"]}]}}) + "\\n")
+    if state["basalt_dies"]:
+        urllib.request.urlopen(state["basalt_dies"]).read()
     if state["prompt_error"]:
         sys.exit(state["prompt_error"])
     out({})
@@ -56,6 +62,8 @@ class Basalt(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/die":
+            Basalt.loaded = False
         body = json.dumps({"loaded": self.loaded} if self.path == "/health"
                           else {"data": [{"id": "qwen4"}]}).encode()
         self.send_response(200)
@@ -83,7 +91,9 @@ class PiAskTest(unittest.TestCase):
         state = {"log": str(self.home / "log"), "session": str(self.home / "session.jsonl"),
                  "panes": ["lead", "worker1"], "status": "idle", "accept": True,
                  "reply": "swarm answer", "prompt_error": 0, "ollama_fails": False, "provider": "basalt",
-                 **changes}
+                 "tool_call": False, "basalt_dies": False, **changes}
+        if state["basalt_dies"]:
+            state["basalt_dies"] = f"{self.url}/die"
         if state["provider"]:
             (self.home / "session.jsonl.provider").write_text(state["provider"])
         (self.home / "state.json").write_text(json.dumps(state))
@@ -147,6 +157,15 @@ class PiAskTest(unittest.TestCase):
 
     def test_accepted_request_is_not_rerun_when_lead_gives_no_answer(self):
         code, out = self.ask(reply="", prompt_error=1)
+        self.assertEqual(code, 1)
+        self.assertIn("NO ANSWER", out)
+        self.assertEqual(self.ran("pi"), [])
+
+    def test_basalt_dying_before_any_tool_call_falls_back(self):
+        self.assert_fallback(self.ask(reply="", basalt_dies=True), "qwen4 not loaded")
+
+    def test_basalt_dying_after_a_tool_call_is_not_rerun(self):
+        code, out = self.ask(reply="", tool_call=True, basalt_dies=True)
         self.assertEqual(code, 1)
         self.assertIn("NO ANSWER", out)
         self.assertEqual(self.ran("pi"), [])

@@ -3,8 +3,8 @@
 
 The first output line always names the path that handled the request.
 Falls back to Ollama only when the Basalt or swarm dispatcher check fails;
-once the lead has accepted a request it is never re-run elsewhere while
-Basalt stays healthy. Stdlib only, no imports from this repo.
+a request the lead accepted is re-run only if Basalt then fails and the lead
+stopped without calling any tool. Stdlib only, no imports from this repo.
 """
 import fcntl
 import json
@@ -62,7 +62,7 @@ def herdr(*args, timeout=30):
 
 
 def find_lead():
-    """Return (lead pane id, worker labels) once the lead can accept a prompt."""
+    """Return (lead pane id, worker labels, session file) once the lead can accept a prompt."""
     try:
         spaces = [w for w in herdr("workspace", "list")["workspaces"] if w.get("label") == WORKSPACE]
         if not spaces:
@@ -88,7 +88,8 @@ def find_lead():
             raise RuntimeError(f"lead is on non-local provider {provider or 'unknown'}")
     except (RuntimeError, KeyError, TypeError) as exc:
         raise Unavailable(f"swarm dispatcher check failed ({exc})") from exc
-    return panes["lead"], sorted(label for label in panes if label.startswith("worker"))
+    workers = sorted(label for label in panes if label.startswith("worker"))
+    return panes["lead"], workers, session["value"]
 
 
 def text_of(message):
@@ -113,8 +114,8 @@ def entries(session):
 
 
 def lead_turn(session, marker):
-    """(lead received the marked prompt, last assistant message of that turn)."""
-    accepted, ours, reply = False, False, None
+    """(lead received the marked prompt, its last reply, it called a tool)."""
+    accepted, ours, reply, used_tools = False, False, None, False
     for entry in entries(session):
         message = entry.get("message") or {}
         if message.get("role") == "user":
@@ -122,7 +123,10 @@ def lead_turn(session, marker):
             accepted = accepted or ours
         elif message.get("role") == "assistant" and ours:
             reply = message
-    return accepted, reply
+            used_tools = used_tools or any(
+                part.get("type") == "toolCall" for part in message.get("content") or []
+                if isinstance(part, dict))
+    return accepted, reply, used_tools
 
 
 def ask_swarm(request):
@@ -132,7 +136,7 @@ def ask_swarm(request):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Unavailable("swarm dispatcher is busy with another request") from exc
-        pane, workers = find_lead()
+        pane, workers, session = find_lead()
         marker = f"[swarm-request {uuid.uuid4().hex[:8]}]"
         delegate = (f" You may delegate to {', '.join(workers)} with "
                     f"`herdr agent prompt <pane-id> \"<subtask>\" --wait` (ids: `herdr pane list`)."
@@ -149,15 +153,19 @@ def ask_swarm(request):
             agent = herdr("agent", "get", pane)["agent"]
             session, status = agent["agent_session"]["value"], agent.get("agent_status")
         except (RuntimeError, KeyError, TypeError):
-            session, status = None, None
-        accepted, reply = lead_turn(session, marker) if session else (False, None)
+            status = None
+        accepted, reply, used_tools = lead_turn(session, marker)
     if reply and reply.get("stopReason") == "stop" and text_of(reply):
         return f"{reply.get('provider')}/{reply.get('model')}", text_of(reply)
-    check_basalt()
-    if error and "timeout" in error.lower():
+    timed_out = bool(error) and "timeout" in error.lower()
+    if not accepted and not timed_out:
+        check_basalt()
+        if error:
+            raise Unavailable(f"swarm dispatcher did not start the request ({error}); check the lead pane")
+    elif accepted and not used_tools and status in ("idle", "done"):
+        check_basalt()
+    if timed_out:
         raise Failed(f"no answer after {TIMEOUT}s; the lead may still be working")
-    if error and not accepted:
-        raise Unavailable(f"swarm dispatcher did not start the request ({error}); check the lead pane")
     if status == "blocked":
         raise Failed("the lead is waiting for an approval or answer")
     detail = (reply or {}).get("errorMessage") or (reply or {}).get("stopReason") or "no reply in its session"

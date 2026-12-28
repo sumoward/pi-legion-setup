@@ -57,6 +57,8 @@ GROUPS = {
         }.items()},
         "queue": Command("Show queue status or run an existing supervisor subcommand",
                          "supervisor/pi-supervisor.sh", "supervisor"),
+        "trail": Command("Print a short morning decision-log sample from recent runs",
+                         "supervisor/pi-supervisor.sh", "supervisor", ("morning",)),
     },
     "herdr": {
         "launch": Command("Launch the Herdr view-wall", HERDR),

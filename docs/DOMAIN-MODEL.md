@@ -23,6 +23,7 @@ erDiagram
 | Claim | Exclusive hold on a task or stage: a queue lease, or a stage handoff with an owner and revision | `_claim` in the queue file, `handoffs` in the job file |
 | Worker | Who does the work: `lead`, `worker1` (build), `worker2` (review), `shell` (test), or a queue worker process | `wsl/pi_handoff.py`, `supervisor/pi_supervisor.py` |
 | Ledger Entry | Append-only record of model, tokens, cost or outcome. Unknown cost stays unknown | `~/pi-logs/{cost,build}-ledger.jsonl`, `daily-spend-*.jsonl`, `paid-calls.jsonl` |
+| Work trail | Per-run "show me your work" record: inputs, decisions, alternatives, commands/tests, evidence, cost, remaining uncertainty | `~/pi-logs/work-trail.jsonl` (`scripts/work_trail.py`, supervisor `morning`) |
 | Eval | A scored run that compares models or tiers | `eval/`, `scripts/mistral_tier.py` |
 | Escalation | Moving up: a costlier model tier, or a blocked task handed to the operator | `escalations.jsonl`, job status `blocked` |
 

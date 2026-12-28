@@ -49,6 +49,7 @@
 - Each claimed attempt records one acknowledged build handoff in `attempts[].handoff`, keyed by task, stage and lease revision. Role stops are not retried; queue `done` does not request approval. See [structured candidate gates](QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) for review, tests and the human gate.
 - `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
 - `~/pi-reports/YYYY-MM-DD.md` — Morning summary table viewable with `~/pi-supervisor.sh report`.
+- `~/pi-logs/work-trail.jsonl` — one "show me your work" record per run (`PI_WORK_TRAIL_PATH` overrides): inputs, decisions taken, alternatives considered, commands and tests run, evidence, cost and remaining uncertainty. `~/pi-supervisor.sh morning [N]` (or `swarm job trail [N]`) prints a short decision-log sample from the most recent runs.
 
 Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Only a trusted pre-delivery transport failure can retry, only with `"idempotent": true`, and only twice (2s, then 4s). An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
 

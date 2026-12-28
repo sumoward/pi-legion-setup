@@ -430,6 +430,51 @@ emit("end")
         self.assertFalse(claimed_path.exists())
         self.assertEqual(self.receipt("done", "finished-ok")["result"]["status"], "done")
 
+    def test_work_trail_records_each_run_with_audit_fields(self):
+        self.env["PI_WORK_TRAIL_PATH"] = str(self.root / "trail.jsonl")
+        self.submit("audited", prompt="Audit the trail", verifyArgv=["python3", "-m", "unittest"])
+        self.command("morning", "5")
+        self.assertIn("No work-trail runs", self.command("morning", "5").stdout)
+        self.command("once")
+        records = [json.loads(line) for line in
+                   Path(self.env["PI_WORK_TRAIL_PATH"]).read_text().splitlines()]
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["taskId"], "audited")
+        self.assertEqual(record["outcome"]["state"], "done")
+        self.assertEqual(record["outcome"]["reason"], "success")
+        self.assertEqual(record["cost"], {"mode": "free", "costUsd": 0.0, "costKnown": True,
+                                          "provider": "basalt", "model": "qwen4"})
+        self.assertEqual(record["inputs"]["prompt"], "Audit the trail")
+        self.assertEqual(record["inputs"]["verifyArgv"], ["python3", "-m", "unittest"])
+        self.assertEqual(record["inputs"]["localProfile"], "basalt")
+        self.assertEqual(record["evidence"]["branch"], "pi/audited")
+        self.assertTrue(any("--check" in command for command in record["commands"]))
+        self.assertTrue(any("--headless" in command for command in record["commands"]))
+        self.assertTrue(record["decisions"] and record["alternatives"])
+        self.assertTrue(any("review" in note for note in record["uncertainty"]))
+        sample = self.command("morning", "5").stdout
+        self.assertIn("audited", sample)
+        self.assertIn("done", sample)
+
+    def test_failed_run_trail_keeps_evidence_and_uncertainty(self):
+        self.env["PI_WORK_TRAIL_PATH"] = str(self.root / "trail.jsonl")
+        self.submit("uncertain", prompt="Fails with an uncertain exit")
+        self.command("once")
+        record = json.loads(Path(self.env["PI_WORK_TRAIL_PATH"]).read_text().splitlines()[0])
+        self.assertEqual(record["outcome"]["reason"], "ambiguous_side_effect")
+        self.assertEqual(record["outcome"]["exitCode"], 1)
+        self.assertTrue(Path(record["evidence"]["logFile"]).exists())
+        self.assertTrue(any("lead review" in note for note in record["uncertainty"]))
+
+    def test_quarantined_claim_is_not_a_run_and_writes_no_trail(self):
+        self.env["PI_WORK_TRAIL_PATH"] = str(self.root / "trail.jsonl")
+        (self.queue / "claimed").mkdir(parents=True, exist_ok=True)
+        (self.queue / "claimed" / "corrupt.json").write_text("{\nnot json\n")
+        self.command("once")
+        self.assertFalse(Path(self.env["PI_WORK_TRAIL_PATH"]).exists())
+        self.assertEqual(self.receipt("failed", "corrupt")["result"]["reason"], "malformed_claim")
+
     def test_quarantine_rolls_back_failed_receipt_if_rename_fails(self):
         self.command("status")
         claimed_path = self.queue / "claimed" / "rename-fail.json"

@@ -10,6 +10,11 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- "Show me your work" trail: the supervisor appends one structured
+  record per swarm job run to `~/pi-logs/work-trail.jsonl` (inputs,
+  decisions, alternatives, commands/tests, evidence, cost, remaining
+  uncertainty), and `pi-supervisor.sh morning [N]` / `swarm job trail`
+  prints a short morning decision-log sample from the most recent runs.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

@@ -19,6 +19,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import target as local_target
+from scripts.work_trail import append as trail_append, build_record, latest, morning_text
 
 
 HOME = Path.home()
@@ -91,6 +92,7 @@ class Queue:
         self.logs = Path(os.environ.get("PI_LOG_DIR", HOME / "pi-logs"))
         self.reports = Path(os.environ.get("PI_REPORT_DIR", HOME / "pi-reports"))
         self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
+        self.trail = Path(os.environ.get("PI_WORK_TRAIL_PATH", self.logs / "work-trail.jsonl"))
         runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
         self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
         self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
@@ -455,16 +457,28 @@ class Queue:
                 child.communicate()
                 return None if cancelled else 124
 
-    def execute(self, task, key, token, fd, log, evidence):
+    def execute(self, task, key, token, fd, log, evidence, trail):
         profile = task.get("localProfile")
         if profile is None:
             model = task.get("model")
             if model in (None, "fallback/free"):
                 profile = os.environ.get("PI_LOCAL_PROFILE", "basalt")
+                trail["decisions"].append(
+                    f"no specific model requested; resolved local profile '{profile}' from PI_LOCAL_PROFILE/default")
             elif isinstance(model, str):
                 profile = LEGACY.get(model)
+                trail["decisions"].append(f"legacy model '{model}' mapped to local profile '{profile}'")
+        else:
+            trail["decisions"].append(f"submission requested local profile '{profile}'")
         if not isinstance(profile, str) or profile not in PROFILES or not self.runner.is_file():
+            trail["alternatives"].append(
+                "hold for operator profile approval instead of switching backend or dispatching")
             return "held", "profile_unavailable", "request localProfile basalt or ollama and install the isolated runner", HELD
+        others = sorted(set(PROFILES) - {profile})
+        if others:
+            trail["alternatives"].append(
+                f"other verified local profiles ({', '.join(others)}) were available; "
+                "paid tiers are out of policy in free mode")
         evidence["profile"] = profile
         repo = task.get("repo")
         repo = Path(repo).expanduser() if isinstance(repo, str) and repo else None
@@ -480,6 +494,7 @@ class Queue:
 
         runner = [sys.executable, str(self.runner), profile]
         rc = self.run_child(runner + ["--check"], key, token, fd, log, timeout=30)
+        trail["commands"].append(f"pi_local.py {profile} --check -> rc {rc}")
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc:
@@ -487,6 +502,7 @@ class Queue:
         with tempfile.TemporaryFile() as output:
             rc = self.run_child([self.helper, "create", str(repo), key], key, token, fd,
                                 log, timeout=timeout, stdout=output)
+            trail["commands"].append(f"worktree helper create {repo} {key} -> rc {rc}")
             output.seek(0)
             data = output.read().decode(errors="replace")
             log.write(data.encode())
@@ -528,11 +544,17 @@ class Queue:
             current["_claim"]["evidence"] = evidence
             write(path, current)
         rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
+        headless = f"pi_local.py {profile} --headless"
+        if verify is not None:
+            headless += f" with verify argv {json.dumps(verify)}"
+        trail["commands"].append(f"{headless} -> rc {rc}")
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:
             return "done", "success", "build handoff only; independent review and tests still required", 0
         if rc in {ROLE_STOPPED, 124}:
+            trail["decisions"].append("run stopped at a role ceiling or timeout; no automatic retry")
+            trail["alternatives"].append("operator inspects worktree and log, then resubmits or revises")
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
         if rc == HELD:
             # Readiness was lost before execution: no model ran.
@@ -546,7 +568,12 @@ class Queue:
             tries = sum(row["reason"] == "transient_transport" for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
+                trail["decisions"].append(f"idempotent attempt {tries}: retry after {2 ** tries}s backoff")
+                trail["alternatives"].append("fail immediately and hand the run to the lead")
                 return "retry", "transient_transport", "no model request was delivered; backing off", rc
+            trail["decisions"].append(
+                "retry cap reached or work is not marked idempotent; no further automatic retry")
+            trail["alternatives"].append("lead review, then manual resubmission")
             return "failed", "transient_transport", "retry cap reached or work not marked idempotent; lead review required", rc
         return "failed", "ambiguous_side_effect", f"runner exit {rc}; lead review required; see log", rc
 
@@ -559,12 +586,13 @@ class Queue:
             # evidence; empty means execution never started, so the
             # build ledger must not infer a model from the profile.
             evidence = {"logFile": str(log_path), "provider": "", "model": ""}
+            trail = {"commands": [], "decisions": [], "alternatives": []}
             task["_claim"]["evidence"] = evidence.copy()
             write(path, task)
             self.report(key, "claimed", f"lease={token}")
         with log_path.open("xb", buffering=0) as log:
             try:
-                outcome = self.execute(task, key, token, fd, log, evidence)
+                outcome = self.execute(task, key, token, fd, log, evidence, trail)
             except (OSError, ValueError, TypeError) as exc:
                 log.write(f"Supervisor error: {exc}\n".encode())
                 outcome = ("failed", "ambiguous_side_effect", "supervisor error; lead review required", 1)
@@ -573,6 +601,7 @@ class Queue:
             state, reason, detail, rc = outcome
             if task.get("cancel"):
                 state, reason, detail = "cancelled", "cancelled", task["cancel"]["reason"]
+                trail["decisions"].append("operator cancellation honored; the run stopped without completing")
             if state == "retry":
                 task["_notBefore"] = time.time() + evidence["retryDelaySec"]
             else:
@@ -586,6 +615,11 @@ class Queue:
                                                  lease=token, status=state, reason=reason)) + "\n")
             except OSError as exc:
                 print(f"Supervisor: audit ledger not written: {exc}", file=sys.stderr)
+            try:
+                trail_append(self.trail, build_record(task, key, token, evidence,
+                                                      (state, reason, detail, rc), trail))
+            except OSError as exc:
+                print(f"Supervisor: work trail not written: {exc}", file=sys.stderr)
         return HELD if state == "held" else 0
 
 
@@ -593,6 +627,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("once").add_argument("--sync", action="store_true")
+    morning = commands.add_parser("morning", help="Print a short decision-log sample from recent runs")
+    morning.add_argument("count", nargs="?", type=int, default=5)
     for command in ("report", "status", "submit"):
         commands.add_parser(command)
     for command in ("pause", "drain", "resume", "cancel"):
@@ -627,6 +663,8 @@ def main():
         elif args.command == "report":
             path = queue.reports / (datetime.now().date().isoformat() + ".md")
             print(path.read_text(encoding="utf-8") if path.exists() else f"No report yet ({path}).")
+        elif args.command == "morning":
+            print(morning_text(latest(queue.trail, args.count), source=str(queue.trail)))
         else:
             reason = args.reason.strip()
             if not reason:

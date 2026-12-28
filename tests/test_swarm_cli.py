@@ -55,6 +55,16 @@ class SwarmCliTests(unittest.TestCase):
         self.assertEqual(self.call(["doctor", "run", "--json"], run=run)[0], 5)
         self.assertEqual(run.call_args.args[0][-2:], [str(swarm_cli.ROOT / "scripts/swarm_doctor.py"), "--json"])
 
+    def test_trail_command_routes_morning_sample_to_supervisor(self):
+        run = Mock(return_value=subprocess.CompletedProcess([], 0))
+        rc, out, _ = self.call(["job", "trail", "3"], run=run)
+        self.assertEqual(rc, 0)
+        run.assert_called_once_with(["bash", str(swarm_cli.ROOT / "supervisor/pi-supervisor.sh"),
+                                     "morning", "3"])
+        rc, _, _ = self.call(["job", "trail"], run=run)
+        self.assertEqual(rc, 0)
+        run.assert_called_with(["bash", str(swarm_cli.ROOT / "supervisor/pi-supervisor.sh"), "morning"])
+
     def test_empty_and_invalid_command_do_not_execute(self):
         run = Mock()
         self.assertIn("Usage:", self.call([], run=run)[1])

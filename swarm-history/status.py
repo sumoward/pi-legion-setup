@@ -325,6 +325,11 @@ def _candidate_assessment(job, stages):
                 or receipt.get("exitCode") != 0
                 or receipt.get("invalidatedAt")):
             return False, None
+        if stage == "review":
+            gate = receipt.get("gate")
+            if (not isinstance(gate, dict) or gate.get("verdict") != "ACCEPT" or
+                    not isinstance(gate.get("judgeLogFile"), str) or not gate["judgeLogFile"]):
+                return False, None
     if live == "live":
         return True, None
     return False, live

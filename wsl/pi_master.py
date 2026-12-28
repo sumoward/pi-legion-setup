@@ -80,7 +80,8 @@ class Master:
         if add.returncode:
             self.phase("commit", "failed", add.returncode, last_line(add.stdout + add.stderr))
             return add.returncode
-        commit = subprocess.run(["git", "-C", tree, "commit", "-m", f"master: candidate for {self.task}"],
+        commit = subprocess.run(["git", "-C", tree, "-c", "core.hooksPath=/dev/null",
+                                 "commit", "-m", f"master: candidate for {self.task}"],
                                 capture_output=True, text=True)
         if commit.returncode:
             self.phase("commit", "failed", commit.returncode, last_line(commit.stdout + commit.stderr))

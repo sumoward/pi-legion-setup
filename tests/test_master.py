@@ -160,6 +160,17 @@ class MasterRunTest(MasterFixture):
         self.assertIn(TASK, subject)
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), self.base)
 
+    def test_master_does_not_run_configured_candidate_commit_hooks(self):
+        hooks = self.repo / ".git" / "hooks"
+        hook = hooks / "post-commit"
+        hook.write_text('#!/bin/sh\ntouch "$HOOK_MARKER"\n')
+        hook.chmod(0o700)
+        self.git(self.repo, "config", "core.hooksPath", str(hooks))
+        marker = self.home / "hook-ran"
+        result = self.master(env={"HOOK_MARKER": str(marker)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(marker.exists())
+
 
 class MasterRefusalTest(MasterFixture):
     def assert_no_job_state(self):

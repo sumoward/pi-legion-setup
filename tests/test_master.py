@@ -194,15 +194,15 @@ class MasterRefusalTest(MasterFixture):
         self.assertIn("task id", (result.stdout + result.stderr).lower())
         self.assert_no_job_state()
 
-    def test_option_like_and_consecutive_dot_task_ids_are_refused(self):
-        for task in ("--fresh", "-demo", "a..b"):
+    def test_option_like_and_noncanonical_task_ids_are_refused(self):
+        for task in ("--fresh", "-demo", "a..b", "master-trailing-"):
             with self.subTest(task=task):
                 result = self.master(argv=["--purpose", "Deliver", "--criterion", "ok",
                                            "--test-argv", json.dumps(TEST_ARGV),
                                            "--", str(self.repo), task])
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("invalid task id", result.stderr)
-                self.assertFalse((self.state_path.parent / f"{task}.json").exists())
+                self.assertEqual(list(self.state_path.parent.glob("*.json")), [])
                 self.assertFalse(self.reports.exists())
                 self.assertFalse(self.ledger.exists())
 

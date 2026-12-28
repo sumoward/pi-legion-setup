@@ -124,9 +124,9 @@ def validate(args):
     if os.environ.get("PI_ROLE"):
         raise ValueError("the master command is operator-only")
     task = args.task_id
-    if not TASK_ID.fullmatch(task) or ".." in task:
+    if not TASK_ID.fullmatch(task) or ".." in task or task.endswith("-"):
         raise ValueError(f"invalid task id: {task!r} (expected 1-31 chars from [a-z0-9._-], "
-                         "starting with [a-z0-9] and without '..')")
+                         "starting with [a-z0-9], without '..' or a trailing '-')")
     purpose = args.purpose.strip()
     if not purpose:
         raise ValueError("a nonempty --purpose is required")

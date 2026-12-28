@@ -15,6 +15,10 @@ Work merged after the v0.1.0 cut belongs here.
   in `~/pi-logs/corrections.jsonl`; `pi-supervisor.sh guards` lists guards
   and fails while any `failed/` entry has no guard. Exposed as
   `swarm job correct` / `swarm job guards`.
+- A queue job shown in Herdr now runs as four roles in one tab: lead,
+  builder, tester and judge take turns, each in its own sandboxed pane
+  (lead and judge read-only). `timeoutSec` covers all four turns; the
+  headless fallback stays single-agent.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

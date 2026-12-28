@@ -184,7 +184,7 @@ for stage limits, revision recovery and receipt locations.
 ```powershell
 # Check status, launch a Swarm Task, delegate, peek, or approve merge
 .\scripts\swarm.ps1 status
-.\scripts\swarm.ps1 dispatch ~/code/my-project feat-tests "Add unit tests"
+.\scripts\swarm.ps1 dispatch ~/code/my-project feat-tests "Add unit tests" -Plan "~/code/plan.json"
 .\scripts\swarm.ps1 job-init -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 -Plan "~/code/plan.json" -Purpose "Build CLI"
 .\scripts\swarm.ps1 peek worker1 -Lines 80
 .\scripts\swarm.ps1 approve-merge -TaskId "feat-cli" -Cleanup

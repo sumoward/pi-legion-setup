@@ -41,7 +41,7 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         self.assertGreaterEqual(record["cost"]["seconds"], 0)
         self.assertEqual(record["uncertainty"], ["not independently reviewed"])
         sample = self.command("morning").stdout
-        for text in ("audited: done (success)", "asked: Audit the trail", "tests: passed",
+        for text in ("audited: done (success)", "\n    asked: Audit the trail", "\n    tests: passed",
                      "chose the headless runner, not visible Herdr panes", "open: not independently reviewed"):
             self.assertIn(text, sample)
 

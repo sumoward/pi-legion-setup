@@ -86,7 +86,9 @@ def latest(path, limit):
 
 def line(value, limit=200):
     """One printable line, so queue text cannot drive the operator's terminal."""
-    text = "".join(c for c in " ".join(str(value).split()) if c.isprintable())
+    value = str(value)
+    indent = value[:len(value) - len(value.lstrip(" "))]
+    text = indent + "".join(c for c in " ".join(value.split()) if c.isprintable())
     return text if len(text) <= limit else text[:limit] + "..."
 
 

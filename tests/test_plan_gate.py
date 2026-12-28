@@ -191,6 +191,17 @@ class SupervisorPlanGateTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(self.event_list(), [["drop", "start", "basalt"], ["drop", "end", "basalt"]])
         self.assertEqual(self.receipt("done", "drop")["plan"], COMPLETE_PLAN)
 
+    def test_a_planless_drop_does_not_block_a_corrected_drop_with_the_same_id(self):
+        self.command("status")
+        job = dict(id="drop", repo=str(self.repo), localProfile="basalt")
+        (self.queue / "queued" / "drop.json").write_text(json.dumps(job))
+        (self.queue / "queued" / "drop-fixed.json").write_text(json.dumps(job | {"plan": COMPLETE_PLAN}))
+        self.command("once")
+        self.assertEqual(self.receipt("done", "drop")["plan"], COMPLETE_PLAN)
+        rejected = list((self.queue / "rejected").glob("*.json"))
+        self.assertEqual([json.loads(path.read_text()) for path in rejected], [job])
+        self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
+
     def test_the_plan_reaches_the_model_prompt(self):
         prompt = self.root / "prompt.txt"
         runner = self.root / "prompt-runner.py"

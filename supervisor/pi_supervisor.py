@@ -560,6 +560,20 @@ class Queue:
             claim_path = self.path("claimed", key)
             if key in seen or claim_path.exists() or claim_path.is_symlink():
                 continue
+            # Planless copies leave before comparison so they cannot hold a corrected one.
+            gated = []
+            for path, task in entries:
+                errors = plan_gate_errors(task.get("plan"))
+                if not errors or task.get("cancel"):
+                    gated.append((path, task))
+                    continue
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(key, "rejected",
+                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
+            entries = gated
+            if not entries:
+                continue
             path, task = max(entries, key=lambda entry: len(entry[1].get("attempts", [])))
             payload = submission_payload(task) | {"id": key}
             if any(submission_payload(copy) | {"id": key} != payload for _, copy in entries):
@@ -572,13 +586,6 @@ class Queue:
                 if copy_path != path:
                     self.archive_duplicate(copy_path)
             if task.get("cancel"):
-                continue
-            errors = plan_gate_errors(task.get("plan"))
-            if errors:
-                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
-                path.rename(rejected)
-                self.report(key, "rejected",
-                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
                 continue
             due = task.get("_notBefore", 0)
             if due > time.time():

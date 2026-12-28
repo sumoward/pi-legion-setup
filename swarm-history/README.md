@@ -11,6 +11,8 @@ python3 swarm-history/history.py --json    # raw JSON export
 
 The same server serves the standalone [voice page](http://127.0.0.1:8790/voice).
 See the [voice runbook](../docs/VOICE-PAGE.md) for local Whisper and dispatch.
+Watch queue jobs at [`/live`](http://127.0.0.1:8790/live); see the
+[live terminal runbook](../docs/LIVE-TERMINAL-PAGE.md) for tailnet setup.
 
 ## Data sources (read-only)
 - Pi sessions: `~/.pi/agent/sessions/*/*.jsonl` (prompts, thinking, tool calls/results, model changes)

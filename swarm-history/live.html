@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi Swarm Live Terminal</title>
+<style>
+:root{color-scheme:light;--paper:#fff1e5;--ink:#33302e;--card:#fff8f0;--line:#d8c6b9;--claret:#990f3d;--teal:#0d7680}
+@media(prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;--paper:#1a1817;--ink:#f2e5d7;--card:#24201e;--line:#594a43;--claret:#ff9db7;--teal:#83d4d8}}
+:root[data-theme=dark]{color-scheme:dark;--paper:#1a1817;--ink:#f2e5d7;--card:#24201e;--line:#594a43;--claret:#ff9db7;--teal:#83d4d8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem Georgia,serif}
+header{border-bottom:3px solid var(--claret)}
+.frame{max-width:90rem;margin:auto;padding:1rem}
+h1,h2,h3,p{margin:0 0 .5rem}
+h1{font-size:clamp(1.65rem,5vw,2.5rem)}
+h2{font-size:1.3rem;overflow-wrap:anywhere}
+h3{font-size:1rem;color:var(--claret)}
+.kicker{color:var(--claret);font-size:.85rem;letter-spacing:.12em;text-transform:uppercase}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin-bottom:.5rem}
+button,select,label{font:inherit}
+button,select{min-height:44px;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.25rem;padding:.35rem .65rem}
+button,select,label{cursor:pointer}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.controls label{display:flex;align-items:center;gap:.3rem;min-height:44px}
+.meta{color:var(--teal);font-size:.9rem;overflow-wrap:anywhere}
+main{display:grid;gap:1.25rem;align-items:start;grid-template-columns:minmax(0,1fr)}
+@media(min-width:52rem){main{grid-template-columns:minmax(14rem,22rem) minmax(0,1fr)}#viewer{grid-column:2;grid-row:1}#queue{grid-column:1;grid-row:1}}
+pre{margin:.4rem 0 0;padding:.8rem;min-height:12rem;height:52vh;max-height:44rem;overflow:auto;
+    background:var(--card);border:1px solid var(--line);font:.875rem/1.5 ui-monospace,monospace}
+pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
+.job{width:100%;text-align:left;overflow-wrap:anywhere;margin-bottom:.25rem}
+.job[aria-pressed=true]{border-color:var(--teal);box-shadow:inset 3px 0 var(--teal)}
+.job small{display:block;margin-top:.2rem;color:var(--teal)}
+</style>
+</head>
+<body>
+<header><div class="frame">
+  <p class="kicker">Pi Swarm · Read only</p>
+  <h1>Live Terminal</h1>
+  <p id="counts">Loading queue…</p>
+  <div class="controls">
+    <button id="pause" type="button">Pause</button>
+    <button id="refresh" type="button">Refresh now</button>
+    <button id="theme" type="button">Dark mode</button>
+  </div>
+  <p id="refresh-status" class="meta" role="status"></p>
+</div></header>
+<main class="frame">
+  <section id="viewer" aria-labelledby="terminal-title">
+    <h2 id="terminal-title">Terminal output</h2>
+    <div class="controls">
+      <label><input id="follow" type="checkbox" checked> Auto-scroll</label>
+      <label><input id="wrap" type="checkbox" checked> Wrap lines</label>
+    </div>
+    <p id="source" class="meta"></p>
+    <pre id="output" class="wrap" tabindex="0" aria-label="Terminal output">Loading…</pre>
+  </section>
+  <section id="queue" aria-labelledby="queue-title">
+    <h2 id="queue-title">Queue</h2>
+    <div class="controls"><label for="filter">Status</label>
+      <select id="filter">
+        <option value="">All jobs</option><option value="running">Running</option>
+        <option value="queued">Queued</option><option value="done">Done</option>
+        <option value="failed">Failed</option>
+      </select>
+    </div>
+    <div id="jobs"></div>
+    <p id="recent" class="meta"></p>
+  </section>
+</main>
+<script>
+const BASE = location.pathname.replace(/\/+$/, '');
+const $ = id => document.getElementById(id);
+const states = {running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed'};
+let jobs = [], selected = '', selection = 0, paused = false, busy = false, again = false;
+let listKey = '';
+
+async function api(path) {
+  const response = await fetch(BASE + '/api/' + path, {cache: 'no-store'});
+  if (!response.ok) throw new Error('Request failed');
+  return response.json();
+}
+
+function renderQueue() {
+  const filter = $('filter').value;
+  const key = JSON.stringify([filter, jobs.map(({id, state, title, repo}) => [id, state, title, repo])]);
+  if (key !== listKey) {
+    const focused = $('jobs').contains(document.activeElement) && document.activeElement.dataset.job;
+    listKey = key;
+    $('jobs').replaceChildren();
+    for (const [state, label] of Object.entries(states)) {
+      const group = jobs.filter(job => job.state === state && (!filter || filter === state));
+      if (!group.length) continue;
+      const heading = document.createElement('h3');
+      heading.textContent = label;
+      const list = document.createElement('ul');
+      for (const job of group) {
+        const row = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'job';
+        button.dataset.job = job.id;
+        button.textContent = job.title || job.id;
+        const detail = document.createElement('small');
+        detail.textContent = [job.title && job.id, job.repo].filter(Boolean).join(' · ');
+        if (detail.textContent) button.append(detail);
+        row.append(button);
+        list.append(row);
+      }
+      $('jobs').append(heading, list);
+    }
+    if (!$('jobs').children.length) $('jobs').textContent = 'No jobs in this view.';
+    if (focused) [...$('jobs').querySelectorAll('button')].find(b => b.dataset.job === focused)?.focus();
+  }
+  for (const button of $('jobs').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.job === selected));
+  }
+}
+
+function select(id) {
+  if (id === selected) return;
+  selected = id;
+  selection++;
+  $('output').textContent = id ? 'Loading…' : 'No terminal output.';
+  $('source').textContent = '';
+  $('terminal-title').textContent = id ? 'Terminal · ' + id : 'Terminal output';
+}
+
+function scrollBottom() {
+  if ($('follow').checked) $('output').scrollTop = $('output').scrollHeight;
+}
+
+async function refresh() {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    const data = await api('jobs');
+    jobs = data.jobs;
+    $('counts').textContent = Object.keys(states).map(state => `${data.counts[state]} ${state}`).join(' · ');
+    const shown = jobs.filter(job => job.state === 'done' || job.state === 'failed').length;
+    const total = data.counts.done + data.counts.failed;
+    $('recent').textContent = shown < total ? `Showing the latest ${shown} of ${total} finished jobs.` : '';
+    if (!jobs.some(job => job.id === selected)) select(jobs[0]?.id || '');
+    renderQueue();
+    if (selected) {
+      const version = selection;
+      const result = await api('output?id=' + encodeURIComponent(selected));
+      if (version === selection) {
+        const source = {herdr: 'Live Herdr pane', log: 'Supervisor log'}[result.source];
+        $('source').textContent = [states[result.state], source, result.truncated && 'Latest output only', result.note]
+          .filter(Boolean).join(' · ');
+        const text = result.text || result.note || 'No terminal output.';
+        if ($('output').textContent !== text) {
+          $('output').textContent = text;
+          scrollBottom();
+        }
+      }
+    } else {
+      $('output').textContent = 'No jobs to watch.';
+    }
+    $('refresh-status').textContent = paused ? 'Auto-refresh paused' : 'Updated ' + new Date().toLocaleTimeString();
+  } catch {
+    $('refresh-status').textContent = 'Could not refresh. Displayed output may be out of date.';
+  } finally {
+    busy = false;
+    if (again) { again = false; refresh(); }
+  }
+}
+
+const dark = matchMedia('(prefers-color-scheme: dark)');
+function themeLabel() {
+  const theme = document.documentElement.dataset.theme;
+  $('theme').textContent = (theme ? theme === 'dark' : dark.matches) ? 'Light mode' : 'Dark mode';
+}
+dark.addEventListener('change', themeLabel);
+$('theme').onclick = () => {
+  document.documentElement.dataset.theme = $('theme').textContent === 'Light mode' ? 'light' : 'dark';
+  themeLabel();
+};
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Resume' : 'Pause';
+  if (paused) $('refresh-status').textContent = 'Auto-refresh paused';
+  else refresh();
+};
+$('refresh').onclick = refresh;
+$('filter').onchange = renderQueue;
+$('follow').onchange = scrollBottom;
+$('wrap').onchange = () => { $('output').classList.toggle('wrap', $('wrap').checked); scrollBottom(); };
+$('jobs').onclick = event => {
+  const button = event.target.closest('button[data-job]');
+  if (button) {
+    select(button.dataset.job);
+    renderQueue();
+    $('viewer').scrollIntoView({block: 'start'});
+    refresh();
+  }
+};
+themeLabel();
+refresh();
+setInterval(() => { if (!paused && !busy) refresh(); }, 2500);
+</script>
+</body>
+</html>

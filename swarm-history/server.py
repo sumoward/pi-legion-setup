@@ -4,9 +4,11 @@ import argparse, json, os, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 import history
+import live
 import voice
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8><title>Pi Swarm History</title>
@@ -133,12 +135,14 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_host
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
-        def send_body(self, body, ctype, status=200):
+        def send_body(self, body, ctype, status=200, no_store=False):
             b = body.encode() if isinstance(body, str) else body
             self.send_response(status); self.send_header('Content-Type', ctype)
+            if no_store:
+                self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
-        def send_json(self, obj, status=200):
-            self.send_body(json.dumps(obj), 'application/json', status)
+        def send_json(self, obj, status=200, no_store=False):
+            self.send_body(json.dumps(obj), 'application/json', status, no_store)
 
         def _request_host_and_port(self):
             hosts = self.headers.get_all('Host') or []
@@ -201,12 +205,32 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_host
         def do_GET(self):
             if not self._host_ok():
                 return self.send_json({'error': 'host not allowed'}, 403)
+            path, _, query = self.path.partition('?')
+            if path == '/live' or path.startswith('/live/'):
+                return self._get_live(path, query)
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
             elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
             elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status(), 'default_target': voice.default_target(), 'targets': voice.available_targets()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')
             else: self.send_response(404); self.end_headers()
+
+        def _get_live(self, path, query):
+            if not voice_allowed:
+                return self.send_json({'error': 'live terminal is loopback-only'}, 403, no_store=True)
+            if path in ('/live', '/live/'):
+                return self.send_body(live.PAGE, 'text/html; charset=utf-8', no_store=True)
+            if path == '/live/api/jobs':
+                return self.send_json(live.list_jobs(queue, logs), no_store=True)
+            if path == '/live/api/output':
+                ids = parse_qs(query, keep_blank_values=True).get('id', [])
+                if len(ids) != 1 or not live.valid_id(ids[0]):
+                    return self.send_json({'error': 'invalid job id'}, 400, no_store=True)
+                output = live.read_job_output(ids[0], queue, logs)
+                if output is not None:
+                    return self.send_json(output, no_store=True)
+                return self.send_json({'error': 'job not found'}, 404, no_store=True)
+            return self.send_json({'error': 'not found'}, 404, no_store=True)
 
         def do_POST(self):
             try:

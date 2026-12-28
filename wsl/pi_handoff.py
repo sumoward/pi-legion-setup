@@ -361,7 +361,7 @@ class Job:
                 reason = "role limit or no progress; hand off to operator"
             elif stage == "test" and rc == 65:
                 reason = "test command failed"
-            elif rc == 0:
+            if rc == 0:
                 reason = "completed"
         except BaseException:
             rc, reason = 1, "stage interrupted or failed before validation; inspect log"

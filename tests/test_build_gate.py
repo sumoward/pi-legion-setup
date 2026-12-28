@@ -271,6 +271,7 @@ sys.exit(int(os.environ.get("STOP", "0")))
         record = self.state()["handoffs"]["1"]["architect"]
         self.assertEqual((record["status"], record["owner"], record["stage"]),
                          ("passed", "lead", "architect"))
+        self.assertEqual(record["reason"], "completed")
         self.assertEqual(record["design"], DESIGN)
 
     def test_architect_without_a_valid_stated_design_never_passes(self):
@@ -297,6 +298,7 @@ sys.exit(int(os.environ.get("STOP", "0")))
             self.assertIn(item, prompt)
         record = self.state()["handoffs"]["1"]["arena"]
         self.assertEqual((record["status"], record["owner"]), ("passed", "worker2"))
+        self.assertEqual(record["reason"], "completed")
         self.assertEqual(record["verdict"], {"winner": "fast",
                                              "losers": [{"name": "careful",
                                                          "reason": "crosses the boundary"}]})

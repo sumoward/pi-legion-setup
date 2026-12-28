@@ -140,6 +140,8 @@ class BuildGateUnitTest(unittest.TestCase):
                  ["fast", "careful"], "distinct"),
                 ("ARENA: WIN fast\nLOST ghost: x", ["fast", "careful"], "distinct"),
                 ("ARENA: WIN fast\nARENA: WIN careful", ["fast", "careful"], "named once"),
+                ("ARENA: WIN fast\nLOST careful: x\nActually I retract this verdict.",
+                 ["fast", "careful"], "final block"),
                 ("no verdict here", ["fast", "careful"], "ARENA: WIN")):
             with self.subTest(text=text):
                 with self.assertRaisesRegex(ValueError, message):

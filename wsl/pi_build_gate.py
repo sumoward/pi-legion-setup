@@ -132,6 +132,8 @@ def arena_verdict(text, names):
             if name not in names or name == winner or name in losers:
                 raise ValueError("LOST lines must name distinct proposed losers")
             losers[name] = reason.strip()
+        elif line and (winner is not None or losers):
+            raise ValueError("arena verdict must be the final block, with no intervening or trailing prose")
     if winner is None:
         raise ValueError("arena verdict must end with ARENA: WIN <name>")
     if winner in losers:

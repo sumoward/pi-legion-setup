@@ -8,6 +8,11 @@ Semantic Versioning (see `docs/RELEASE-PREP.md`).
 
 Work merged after the v0.1.0 cut belongs here.
 
+### Added
+
+- `wsl/update-legion.sh`: updates the Legion checkout and job scripts, runs one
+  disposable job to prove the role verdicts count, then restarts the queue.
+
 ### Changed
 
 - Queue jobs that ran without a tester and judge (the headless fallback) end in

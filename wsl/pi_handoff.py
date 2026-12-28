@@ -277,9 +277,14 @@ class Job:
             if state["status"] in ("blocked", "done", "merged") or stage in stages:
                 raise ValueError("blocked or duplicate stage; inspect the handoff and revise if needed")
             order = GATED_ORDER if state.get("buildGate") else ORDER
+            prerequisites = []
             previous = order.get(stage)
-            if previous and stages.get(previous, {}).get("status") != "passed":
-                raise ValueError(f"{previous} must complete first")
+            while previous:
+                prerequisites.append(previous)
+                previous = order.get(previous)
+            for prerequisite in reversed(prerequisites):
+                if stages.get(prerequisite, {}).get("status") != "passed":
+                    raise ValueError(f"{prerequisite} must complete first")
             if stage == "arena":
                 approaches = validate_approaches(payload)
                 design = stages.get("architect", {}).get("design")
@@ -463,20 +468,7 @@ class Job:
 
 
 def review_passed(log):
-    last = ""
-    for line in log.read_text(errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or event.get("type") != "message_end":
-            continue
-        message = event.get("message", {})
-        if isinstance(message, dict) and message.get("role") == "assistant" and message.get("stopReason") == "stop":
-            content = message.get("content")
-            last = "\n".join(item["text"] for item in content if isinstance(item, dict)
-                             and item.get("type") == "text" and isinstance(item.get("text"), str)).strip() \
-                if isinstance(content, list) else ""
+    last = final_assistant_text(log)
     return bool(last and last.splitlines()[-1] == REVIEW_PASS)
 
 

@@ -129,6 +129,9 @@ class BuildGateUnitTest(unittest.TestCase):
                 ("ARENA: WIN fast\nLOST careful:", ["fast", "careful"], "reason"),
                 ("ARENA: WIN fast\nLOST careful no colon", ["fast", "careful"], "reason"),
                 ("ARENA: WIN fast\nLOST fast: winner cannot lose", ["fast", "careful"], "distinct"),
+                ("LOST fast: winner cannot lose\nARENA: WIN fast", ["fast", "careful"], "distinct"),
+                ("LOST fast: winner cannot lose\nARENA: WIN fast\nLOST careful: x",
+                 ["fast", "careful"], "distinct"),
                 ("ARENA: WIN fast\nLOST ghost: x", ["fast", "careful"], "distinct"),
                 ("ARENA: WIN fast\nARENA: WIN careful", ["fast", "careful"], "named once"),
                 ("no verdict here", ["fast", "careful"], "ARENA: WIN")):
@@ -245,6 +248,7 @@ sys.exit(int(os.environ.get("STOP", "0")))
 
     def test_architect_and_arena_must_precede_build_in_a_gated_job(self):
         self.init(gated=True)
+        self.refused("delegate", "worker1", "Build", contains="plan must complete first")
         self.refused("delegate", "architect", "Too early", contains="plan must complete first")
         self.plan()
         self.refused("delegate", "worker1", "Build", contains="architect must complete first")

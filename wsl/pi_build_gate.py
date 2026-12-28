@@ -118,13 +118,15 @@ def arena_verdict(text, names):
         elif line.startswith("LOST "):
             name, separator, reason = line[len("LOST "):].strip().partition(":")
             name = name.strip()
-            if name not in names or name == winner or name in losers:
-                raise ValueError("LOST lines must name distinct proposed losers")
             if not separator or not reason.strip():
                 raise ValueError("every loser needs a reason")
+            if name not in names or name == winner or name in losers:
+                raise ValueError("LOST lines must name distinct proposed losers")
             losers[name] = reason.strip()
     if winner is None:
         raise ValueError("arena verdict must end with ARENA: WIN <name>")
+    if winner in losers:
+        raise ValueError("LOST lines must name distinct proposed losers")
     missing = [name for name in names if name != winner and name not in losers]
     if missing:
         raise ValueError("every losing approach needs a recorded reason: " + ", ".join(missing))

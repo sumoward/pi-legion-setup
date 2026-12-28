@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -238,3 +241,63 @@ class BackendProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(profile.SwitchError, "whisper: need"):
             profile.switch(io, "basalt")
         self.assertFalse(any(event == "start" or event == "active" for event, *_ in io.events))
+
+
+class BasaltListenerTest(unittest.TestCase):
+    """The process tree seen on the Legion: basalt.exe > python > python (port 8080) > basalt.exe."""
+
+    def setUp(self):
+        self.io = object.__new__(profile.Windows)
+        self.io.basalt = Path("/basalt/bin/basalt.exe")
+        self.io.whisper_scripts = []
+        self.data = {
+            "processes": [self.process(1, 0, "basalt.exe", 100), self.process(2, 1, "python.exe", 101),
+                          self.process(3, 2, "python.exe", 102), self.process(4, 3, "basalt.exe", 103),
+                          self.process(9, 0, "python.exe", 90)],
+            "listeners": [{"LocalPort": 8080, "LocalAddress": "127.0.0.1", "OwningProcess": 3}]}
+        patcher = patch.object(profile, "command", side_effect=lambda _: json.dumps(self.data))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def process(self, pid, parent, name, created):
+        path = str(self.io.basalt) if name == "basalt.exe" else "/python/python.exe"
+        return {"Name": name, "ProcessId": pid, "ParentProcessId": parent, "ExecutablePath": path,
+                "CommandLine": "", "Created": created}
+
+    def refused(self):
+        with self.assertRaisesRegex(profile.SwitchError, "unrecognized listener"):
+            self.io.snapshot()
+
+    def test_accepts_the_python_child_that_holds_the_port(self):
+        self.assertEqual(self.io.snapshot()["basalt"], [1, 4, 2, 3])
+        self.assertTrue(self.io.listening("basalt"))
+
+    def test_refuses_an_unrelated_python(self):
+        self.data["listeners"][0]["OwningProcess"] = 9
+        self.refused()
+
+    def test_refuses_a_child_older_than_its_parent(self):
+        self.data["processes"][1]["Created"] = 50
+        self.data["processes"].pop(3)
+        self.refused()
+
+    def test_refuses_a_child_without_a_start_time(self):
+        self.data["processes"][1]["Created"] = None
+        self.data["processes"].pop(3)
+        self.refused()
+
+    def test_refuses_a_child_listening_beyond_loopback(self):
+        self.data["listeners"][0]["LocalAddress"] = "0.0.0.0"
+        self.refused()
+
+    def test_refuses_a_basalt_from_another_folder(self):
+        self.data["processes"][0]["ExecutablePath"] = "/elsewhere/basalt.exe"
+        with self.assertRaisesRegex(profile.SwitchError, "unrecognized Basalt process"):
+            self.io.snapshot()
+
+    def test_stop_ends_the_whole_tree_in_one_command(self):
+        with patch.object(profile.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.io.stop("basalt", lambda: None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], ["taskkill.exe", "/F", "/T", "/PID", "1", "/PID", "4",
+                                                 "/PID", "2", "/PID", "3"])

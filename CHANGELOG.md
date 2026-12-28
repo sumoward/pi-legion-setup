@@ -32,6 +32,10 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- Autostart and profile switches accept the Python child of `basalt.exe` that
+  holds port 8080, and stop Basalt as one process tree.
+- `wsl/update-legion.sh` exits 1 and says so when the start-up rehearsal fails,
+  instead of ending with `FINISHED`.
 - A dead job no longer blocks the queue for ever when Herdr does not answer.
 - The dashboards share one redaction list and cover more key formats.
 

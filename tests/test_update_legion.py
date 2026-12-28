@@ -45,6 +45,11 @@ case "$*" in
 esac
 """)
         stub.chmod(0o755)
+        # Never reach the real Windows from a test: step 8 starts a scheduled task there.
+        for name, body in (("powershell.exe", 'case "$*" in *-EncodedCommand*) exit "${POWERSHELL_EXIT:-0}" ;; esac'),
+                           ("wslpath", 'echo "${@: -1}"')):
+            (bin_dir / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+            (bin_dir / name).chmod(0o755)
         self.env.update(HOME=str(self.home), PI_REPO=str(self.checkout), PI_UPDATE_TESTS="tests.test_tiny",
                         PATH=f"{bin_dir}:{self.env['PATH']}")
 
@@ -61,8 +66,17 @@ esac
         code, output = self.update()
         self.assertEqual(code, 0, output)
         self.assertIn("both roles passed it", output)
+        self.assertIn("FINISHED at", output)
         self.assertTrue((self.checkout / "new.txt").exists())
         self.assertTrue((self.home / ".local/share/pi-swarm/wsl/pi_git_guard.py").exists())
+        self.assertTrue(self.timer.exists())
+
+    def test_failed_rehearsal_is_not_reported_as_finished(self):
+        self.env["POWERSHELL_EXIT"] = "1"
+        code, output = self.update("--no-test")
+        self.assertEqual(code, 1, output)
+        self.assertIn("the Windows step FAILED", output)
+        self.assertNotIn("FINISHED at", output)
         self.assertTrue(self.timer.exists())
 
     def test_failed_verdict_proves_the_gate(self):

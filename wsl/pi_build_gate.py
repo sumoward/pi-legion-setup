@@ -109,6 +109,7 @@ def arena_verdict(text, names):
     """Parse the arena verdict convention; raise ValueError when unverifiable."""
     winner = None
     losers = {}
+    longest_names = sorted(names, key=len, reverse=True)
     for line in (line.strip() for line in text.splitlines()):
         if line.startswith("ARENA: WIN "):
             name = line[len("ARENA: WIN "):].strip()
@@ -116,8 +117,16 @@ def arena_verdict(text, names):
                 raise ValueError("arena winner must be a proposed name, named once")
             winner = name
         elif line.startswith("LOST "):
-            name, separator, reason = line[len("LOST "):].strip().partition(":")
-            name = name.strip()
+            rest = line[len("LOST "):].strip()
+            for candidate in longest_names:
+                if rest.startswith(candidate):
+                    suffix = rest[len(candidate):].lstrip()
+                    if suffix.startswith(":"):
+                        name, separator, reason = candidate, ":", suffix[1:]
+                        break
+            else:
+                name, separator, reason = rest.partition(":")
+                name = name.strip()
             if not separator or not reason.strip():
                 raise ValueError("every loser needs a reason")
             if name not in names or name == winner or name in losers:

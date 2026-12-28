@@ -122,6 +122,12 @@ class BuildGateUnitTest(unittest.TestCase):
         self.assertEqual(verdict["losers"], [{"name": "careful", "reason": "untested"},
                                              {"name": "slow", "reason": "thrashes VRAM"}])
 
+    def test_arena_verdict_matches_the_longest_proposed_loser_name(self):
+        verdict = arena_verdict("ARENA: WIN fast\nLOST careful:batch : too slow: more I/O\n"
+                                "LOST careful: no tests", ["fast", "careful", "careful:batch"])
+        self.assertEqual(verdict["losers"], [{"name": "careful", "reason": "no tests"},
+                                             {"name": "careful:batch", "reason": "too slow: more I/O"}])
+
     def test_arena_verdict_rejects_unverifiable_winners_and_reasons(self):
         for text, names, message in (
                 ("ARENA: WIN phantom\nLOST careful: x", ["fast", "careful"], "proposed"),

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # pi-swarm.sh — WSL2 tmux multi-agent swarm launcher & orchestrator for Pi Legion
 # Repos live under ~/code (WSL ext4, backward-compatible with ~/repos). Real git worktrees per worker.
-# Uses immutable tmux pane option `@pi_role` (lead|worker1|worker2|worker3|shell|ops) so Pi OSC
+# Uses immutable tmux pane option `@pi_role` (lead|workerN|shell|ops) so Pi OSC
 # title rewrites never break routing, even when pane indices are swapped.
+# Default shape: lead + 3 focused roles (architect/builder, tester/verifier,
+# judge/interrogator); scaling beyond that needs PI_SCALE_JUSTIFICATION (recorded).
 # Supports Swarm Task Mode: job-init, bounded delegate, job-done,
 # human-only approve-merge, state, and 12 GB VRAM guard.
 
@@ -30,8 +32,14 @@ LEAD_MODEL="${PI_LEAD_MODEL:-local/$LOCAL_PROFILE}"
 WORKER1_MODEL="${PI_WORKER1_MODEL:-local/$LOCAL_PROFILE}"
 WORKER2_MODEL="${PI_WORKER2_MODEL:-local/$LOCAL_PROFILE}"
 WORKER3_MODEL="${PI_WORKER3_MODEL:-local/$LOCAL_PROFILE}"
-# Default layout lead + 3 workers (Basalt 4 slots) + plain shell.
+# Default shape: lead + 3 focused roles (Basalt 4 slots) + plain shell:
+# worker1 architect/builder, worker2 tester/verifier, worker3 judge/interrogator.
+# Counts above 3 add worker4+ panes only with PI_SCALE_JUSTIFICATION (recorded).
 WORKER_COUNT="${PI_WORKER_COUNT:-3}"
+if [[ ! "$WORKER_COUNT" =~ ^[0-9]+$ ]] || (( WORKER_COUNT < 2 )); then
+  echo "[ERROR] PI_WORKER_COUNT must be an integer >= 2 (default 3: lead + 3 focused roles)." >&2
+  exit 1
+fi
 DEFAULT_MODEL="${PI_DEFAULT_MODEL:-local/$LOCAL_PROFILE}"
 BUDGET_CAP="${PI_BUDGET_CAP_USD:-0.50}"
 DAILY_BUDGET_CAP="${PI_DAILY_BUDGET_CAP_USD:-1.00}"
@@ -161,7 +169,10 @@ Pi Legion tmux Swarm Launcher & Orchestrator (WSL2 Ubuntu — ~/code ext4)
 
 Usage:
   ~/pi-swarm.sh start [repo-path] [task-id]
-      Start (or attach to) the 'pi' tmux session (lead + 3 workers + shell wall + ops) if absent.
+      Start (or attach to) the 'pi' tmux session (lead + 3 focused roles:
+      architect/builder, tester/verifier, judge/interrogator; + shell wall + ops)
+      if absent. Scaling beyond 3 workers needs PI_SCALE_JUSTIFICATION="<reason>",
+      recorded in $SWARM_DIR/scale-justifications.log.
 
   ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> free 0 "<purpose>"
       Initialize structured local work with one writer (worker1).
@@ -282,7 +293,7 @@ find_pane_by_role() {
 
   # 5. Fallback for lead (wall pane that is neither worker1, worker2, nor shell)
   if [[ "$role" == "lead" ]]; then
-    pid="$(tmux list-panes -t "$SESSION:wall" -F "#{pane_id}|#{pane_title}|#{pane_current_path}|#{pane_current_command}" 2>/dev/null | awk -F'|' 'tolower($2) !~ /worker[123]/ && tolower($3) !~ /worker[123]/ && tolower($2) != "shell" && $4 != "bash" && $4 != "zsh" {print $1; exit}')"
+    pid="$(tmux list-panes -t "$SESSION:wall" -F "#{pane_id}|#{pane_title}|#{pane_current_path}|#{pane_current_command}" 2>/dev/null | awk -F'|' 'tolower($2) !~ /worker[0-9]+/ && tolower($3) !~ /worker[0-9]+/ && tolower($2) != "shell" && $4 != "bash" && $4 != "zsh" {print $1; exit}')"
     [[ -n "$pid" ]] && { echo "$pid"; return 0; }
   fi
 
@@ -293,7 +304,10 @@ tag_existing_panes() {
   if ! tmux has-session -t "$SESSION" 2>/dev/null; then
     return 0
   fi
-  for role in lead worker1 worker2 worker3 shell ops; do
+  local -a roles=(lead worker1 worker2 worker3 shell ops)
+  local extra
+  for ((extra = 4; extra <= WORKER_COUNT; extra++)); do roles+=("worker$extra"); done
+  for role in "${roles[@]}"; do
     local pid
     pid="$(find_pane_by_role "$role" || true)"
     if [[ -n "$pid" ]]; then
@@ -410,9 +424,10 @@ role_prompt_file() {
     printf 'Task ID: %s | Role: %s\n' "$task_id" "$role"
     case "$role" in
       lead) echo 'Plan and coordinate; do not edit implementation files.' ;;
-      worker1) echo 'Implement and test only in your assigned worktree.' ;;
-      worker2) echo 'Review independently; report findings without editing.' ;;
-      worker3) echo 'Implement and test only in your assigned worktree.' ;;
+      worker1) echo 'Architect/builder: design the smallest sound approach, then implement and test only in your assigned worktree.' ;;
+      worker2) echo 'Tester/verifier: verify the candidate independently; review it and report findings without editing.' ;;
+      worker3) echo 'Judge/interrogator: challenge the candidate and claims from the other roles; interrogate the receipts and report a verdict without editing.' ;;
+      worker*) echo 'Extra worker: implement and test only in your assigned worktree; scaling beyond lead + 3 roles needs a recorded justification.' ;;
     esac
     echo 'This is an interactive wall, not a structured job. Use the operator job commands for candidate receipts.'
     echo 'Never merge, push, or access secrets.'
@@ -470,6 +485,25 @@ pane_launch_cmd() {
   fi
 }
 
+# Default shape is lead + 3 focused roles (architect/builder, tester/verifier,
+# judge/interrogator). Scaling beyond it requires a sharpened-plan justification
+# (PI_SCALE_JUSTIFICATION); the reason is recorded for operator review.
+require_scale_justification() {
+  if (( WORKER_COUNT <= 3 )); then
+    return 0
+  fi
+  local reason="${PI_SCALE_JUSTIFICATION:-}"
+  reason="${reason#"${reason%%[![:space:]]*}"}"
+  reason="${reason%"${reason##*[![:space:]]}"}"
+  if [[ -z "$reason" ]]; then
+    echo "[ERROR] Scaling beyond the default lead + 3 focused roles (architect/builder, tester/verifier, judge/interrogator) requires PI_SCALE_JUSTIFICATION set to the sharpened-plan reason." >&2
+    return 1
+  fi
+  printf '%s worker_count=%s reason=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WORKER_COUNT" "$reason" \
+    >> "$SWARM_DIR/scale-justifications.log"
+  echo "[SCALE] worker_count=$WORKER_COUNT justified: $reason"
+}
+
 create_wall_session() {
   local repo="${1:-$CODE_DIR}"
   local task_id="${2:-default}"
@@ -486,9 +520,10 @@ create_wall_session() {
   task_id="$(sanitize_id "$task_id" 40)"
   [[ -z "$task_id" ]] && task_id="default"
 
-  # lead + 3 workers is the default (Basalt 4 slots); PI_WORKER_COUNT=2
-  # keeps the legacy 4-pane wall. worker3 gets its own worktree when one
-  # exists (mirrors pi_herdr_swarm.py role_cwd), else the repo.
+  # lead + 3 focused workers is the default (Basalt 4 slots); PI_WORKER_COUNT=2
+  # keeps the legacy 4-pane wall. Counts above 3 add worker4+ panes only with a
+  # recorded justification (require_scale_justification above). worker3 gets its
+  # own worktree when one exists (mirrors pi_herdr_swarm.py role_cwd), else the repo.
   local m_w3="${PI_WORKER3_MODEL:-$m_w2}"
   local wt3="$CODE_DIR/.worktrees/$(basename "$repo")/swarm-worker3"
   [[ -d "$wt3" ]] || wt3="$repo"
@@ -507,6 +542,8 @@ create_wall_session() {
     tag_existing_panes
     return 0
   fi
+
+  require_scale_justification
 
   local cmd_lead cmd_w1 cmd_w2 cmd_w3 cmd_shell
   cmd_lead="$(pane_launch_cmd lead "$task_id" "$m_lead" "$p_lead" "$repo" "$mode" "$budget" "$purpose" "$lead_strict")"
@@ -542,6 +579,18 @@ create_wall_session() {
     tag_pane_profile "$p_w3_id" "$m_w3" "$mode" "$budget"
     tmux select-pane -t "$p_w3_id" -T "worker3"
   fi
+
+  # Justified scaling (require_scale_justification above) adds worker4+ panes
+  # chained below worker3, reusing worker3's model and worktree.
+  local extra prev="$p_w3_id" extra_pid
+  for ((extra = 4; extra <= WORKER_COUNT; extra++)); do
+    extra_pid="$(tmux split-window -v -P -F '#{pane_id}' -t "$prev" -c "$wt3" \
+      "$(pane_launch_cmd "worker$extra" "$task_id" "$m_w3" "$(role_prompt_file "worker$extra" "$task_id")" "$wt3" "$mode" "$budget" "$purpose" "0")")"
+    tmux set-option -p -t "$extra_pid" @pi_role "worker$extra"
+    tag_pane_profile "$extra_pid" "$m_w3" "$mode" "$budget"
+    tmux select-pane -t "$extra_pid" -T "worker$extra"
+    prev="$extra_pid"
+  done
 
   tmux set-option -t "$SESSION" allow-rename off
   tmux set-option -t "$SESSION" pane-border-status top
@@ -608,6 +657,11 @@ respawn_wall_in_place() {
   if [[ "$scope" != lead && -n "$pid_w3" ]]; then
     checked_panes+=("$pid_w3")
   fi
+  local extra extra_pid
+  for ((extra = 4; extra <= WORKER_COUNT; extra++)); do
+    extra_pid="$(find_pane_by_role "worker$extra" || true)"
+    if [[ -n "$extra_pid" && "$scope" != lead ]]; then checked_panes+=("$extra_pid"); fi
+  done
   for check_pid in "${checked_panes[@]}"; do
     local cur_dir
     cur_dir="$(tmux display-message -p -t "$check_pid" '#{pane_current_path}' 2>/dev/null || true)"
@@ -651,6 +705,18 @@ respawn_wall_in_place() {
       tag_pane_profile "$pid_w3" "$m_w3" "$mode" "$budget"
       tmux set-option -p -t "$pid_w3" @pi_role "worker3"
     fi
+    # Respawn justified worker4+ panes in place when the session has them.
+    local m_w3_extra="${m_w3:-$m_w2}"
+    local extra_wt3="$CODE_DIR/.worktrees/$(basename "$repo")/swarm-worker3"
+    [[ -d "$extra_wt3" ]] || extra_wt3="$repo"
+    for ((extra = 4; extra <= WORKER_COUNT; extra++)); do
+      extra_pid="$(find_pane_by_role "worker$extra" || true)"
+      [[ -n "$extra_pid" ]] || continue
+      tmux respawn-pane -k -t "$extra_pid" -c "$extra_wt3" \
+        "$(pane_launch_cmd "worker$extra" "$task_id" "$m_w3_extra" "$(role_prompt_file "worker$extra" "$task_id")" "$extra_wt3" "$mode" "$budget" "$purpose" "0")"
+      tmux set-option -p -t "$extra_pid" @pi_role "worker$extra"
+      tag_pane_profile "$extra_pid" "$m_w3_extra" "$mode" "$budget"
+    done
     tmux respawn-pane -k -t "$pid_shell" -c "$wt1" "$cmd_shell"
   fi
 

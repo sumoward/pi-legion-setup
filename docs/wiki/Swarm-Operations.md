@@ -4,7 +4,7 @@ The commands below operate the stock tmux swarm. On 2026-12-20 Muse recorded Her
 
 ## 1. Interactive `tmux` Wall (`pi:wall`) & Structured Jobs
 
-By default the wall has a lead, three workers, and a plain shell; `ops` is a separate window. Start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Every pane is tagged with a stable tmux user option `@pi_role` (`lead`, `worker1`, `worker2`, `worker3`, `shell`, `ops`) so title rewrites or swapped pane indices do not break routing.
+By default the wall has a lead and three focused workers — `worker1` architect/builder, `worker2` tester/verifier, `worker3` judge/interrogator — plus a plain shell; `ops` is a separate window. Start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Scaling beyond 3 workers is only allowed with a sharpened-plan justification (`PI_SCALE_JUSTIFICATION="<reason>"` on the tmux wall, `--justify`/`PI_SCALE_JUSTIFICATION` on Herdr); each justification is recorded in `scale-justifications.log` for operator review. Every pane is tagged with a stable tmux user option `@pi_role` (`lead`, `worker1`, `worker2`, `worker3`, `shell`, `ops`) so title rewrites or swapped pane indices do not break routing.
 
 ### Structured Swarm Jobs
 

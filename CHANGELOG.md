@@ -19,6 +19,11 @@ Work merged after the v0.1.0 cut belongs here.
 
 - Default interactive wall: lead, three workers, and a plain shell;
   tmux keeps an opt-in legacy two-worker layout (PRs #55, #56).
+- The three default workers are named focused roles: worker1
+  architect/builder, worker2 tester/verifier, worker3 judge/interrogator.
+  Scaling beyond 3 workers requires a sharpened-plan justification
+  (`PI_SCALE_JUSTIFICATION` / `--justify`), recorded in
+  `scale-justifications.log`.
 - Standalone loopback voice page with Herdr-first dispatch, GPU/CPU
   Whisper, `worker3`, persistent send confirmation, and an activity
   log (PRs #54, #56, #58).

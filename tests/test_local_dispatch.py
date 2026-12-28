@@ -118,6 +118,50 @@ esac
         self.assertIn("--lead-strict", commands[launches[0]])
         self.assertNotIn("--lead-strict", commands[launches[1]])
 
+    def test_default_wall_prompts_name_the_three_focused_roles(self):
+        result = self.launch("pi-swarm.sh", "start", str(self.repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompts = self.code / ".swarm"
+        self.assertIn("Plan and coordinate", (prompts / "prompt-default-lead.txt").read_text())
+        for role, label in (("worker1", "Architect/builder"),
+                            ("worker2", "Tester/verifier"),
+                            ("worker3", "Judge/interrogator")):
+            with self.subTest(role=role):
+                self.assertIn(label, (prompts / f"prompt-default-{role}.txt").read_text())
+
+    def test_wall_scaling_beyond_default_requires_recorded_justification(self):
+        # Unjustified scale-up is refused before any pane is created.
+        result = self.launch("pi-swarm.sh", "start", str(self.repo), PI_WORKER_COUNT="4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PI_SCALE_JUSTIFICATION", result.stderr)
+        self.assertNotIn("tmux new-session", self.calls.read_text())
+        # A blank justification is refused too.
+        self.calls.unlink(missing_ok=True)
+        result = self.launch("pi-swarm.sh", "start", str(self.repo),
+                             PI_WORKER_COUNT="4", PI_SCALE_JUSTIFICATION="   ")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PI_SCALE_JUSTIFICATION", result.stderr)
+        # A justified scale-up launches the extra workers and records the reason.
+        self.calls.unlink(missing_ok=True)
+        result = self.launch("pi-swarm.sh", "start", str(self.repo), PI_WORKER_COUNT="5",
+                             PI_SCALE_JUSTIFICATION="Sharpened plan: two parallel builders "
+                                                    "need separate panes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.calls.read_text()
+        launches = [line for line in commands.splitlines() if "--system-prompt-file" in line]
+        self.assertEqual(len(launches), 6)  # lead + 5 workers
+        self.assertIn("@pi_role worker5", commands)
+        log = (self.code / ".swarm" / "scale-justifications.log").read_text()
+        self.assertIn("worker_count=5", log)
+        self.assertIn("Sharpened plan: two parallel builders need separate panes", log)
+
+    def test_invalid_worker_count_is_rejected(self):
+        for bad in ("abc", "1", "0"):
+            with self.subTest(count=bad):
+                result = self.launch("pi-swarm.sh", "start", str(self.repo), PI_WORKER_COUNT=bad)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PI_WORKER_COUNT", result.stderr)
+
     def test_interactive_and_github_hold_instead_of_falling_back(self):
         for script, args in (("pi-swarm.sh", ("start", str(self.repo))), ("pi-github-dispatch.sh", ())):
             with self.subTest(script=script):

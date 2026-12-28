@@ -909,7 +909,9 @@ class Queue:
         prompt += "".join(f"- {item}\n" for item in criteria)
         prompt += format_plan(task.get("plan"))
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
-                   "secrets. Report changes and test receipts for the operator to commit and review.\n")
+                   "secrets. Git history is read-only here, so nobody in this job can commit: leave changes "
+                   "in the worktree for the operator to commit and review, and never fail the work only "
+                   "because it is uncommitted. Report changes and test receipts.\n")
         args = runner + ["--headless"]
         verify = task.get("verifyArgv")
         if verify is not None:

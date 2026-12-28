@@ -15,6 +15,8 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Changed
 
+- Queue jobs are told that Git is read-only for them. Testers and judges were
+  failing work for being uncommitted, which no job could avoid.
 - Queue jobs that ran without a tester and judge (the headless fallback) end in
   `needs_review`, not `done`. Breaking for scripts that read `~/pi-queue/done`.
 - The queue runs from `~/code/pi-legion-setup`, one job at a time, and follows

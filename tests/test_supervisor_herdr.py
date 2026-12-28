@@ -153,6 +153,7 @@ if mode == "--check":"""))
         for call, role in zip(prompts, panes):
             self.assertTrue(call[3].startswith(f"You are the {role} "))
             self.assertIn("Instructions: Show queue visibility.", call[3])
+            self.assertIn("never fail the work only because it is uncommitted", call[3])
             self.assertEqual(call[4:], ["--wait", "--until", "idle", "--until", "done"])
         self.assertNotIn("Terminal output from", prompts[0][3])
         for name in ("lead", "builder", "tester"):

@@ -187,6 +187,19 @@ if mode == "--check":"""))
         self.assertEqual((result["reason"], result["exitCode"], result["herdrAgent"]),
                          ("role_stopped", 124, "slow-judge-judge"))
 
+    def test_job_deadline_stops_pane_startup_without_fallback(self):
+        self.env["HERDR_TEST_MODE"] = "startup"
+        self.submit("slow-start", timeoutSec=2)
+        started = time.monotonic()
+        self.command("once")
+        self.assertLess(time.monotonic() - started, 30)
+        result, _ = self.result_and_log("failed", "slow-start")
+        self.assertEqual((result["reason"], result["exitCode"], result["model"]), ("role_stopped", 124, ""))
+        calls = self.herdr_calls()
+        self.assertEqual(len([c for c in calls if c[:2] == ["pane", "run"]]), 1)
+        self.assertFalse(any(c[:2] in (["pane", "split"], ["agent", "prompt"]) for c in calls))
+        self.assertEqual(calls[-1], ["pane", "close", "w3:p9"])
+
     def test_long_task_ids_keep_distinct_valid_agent_labels(self):
         labels = [agent_label(key, role[0]) for key in ("a" * 40, "a" * 39 + "b", "1-numeric")
                   for role in JOB_ROLES]

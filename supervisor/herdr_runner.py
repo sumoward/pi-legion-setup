@@ -145,11 +145,11 @@ class HerdrClient:
             raise
         return pane
 
-    def start_agent(self, label, pane, runner, cancelled):
+    def start_agent(self, label, pane, runner, cancelled, job_deadline):
         # Herdr's agent start would run the bare Pi binary, outside our sandbox.
         command = shlex.join(["/usr/bin/env", "HERDR_AGENT=pi", *runner])
         self._call("pane", "run", pane, command)
-        deadline = time.monotonic() + 60
+        deadline = min(time.monotonic() + 60, job_deadline)
         while not cancelled() and time.monotonic() < deadline:
             try:
                 agent = self._result("agent", "get", pane).get("agent", {})
@@ -164,7 +164,7 @@ class HerdrClient:
             if agent.get("agent_status") == "blocked":
                 break
             time.sleep(0.2)
-        if cancelled():
+        if cancelled() or time.monotonic() >= job_deadline:
             return False
         raise HerdrUnavailableError("sandboxed Pi did not become ready")
 

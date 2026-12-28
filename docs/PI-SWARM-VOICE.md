@@ -28,7 +28,7 @@ Brian (Web Speech / Win+H dictation / typed input)
 
 - **Two Dispatch Modes (Console Mode Switcher)**:
   - **Single Pane (`dispatch_task`)**: Sends a quick one-off prompt to `lead`, `worker1`, `worker2`, or `shell` (with optional `/model` switch) without resetting worktrees or other panes.
-  - **Swarm Task (`dispatch_swarm_task`)**: Initializes a local, zero-budget job with a checkpoint, one writable candidate worktree, and v3 state. Returns the next command for the operator; it does not dispatch stages or respawn panes. See [the structured handoff runbook](QUEUE-GATES.md).
+  - **Swarm Task (`dispatch_swarm_task`)**: Initializes a local, zero-budget job with a checkpoint, one writable candidate worktree, and v3 state. Returns the next command for the operator; it does not dispatch stages or respawn panes. Write `~/code/<repo>.plan.json` first ([plan gate](QUEUE-GATES.md#plan-gate)). See [the structured handoff runbook](QUEUE-GATES.md).
 - **5-Second-Glance Wall Visibility Banners**:
   - Per-pane **`BUSY` / `IDLE` / `ERROR` / `STALE`** badges, live context usage (`4.8%/262k`), parsed active model & cost, inference error snippet, `.swarm` assignment/branch/commit, Snapshot Age, and Last Output Change age.
   - **Red `CAPTURE STALE` banner** when snapshot age exceeds `max(120s, 2 × refresh)` or disconnected — never shows a false `BUSY` badge on stale data.

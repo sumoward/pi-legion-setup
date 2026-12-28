@@ -17,9 +17,11 @@ import tempfile
 if __package__:
     from .pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
                                 final_assistant_text, validate_approaches)
+    from .pi_plan_gate import format_plan
 else:
     from pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
                                final_assistant_text, validate_approaches)
+    from pi_plan_gate import format_plan
 
 
 OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell",
@@ -300,6 +302,8 @@ class Job:
             record = handoff(state["id"], stage, revision, owner, summary)
             log = logs / f"{state['id']}-{stage}-r{revision}.log"
             instructions = f"Task specification:\n{state['purpose']}\n\nStage assignment:\n{summary}"
+            if state.get("plan"):
+                instructions += "\n\n" + format_plan(state["plan"])
             record["logFile"] = str(log)
             stages[stage] = record
             state["status"] = "running"

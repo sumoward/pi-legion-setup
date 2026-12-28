@@ -57,6 +57,7 @@ fi
 install -m 0755 "$ROOT/wsl/pi-swarm.sh" "$HOME/pi-swarm.sh"
 install -m 0755 "$ROOT/wsl/pi-worktree.sh" "$HOME/pi-worktree.sh"
 install -Dm 0644 "$ROOT/wsl/pi_local.py" "$HOME/.local/share/pi-swarm/wsl/pi_local.py"
+install -Dm 0644 "$ROOT/wsl/pi_plan_gate.py" "$HOME/.local/share/pi-swarm/wsl/pi_plan_gate.py"
 install -Dm 0644 "$ROOT/wsl/pi_handoff.py" "$HOME/.local/share/pi-swarm/wsl/pi_handoff.py"
 install -Dm 0644 "$ROOT/wsl/pi_build_gate.py" "$HOME/.local/share/pi-swarm/wsl/pi_build_gate.py"
 install -Dm 0644 "$ROOT/wsl/pi_role_limits.mjs" "$HOME/.local/share/pi-swarm/wsl/pi_role_limits.mjs"

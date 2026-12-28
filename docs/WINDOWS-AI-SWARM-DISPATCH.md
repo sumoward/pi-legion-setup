@@ -46,11 +46,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm repos
 
 # 4. Initialize a free structured job (checkpoint, one writable worktree, v3 state)
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm job-init `
-  -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 `
+  -Repo "~/code/my-project" -TaskId "feat-cli" -Mode free -Budget 0 -Plan "~/code/plan.json" `
   -Purpose "Build CLI tool with unit tests and README"
 
 #    Alternatively, dispatch is shorthand for free, zero-budget initialization:
-# powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm dispatch ~/code/my-project feat-cli "Build CLI tool"
+# powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm dispatch ~/code/my-project feat-cli "Build CLI tool" -Plan "~/code/plan.json"
 
 # 5. Run headless stages; commit worker1's changes before freezing the candidate
 powershell -NoProfile -ExecutionPolicy Bypass -File $Swarm delegate -Role lead -TaskId "feat-cli" `

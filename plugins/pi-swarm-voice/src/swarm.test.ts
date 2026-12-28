@@ -11,7 +11,7 @@ test("initializes only a free structured job and provides the separate lead comm
   const repo = "abcdefghijklmnopqrstuvwxyz0123456789";
   const { taskId, init, next } = structuredSwarmCommands(repo, "Lead, plan. Worker one, build");
   expect(taskId).toBe("abcdefghijklmnopqrstuvwxyz01234");
-  expect(init).toBe(`~/pi-swarm.sh job-init "$HOME/code/${repo}" '${taskId}' free 0 'Lead, plan. Worker one, build'`);
+  expect(init).toBe(`~/pi-swarm.sh job-init --plan "$HOME/code/${repo}.plan.json" "$HOME/code/${repo}" '${taskId}' free 0 'Lead, plan. Worker one, build'`);
   expect(next).toBe(`~/pi-swarm.sh delegate lead 'plan' '${taskId}'`);
 });
 

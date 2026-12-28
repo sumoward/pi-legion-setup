@@ -3,13 +3,14 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from wsl.pi_plan_gate import PLAN_FIELDS, plan_gate_errors
+from wsl.pi_plan_gate import PLAN_FIELDS, format_plan, plan_gate_errors
 
 if __package__:
     from .test_supervisor import COMPLETE_PLAN, SupervisorFixture
@@ -94,6 +95,46 @@ class PlanGateUnitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("cannot read plan file", result.stderr)
 
+    def test_cli_accepts_a_bom_and_prints_the_validated_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan_file = Path(directory) / "plan.json"
+            plan_file.write_text(json.dumps(COMPLETE_PLAN), encoding="utf-8-sig")
+            result = subprocess.run([sys.executable, GATE, str(plan_file)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), COMPLETE_PLAN)
+
+    def test_shipped_examples_pass_the_gate(self):
+        plan = json.loads((ROOT / "supervisor" / "plan-example.json").read_text())
+        task = json.loads((ROOT / "supervisor" / "task-example.json").read_text())
+        self.assertEqual(plan_gate_errors(plan), [])
+        self.assertEqual(plan_gate_errors(task["plan"]), [])
+
+
+class InstallerPlanGateTest(unittest.TestCase):
+    """The installed copies must import without the source checkout."""
+
+    def install(self, files, entry_points):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in files:
+                target = Path(directory) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, target)
+            for name in entry_points:
+                result = subprocess.run([sys.executable, "-B", Path(directory) / name, "--help"],
+                                        cwd=directory, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((Path(directory) / "wsl" / "pi_plan_gate.py").is_file())
+
+    def test_windows_installer_deploys_every_import(self):
+        launcher = (ROOT / "scripts" / "04-tmux-launcher.ps1").read_text(encoding="utf-8-sig")
+        block = re.search(r"\$localFiles = @\((.*?)\)", launcher, re.S)[1]
+        self.install(re.findall(r'"([^"]+)"', block), ["supervisor/pi_supervisor.py", "wsl/pi_handoff.py"])
+
+    def test_linux_setup_deploys_every_import(self):
+        setup = (ROOT / "linux" / "setup.sh").read_text()
+        files = re.findall(r'(?m)^install -Dm 0644 "\$ROOT/([^"]+)"', setup)
+        self.install(files, ["wsl/pi_handoff.py"])
+
 
 class SupervisorPlanGateTest(SupervisorFixture, unittest.TestCase):
     def submit_raw(self, payload):
@@ -149,6 +190,17 @@ class SupervisorPlanGateTest(SupervisorFixture, unittest.TestCase):
         self.command("once")
         self.assertEqual(self.event_list(), [["drop", "start", "basalt"], ["drop", "end", "basalt"]])
         self.assertEqual(self.receipt("done", "drop")["plan"], COMPLETE_PLAN)
+
+    def test_the_plan_reaches_the_model_prompt(self):
+        prompt = self.root / "prompt.txt"
+        runner = self.root / "prompt-runner.py"
+        runner.write_text("import pathlib, sys\n"
+                          "if '--check' not in sys.argv:\n"
+                          f"    pathlib.Path({str(prompt)!r}).write_text(sys.stdin.read())\n")
+        self.env["PI_LOCAL_RUNNER"] = str(runner)
+        self.submit("prompted", prompt="Do the work")
+        self.command("once")
+        self.assertIn("Instructions: Do the work\n" + format_plan(COMPLETE_PLAN), prompt.read_text())
 
 
 class WallPlanGateTest(unittest.TestCase):
@@ -215,6 +267,23 @@ class WallPlanGateTest(unittest.TestCase):
                                 "free", "0", "Fixture")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.state("planned")["plan"], COMPLETE_PLAN)
+
+    def test_job_init_expands_a_home_relative_plan_path(self):
+        result = self.run_swarm("job-init", "--plan", "~/plan.json", str(self.repo), "tilde", "free", "0", "Fixture")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state("tilde")["plan"], COMPLETE_PLAN)
+
+    def test_the_plan_reaches_the_stage_prompt(self):
+        prompt = self.home / "prompt.txt"
+        self.runner.write_text("import pathlib, sys\n"
+                               "if '--check' not in sys.argv:\n"
+                               f"    pathlib.Path({str(prompt)!r}).write_text(sys.stdin.read())\n")
+        init = self.run_swarm("job-init", "--plan", str(self.plan_file), str(self.repo), "staged",
+                              "free", "0", "Fixture")
+        self.assertEqual(init.returncode, 0, init.stdout + init.stderr)
+        result = self.run_swarm("delegate", "lead", "Plan it", "staged")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Stage assignment:\nPlan it\n\n" + format_plan(COMPLETE_PLAN), prompt.read_text())
 
     def test_dispatch_requires_and_forwards_the_plan(self):
         refused = self.run_swarm("dispatch", str(self.repo), "dispatched")

@@ -33,7 +33,7 @@ The Windows wrapper exposes interactive wall commands and structured job initial
 .\scripts\swarm.ps1 repos
 
 # Initialize a $0 structured job without respawning the wall
-.\scripts\swarm.ps1 job-init -Repo "~/code/my-repo" -TaskId "task-01" -Mode free -Budget 0 -Purpose "Implement feature X"
+.\scripts\swarm.ps1 job-init -Repo "~/code/my-repo" -TaskId "task-01" -Mode free -Budget 0 -Plan "~/code/plan.json" -Purpose "Implement feature X"
 ```
 
 Continue in WSL as the operator, using the structured stages in the [[End-to-End Walkthrough|End-to-End-Walkthrough]]. Initialization does not start planning or replace the review and test gates. The new dispatch behavior is mock-tested only.
@@ -48,7 +48,7 @@ A self-hosted GitHub Actions runner (`legion-wsl`) running inside WSL2 pulls job
 
 ## 4. Background Queue & Headless Supervisor
 
-`~/pi-supervisor.sh` claims queued JSON tasks with on-disk worker leases, runs them headlessly in isolated worktrees, and refills slots as workers finish. Submit from WSL with `~/pi-supervisor.sh submit < task.json` or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt` and the task arguments. An unavailable profile stays queued as `profile_unavailable`.
+`~/pi-supervisor.sh` claims queued JSON tasks with on-disk worker leases, runs them headlessly in isolated worktrees, and refills slots as workers finish. Submit from WSL with `~/pi-supervisor.sh submit < task.json` or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt -Plan plan.json` and the task arguments. An unavailable profile stays queued as `profile_unavailable`.
 
 - The queue owner can `pause`, `drain`, `cancel`, or `resume` with a reason. Pause and drain stop new claims, not submissions. Drain waits for existing jobs and stays paused. Cancel only affects the targeted queue job; it leaves unrelated panes, worktrees and logs alone.
 - Only a classified pre-delivery transport failure retries, only for `"idempotent": true`, with at most two retries (2s, then 4s). Verification failures, timeouts and ambiguous outcomes do not retry automatically. Check `status`, `report`, and the preserved attempt receipts.

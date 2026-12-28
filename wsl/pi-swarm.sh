@@ -804,11 +804,7 @@ case "$cmd" in
       echo "[ERROR] plan gate: job-init requires --plan <plan-json> stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions." >&2
       exit 1
     fi
-    if ! plan_errors="$(python3 "$PLAN_GATE" "$plan_file" 2>&1)"; then
-      echo "[ERROR] $plan_errors" >&2
-      exit 1
-    fi
-    plan_json="$(cat "$plan_file")"
+    plan_json="$(python3 "$PLAN_GATE" "${plan_file/#\~/$HOME}")" || exit 1
 
     exec 9>"$SWARM_DIR/${task_id}.lock"
     flock -x 9

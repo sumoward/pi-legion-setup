@@ -1,0 +1,9 @@
+{
+  "why": "Confirm that structured handoffs produce a reviewable candidate",
+  "how": "Add one marker file in the worker1 worktree and check its exact content",
+  "successCriteria": ["marker.txt contains legion-ok followed by a newline"],
+  "nonGoals": ["Merging, pushing or changing any other file"],
+  "inputs": ["The disposable fixture repository"],
+  "stopConditions": ["The worktree already contains marker.txt"],
+  "assumptions": ["The selected local profile is ready"]
+}

@@ -1517,7 +1517,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "dispatch_swarm_task",
       title: "Initialize Structured Swarm Task",
       description:
-        "Initialize a local $0 structured Swarm task. The operator starts planning from WSL using the returned command. Does not change panes, merge, or push.",
+        "Initialize a local $0 structured Swarm task. Requires a plan file at ~/code/<repo>.plan.json (plan gate). The operator starts planning from WSL using the returned command. Does not change panes, merge, or push.",
       inputSchema: {
         type: "object",
         required: ["spec"],
@@ -1688,7 +1688,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 export function structuredSwarmCommands(repoSlug: string, spec: string) {
   const taskId = sanitizeSlug(repoSlug.slice(0, 31));
-  const init = `~/pi-swarm.sh job-init "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} free 0 ${bashSingleQuote(spec)}`;
+  const init = `~/pi-swarm.sh job-init --plan "$HOME/code/${repoSlug}.plan.json" "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} free 0 ${bashSingleQuote(spec)}`;
   const lead = parseSwarmClauses(spec).lead || "Plan implementation and tests";
   const next = `~/pi-swarm.sh delegate lead ${bashSingleQuote(lead)} ${bashSingleQuote(taskId)}`;
   return { taskId, init, next };

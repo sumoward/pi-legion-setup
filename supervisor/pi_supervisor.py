@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError, worker_label
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
-from wsl.pi_plan_gate import gate_message, plan_gate_errors
+from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
 
 
 HOME = Path.home()
@@ -551,13 +551,6 @@ class Queue:
                 self.report(path.stem, "rejected",
                             f"invalid_payload: malformed pending entry preserved as {rejected.name} ({type(error).__name__})")
                 continue
-            errors = plan_gate_errors(task.get("plan"))
-            if errors:
-                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
-                path.rename(rejected)
-                self.report(path.stem, "rejected",
-                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
-                continue
             pending.setdefault(key, []).append((path, task))
         for key, entries in pending.items():
             if any(next(self.matching_paths(state, key), None) for state in STATES[1:5]):
@@ -579,6 +572,13 @@ class Queue:
                 if copy_path != path:
                     self.archive_duplicate(copy_path)
             if task.get("cancel"):
+                continue
+            errors = plan_gate_errors(task.get("plan"))
+            if errors:
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(key, "rejected",
+                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
                 continue
             due = task.get("_notBefore", 0)
             if due > time.time():
@@ -782,6 +782,7 @@ class Queue:
         body = task.get("prompt") or task.get("purpose") or task.get("title") or "Queued task"
         prompt = f"Task ID: {key}\nInstructions: {body}\n"
         prompt += "".join(f"- {item}\n" for item in criteria)
+        prompt += format_plan(task.get("plan"))
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
                    "secrets. Report changes and test receipts for the operator to commit and review.\n")
         args = runner + ["--headless"]

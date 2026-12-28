@@ -1,43 +1,48 @@
-"""Plan gate: a job must state why, how, success, non-goals, inputs, stops and assumptions.
+"""Plan gate: no job is dispatched until it states how, why and the sharpened task.
 
-Shared by the supervisor queue (submit and claim) and the structured job wall
-(job-init and dispatch) so no job is dispatched without a complete recorded plan.
+A plan carries the rationale (why), the approach (how), what a passing run
+looks like (successCriteria), what is out of scope (nonGoals), what the work
+reads (inputs), when to stop (stopConditions) and what is taken as given
+(assumptions). The gate checks that every field is stated; it cannot judge
+whether the plan is good.
+
+Used by the queue supervisor (`supervisor/pi_supervisor.py`) and the
+structured job wall (`wsl/pi-swarm.sh job-init`), which also put the plan in
+the model's prompt.
 """
 
 import json
 import sys
 
 
-# Required plan fields and what each must hold, in reporting order.
+# field -> True for a list of nonempty strings, False for a nonempty string
 PLAN_FIELDS = {
-    "why": "a nonempty string stating why the job exists",
-    "how": "a nonempty string stating how the work will be done",
-    "successCriteria": "a nonempty list of testable success criteria",
-    "nonGoals": "a nonempty list of things the job will not do",
-    "inputs": "a nonempty list of inputs the job needs",
-    "stopConditions": "a nonempty list of conditions that stop the job",
-    "assumptions": "a nonempty list of recorded assumptions",
+    "why": False,
+    "how": False,
+    "successCriteria": True,
+    "nonGoals": True,
+    "inputs": True,
+    "stopConditions": True,
+    "assumptions": True,
 }
 
 
-def _text(value):
+def _is_text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def _items(value):
-    return isinstance(value, list) and bool(value) and all(_text(item) for item in value)
-
-
 def plan_gate_errors(plan):
-    """Return a clear message for every required plan field missing or malformed."""
+    """Return a list naming every missing or malformed plan field (empty = pass)."""
     if not isinstance(plan, dict):
-        return ["plan must be an object with: " + ", ".join(PLAN_FIELDS)]
+        return ["plan is missing: provide a JSON object with " + ", ".join(PLAN_FIELDS)]
     errors = []
-    for name, requirement in PLAN_FIELDS.items():
+    for name, is_list in PLAN_FIELDS.items():
         value = plan.get(name)
-        kind = _text if name in ("why", "how") else _items
-        if not kind(value):
-            errors.append(f"plan.{name} requires {requirement}")
+        if is_list:
+            if not isinstance(value, list) or not value or not all(_is_text(item) for item in value):
+                errors.append(f"plan.{name} must be a nonempty array of nonempty strings")
+        elif not _is_text(value):
+            errors.append(f"plan.{name} must be a nonempty string")
     return errors
 
 
@@ -45,23 +50,42 @@ def gate_message(errors):
     return "plan gate rejected job: " + "; ".join(errors)
 
 
-def main(argv):
-    if len(argv) != 2:
+def format_plan(plan):
+    """Render a plan for a model prompt; empty for jobs that predate the gate."""
+    if not isinstance(plan, dict):
+        return ""
+    lines = ["Plan:"]
+    for name, is_list in PLAN_FIELDS.items():
+        value = plan.get(name)
+        if not value:
+            continue
+        if is_list:
+            lines.append(f"{name}:")
+            lines += [f"- {item}" for item in value]
+        else:
+            lines.append(f"{name}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    """Validate a plan file and print the validated JSON."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
         print("usage: pi_plan_gate.py <plan-json-file>", file=sys.stderr)
         return 2
     try:
-        with open(argv[1], encoding="utf-8") as plan_file:
-            plan = json.load(plan_file)
-    except (OSError, ValueError) as exc:
-        print(f"plan gate: cannot read plan file {argv[1]!r}: {exc}", file=sys.stderr)
+        with open(args[0], encoding="utf-8-sig") as handle:
+            plan = json.load(handle)
+    except (OSError, ValueError) as error:
+        print(f"plan gate: cannot read plan file {args[0]}: {error}", file=sys.stderr)
         return 2
     errors = plan_gate_errors(plan)
     if errors:
         print(gate_message(errors), file=sys.stderr)
         return 1
-    print("plan gate: plan is complete")
+    print(json.dumps(plan))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main())

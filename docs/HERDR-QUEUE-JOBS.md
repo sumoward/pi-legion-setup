@@ -126,7 +126,8 @@ replacement is needed.
    python3 - "$key" "$PWD" "$profile" <<'PY' | PI_QUEUE_DIR="$smoke_queue" ~/pi-supervisor.sh submit
    import json, sys
    key, repo, profile = sys.argv[1:]
-   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=180,
+   plan = dict(why="smoke test", how="one turn", **{k: ["none"] for k in ("successCriteria", "nonGoals", "inputs", "stopConditions", "assumptions")})
+   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=180, plan=plan,
                   prompt="Run sleep 20 with the bash tool, then report HERDR_QUEUE_OK. Do not edit files."), sys.stdout)
    PY
    PI_MAX_PARALLEL=1 PI_QUEUE_DIR="$smoke_queue" PI_LOG_DIR="$stage/herdr-logs" \
@@ -167,7 +168,8 @@ replacement is needed.
      python3 - "$fallback" "$PWD" "$profile" <<'PY' | ~/pi-supervisor.sh submit
    import json, sys
    key, repo, profile = sys.argv[1:]
-   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=180,
+   plan = dict(why="smoke test", how="one turn", **{k: ["none"] for k in ("successCriteria", "nonGoals", "inputs", "stopConditions", "assumptions")})
+   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=180, plan=plan,
                   prompt="Report HEADLESS_QUEUE_OK. Do not edit files."), sys.stdout)
    PY
      ~/pi-supervisor.sh once --sync

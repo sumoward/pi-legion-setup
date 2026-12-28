@@ -395,14 +395,14 @@ function updateParserPreview(): void {
     const repoInput = (($("swarmRepoInput") as HTMLInputElement)?.value || "").trim() || "<auto-slug>";
 
     if (!input.trim()) {
-      preview.innerHTML = `<span class="muted">Initializes a local job in <code>~/code/${escapeHtml(repoInput)}</code>. Start planning from WSL.</span>`;
+      preview.innerHTML = `<span class="muted">Initializes a local job in <code>~/code/${escapeHtml(repoInput)}</code>. Write <code>~/code/${escapeHtml(repoInput)}.plan.json</code> first; start planning from WSL.</span>`;
       $("destructiveGuard").style.display = "none";
       pendingDestructiveConfirm = false;
     } else {
       preview.innerHTML = `
         <span class="pill pill-role-lead">SWARM</span>
         <span class="badge badge-ok">LOCAL $0.00</span>
-        <span class="muted">Initialize only &rarr; <code>~/code/${escapeHtml(repoInput)}</code></span>
+        <span class="muted">Initialize only &rarr; <code>~/code/${escapeHtml(repoInput)}</code> with plan <code>~/code/${escapeHtml(repoInput)}.plan.json</code></span>
         <span class="preview-task">${escapeHtml(input.slice(0, 140))}</span>
       `;
       const destructive = hasDestructiveVerb(input);
@@ -418,7 +418,7 @@ function updateParserPreview(): void {
     const s = snap?.settings;
     const distro = s?.wslDistro || "Ubuntu";
     const safeSpec = `'${(input.trim() || "<spec>").replace(/'/g, "'\\''")}'`;
-    const tmux = `~/pi-swarm.sh job-init "$HOME/code/${repoInput}" "${repoInput}" free 0 ${safeSpec}`;
+    const tmux = `~/pi-swarm.sh job-init --plan "$HOME/code/${repoInput}.plan.json" "$HOME/code/${repoInput}" "${repoInput}" free 0 ${safeSpec}`;
     const ps =
       s?.mode === "ssh-tailscale"
         ? `ssh ${s.wslUser}@${s.sshHost} 'bash -lc ${tmux.replace(/'/g, "''")}'`

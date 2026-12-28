@@ -10,7 +10,7 @@
 .EXAMPLE
     .\scripts\swarm.ps1 status
     .\scripts\swarm.ps1 start
-    .\scripts\swarm.ps1 dispatch -Repo "~/code/my-app" -TaskId "task-01" -Plan "~/code/plan-task-01.json" "Implement feature X"
+    .\scripts\swarm.ps1 dispatch ~/code/my-app task-01 "Implement feature X" -Plan "~/code/plan-task-01.json"
     .\scripts\swarm.ps1 job-init -Repo "~/code/my-app" -TaskId "task-01" -Mode free -Budget 0 -Plan "~/code/plan-task-01.json" -Purpose "Build CLI and unit tests"
     .\scripts\swarm.ps1 delegate -Role worker1 -Prompt "Build CLI and tests in wt1" -TaskId "task-01"
     .\scripts\swarm.ps1 job-done -TaskId "task-01" -Purpose "All tests pass; ready for Brian to merge"
@@ -347,7 +347,7 @@ echo "[OK] Sent prompt to pi:`$WIN_NAME"
         if (-not $Plan) {
             throw "queue requires -Plan <plan-json> (Windows path) stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions."
         }
-        $planObj = Get-Content -Path $Plan -Raw | ConvertFrom-Json
+        $planObj = Get-Content -Path $Plan -Raw -Encoding UTF8 | ConvertFrom-Json
         $payloadObj = [ordered]@{
             id                 = $effTask
             repo               = $effRepo

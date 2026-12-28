@@ -244,6 +244,35 @@ f.check("repeated tool failure");
                               "--tmpfs", "/workspace/.ssh",
                               "--ro-bind", "/private/empty-mask", "/workspace/server.pem"])
 
+    def test_workspace_mask_args_mask_nested_secrets_but_not_source_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            for name in ("app/config/.env", "app/deploy/server.key", "app/credentials.json",
+                         "app/secret_scan.py", "app/credentials.ts", "app/.env.example",
+                         "app/node_modules/pkg/test.pem", "app/.aws/config", ".venv/lib/cacert.pem"):
+                path = workspace / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+            (workspace / "app/link.pem").symlink_to("credentials.json")
+            masks = pi_local.workspace_mask_args(workspace, "/mask")
+            self.assertEqual({arg for arg in masks if arg.startswith("/workspace")},
+                             {"/workspace/app/config/.env", "/workspace/app/deploy/server.key",
+                              "/workspace/app/credentials.json", "/workspace/app/.aws"})
+            self.assertEqual(masks[masks.index("/workspace/app/.aws") - 1], "--tmpfs")
+
+    def test_job_cannot_replace_the_git_entry_the_host_trusts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / ".git").write_text("gitdir: /elsewhere\n")
+            def build(**options):
+                return pi_local.sandbox("bwrap", "/pi", "/node", tree, "/bridge", "/config", "basalt",
+                                        False, **options)
+            argv = build()
+            at = argv.index("/workspace/.git")
+            self.assertEqual(argv[at - 2:at + 1], ["--ro-bind", str(tree / ".git"), "/workspace/.git"])
+            self.assertGreater(at, argv.index("/workspace"))
+            self.assertNotIn("/workspace/.git", build(lead_strict=True))  # already read-only
+
     def test_workspace_mask_args_match_sandbox_policy_classifier(self):
         # Allowed env templates and lookalikes stay visible; every policy-
         # denied top-level name is masked, case-insensitively.

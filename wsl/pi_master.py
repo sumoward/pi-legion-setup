@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wsl.pi_git_guard import check as check_worktree
 from wsl.pi_plan_gate import gate_message, plan_gate_errors
 
 HOME = Path.home()
@@ -71,6 +72,11 @@ class Master:
     def commit_candidate(self):
         """Perform the operator commit of the built candidate on the worker branch."""
         tree = self.state()["worktrees"]["worker1"]
+        try:
+            check_worktree(tree)
+        except (OSError, ValueError) as exc:
+            self.phase("commit", "failed", 1, str(exc))
+            return 1
         status = subprocess.run(["git", "-C", tree, "status", "--porcelain"],
                                 capture_output=True, text=True)
         if status.returncode != 0:

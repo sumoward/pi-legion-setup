@@ -1,7 +1,17 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const stdout = vi.hoisted(() => [] as string[]);
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    writeFileSync: (file: any, data: any, options?: any) =>
+      file === 1 ? void stdout.push(data) : fs.writeFileSync(file, data, options),
+  };
+});
 
 const dir = mkdtempSync(join(tmpdir(), "pi-route-"));
 const ssh = join(dir, "ssh");
@@ -11,7 +21,7 @@ function fakeSsh(body: string) {
   chmodSync(ssh, 0o755);
 }
 
-async function load() {
+async function load(hasUI = true) {
   process.env.PI_SSH_BIN = ssh;
   const sent: string[] = [];
   let onInput: any;
@@ -20,7 +30,7 @@ async function load() {
     on: (_name: string, handler: any) => (onInput = handler),
     sendMessage: (message: any) => sent.push(message.content),
   });
-  const ctx = { hasUI: true, ui: { setStatus() {}, notify() {} } };
+  const ctx = { hasUI, ui: { setStatus() {}, notify() {} } };
   return { sent, input: (text: string, extra = {}) => onInput({ text, source: "interactive", ...extra }, ctx) };
 }
 
@@ -35,6 +45,14 @@ describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", (
     expect(readFileSync(join(dir, "stdin"), "utf8")).toBe(prompt);
     expect(readFileSync(join(dir, "args"), "utf8")).not.toContain("rm -rf");
     expect(sent).toEqual([`> ${prompt}\n\n[handled by: Pi Swarm lead in Herdr, basalt/qwen4]\nhi`]);
+  });
+
+  it("writes the answer to stdout in print mode", async () => {
+    fakeSsh("echo '[handled by: x]'; echo hi");
+    const { sent, input } = await load(false);
+    await input("x");
+    expect(stdout).toEqual(["[handled by: x]\nhi\n"]);
+    expect(sent).toEqual([]);
   });
 
   it("shows a labelled fallback answer even when the remote exits non-zero", async () => {

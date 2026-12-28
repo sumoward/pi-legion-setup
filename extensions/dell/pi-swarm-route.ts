@@ -1,6 +1,7 @@
 // Dell-side Pi extension: send each typed prompt to wsl/pi_ask.py on the Legion
 // over SSH and show its labelled answer. Slash and ! commands stay local.
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 
 const HOST = process.env.PI_LEGION_SSH || "sumow@gaming-1";
 const REMOTE = process.env.PI_LEGION_ASK || "python3 ~/code/pi-legion-setup/wsl/pi_ask.py";
@@ -23,6 +24,9 @@ export function askLegion(text: string): Promise<string> {
   });
 }
 
+// Pi redirects console.log to stderr outside the TUI.
+const print = (text: string) => writeFileSync(1, `${text}\n`);
+
 export default function (pi: any) {
   pi.on("input", async (event: any, ctx: any) => {
     const text = event.text.trim();
@@ -32,7 +36,7 @@ export default function (pi: any) {
     if (event.images?.length) {
       const note = "[not handled: images cannot be sent to the Legion; remove them and resend]";
       if (ctx.hasUI) ctx.ui.notify(note, "error");
-      else console.log(note);
+      else print(note);
       return { action: "handled" };
     }
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", "asking the Legion swarm…");
@@ -41,7 +45,7 @@ export default function (pi: any) {
       ctx.ui.setStatus("pi-swarm", undefined);
       pi.sendMessage({ customType: "pi-swarm", content: `> ${text}\n\n${answer}`, display: true });
     } else {
-      console.log(answer);
+      print(answer);
     }
     return { action: "handled" };
   });

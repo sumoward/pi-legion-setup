@@ -17,6 +17,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wsl.pi_plan_gate import gate_message, plan_gate_errors
+
 HOME = Path.home()
 SCRIPT = Path(__file__).resolve().parent / "pi-swarm.sh"
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,30}")
@@ -141,6 +144,15 @@ def validate(args):
     if (not isinstance(test_argv, list) or not test_argv
             or not all(isinstance(arg, str) and arg for arg in test_argv)):
         raise ValueError("--test-argv must be a nonempty JSON array of nonempty strings")
+    if not args.plan:
+        raise ValueError("sharpening requires --plan <plan-json>")
+    try:
+        plan = json.loads(Path(args.plan).expanduser().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read plan file {args.plan}: {exc}") from None
+    errors = plan_gate_errors(plan)
+    if errors:
+        raise ValueError(gate_message(errors))
     return purpose, criteria, test_argv
 
 
@@ -153,6 +165,7 @@ def main(argv=None):
                         help="acceptance criterion; repeatable, at least one required")
     parser.add_argument("--test-argv", required=True, metavar="JSON",
                         help="the operator test command as a JSON string array")
+    parser.add_argument("--plan", metavar="PATH", help="plan JSON required by the plan gate")
     args = parser.parse_args(argv)
     try:
         purpose, criteria, test_argv = validate(args)
@@ -168,8 +181,8 @@ def main(argv=None):
     master.phase("intake", "passed", 0, f"request accepted for {args.task_id}")
     master.phase("sharpen", "passed", 0, f"{len(criteria)} acceptance criteria")
     steps = [
-        lambda: master.stage("init", ["job-init", str(repo), args.task_id, "free", "0", brief],
-                             "job initialized"),
+        lambda: master.stage("init", ["job-init", "--plan", args.plan, str(repo), args.task_id,
+                                      "free", "0", brief], "job initialized"),
         lambda: master.stage("plan", ["delegate", "lead",
                                       f"Plan {args.task_id} against the acceptance criteria",
                                       args.task_id]),

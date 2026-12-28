@@ -17,7 +17,7 @@ Work merged after the v0.1.0 cut belongs here.
   `swarm job correct` / `swarm job guards`.
 - Plan gate: queue jobs, `job-init` and `dispatch` need a plan (why, how,
   successCriteria, nonGoals, inputs, stopConditions, assumptions) and the
-  plan is put in the model prompt. Breaking: planless jobs are refused.
+  plan is put in the model prompt. Breaking: planless jobs are refused, and `swarm job master` now needs `--plan`.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

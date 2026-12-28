@@ -15,9 +15,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import swarm_cli
+from wsl import pi_master
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,6 +194,18 @@ class MasterRefusalTest(MasterFixture):
         self.assertIn("task id", (result.stdout + result.stderr).lower())
         self.assert_no_job_state()
 
+    def test_option_like_and_consecutive_dot_task_ids_are_refused(self):
+        for task in ("--fresh", "-demo", "a..b"):
+            with self.subTest(task=task):
+                result = self.master(argv=["--purpose", "Deliver", "--criterion", "ok",
+                                           "--test-argv", json.dumps(TEST_ARGV),
+                                           "--", str(self.repo), task])
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("invalid task id", result.stderr)
+                self.assertFalse((self.state_path.parent / f"{task}.json").exists())
+                self.assertFalse(self.reports.exists())
+                self.assertFalse(self.ledger.exists())
+
     def test_existing_task_is_refused_without_a_side_channel(self):
         subprocess.run(["bash", ROOT / "wsl/pi-swarm.sh", "job-init", str(self.repo), TASK,
                         "free", "0", "Pre-existing job"],
@@ -209,13 +222,43 @@ class MasterRefusalTest(MasterFixture):
     def test_rerunning_master_on_a_completed_job_is_refused(self):
         self.assertEqual(self.master().returncode, 0)
         before = self.state()
+        report = self.report_text()
+        ledger = self.ledger.read_bytes()
         result = self.master()
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Swarm master: task already exists; use job-revise.", result.stderr)
         self.assertEqual(self.state()["handoffs"], before["handoffs"])
         self.assertEqual(self.state()["merge_approved"], False)
+        self.assertEqual(self.report_text(), report)
+        self.assertEqual(self.ledger.read_bytes(), ledger)
 
 
 class MasterGateTest(MasterFixture):
+    def test_git_status_failure_is_logged_and_reported_before_freeze(self):
+        run = subprocess.run
+
+        def fail_status(cmd, **kwargs):
+            if cmd[0] == "git" and cmd[-2:] == ["status", "--porcelain"]:
+                return subprocess.CompletedProcess(cmd, 128, "", "status | failed\n")
+            return run(cmd, **kwargs)
+
+        with patch.dict(os.environ, self.env), patch.object(subprocess, "run", side_effect=fail_status):
+            rc = pi_master.main([str(self.repo), TASK, "--purpose", "Deliver", "--criterion", "ok",
+                                 "--test-argv", json.dumps(TEST_ARGV)])
+        self.assertEqual(rc, 128)
+        self.assertIsNone(self.state()["candidate"])
+        commit = self.ledger_rows()[-1]
+        self.assertEqual((commit["event"], commit["status"], commit["exitCode"], commit["reason"]),
+                         ("master_commit", "failed", 128, "status | failed"))
+        self.assertIn(r"| commit | failed | 128 | status \| failed |", self.report_text())
+
+    def test_report_keeps_multiline_reasons_in_one_table_row(self):
+        with patch.dict(os.environ, self.env):
+            master = pi_master.Master(TASK)
+            master.phase("commit", "failed", 1, "first\r\nsecond\rthird\nfourth")
+            master.write_report(self.repo, "Deliver", failed="commit")
+        self.assertIn("| commit | failed | 1 | first second third fourth |", self.report_text())
+
     def test_failed_plan_stops_master_before_dispatch(self):
         result = self.master(env={"STOP": "76"})
         self.assertNotEqual(result.returncode, 0)

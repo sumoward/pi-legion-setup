@@ -19,7 +19,7 @@ import sys
 
 HOME = Path.home()
 SCRIPT = Path(__file__).resolve().parent / "pi-swarm.sh"
-TASK_ID = re.compile(r"[a-z0-9._-]{1,31}")
+TASK_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,30}")
 
 
 def now():
@@ -68,9 +68,12 @@ class Master:
     def commit_candidate(self):
         """Perform the operator commit of the built candidate on the worker branch."""
         tree = self.state()["worktrees"]["worker1"]
-        dirty = subprocess.run(["git", "-C", tree, "status", "--porcelain"],
-                               capture_output=True, text=True, check=True).stdout.strip()
-        if not dirty:
+        status = subprocess.run(["git", "-C", tree, "status", "--porcelain"],
+                                capture_output=True, text=True)
+        if status.returncode != 0:
+            self.phase("commit", "failed", status.returncode, last_line(status.stdout + status.stderr))
+            return status.returncode
+        if not status.stdout.strip():
             self.phase("commit", "failed", 1, "build produced no changes to commit")
             return 1
         add = subprocess.run(["git", "-C", tree, "add", "-A"], capture_output=True, text=True)
@@ -105,8 +108,10 @@ class Master:
                       f"- Base: {candidate.get('base', '?')}", ""]
         lines += ["## Sharpened brief", "", brief, "", "## Phases", "",
                   "| Phase | Status | Exit | Reason |", "|---|---|---|---|"]
-        lines += [f"| {row['event'][len('master_'):]} | {row['status']} | {row['exitCode']} "
-                  f"| {row['reason']} |" for row in self.phases]
+        for row in self.phases:
+            reason = re.sub(r"[\r\n]+", " ", row["reason"]).replace("\\", "\\\\").replace("|", r"\|")
+            lines += [f"| {row['event'][len('master_'):]} | {row['status']} | {row['exitCode']} "
+                      f"| {reason} |"]
         lines += ["", f"Stage logs: {self.logs}", "",
                   "Merge: NOT performed by the master command. Human gate: review the receipts, "
                   f"then run `swarm job approve-merge {self.task}` at a human terminal.", ""]
@@ -119,8 +124,9 @@ def validate(args):
     if os.environ.get("PI_ROLE"):
         raise ValueError("the master command is operator-only")
     task = args.task_id
-    if not TASK_ID.fullmatch(task) or task in {".", ".."}:
-        raise ValueError(f"invalid task id: {task!r} (expected [a-z0-9._-], 1-31 chars)")
+    if not TASK_ID.fullmatch(task) or ".." in task:
+        raise ValueError(f"invalid task id: {task!r} (expected 1-31 chars from [a-z0-9._-], "
+                         "starting with [a-z0-9] and without '..')")
     purpose = args.purpose.strip()
     if not purpose:
         raise ValueError("a nonempty --purpose is required")
@@ -153,6 +159,9 @@ def main(argv=None):
         print(f"Swarm master: {exc}", file=sys.stderr)
         return 2
     master = Master(args.task_id)
+    if master.state_path.exists():
+        print("Swarm master: task already exists; use job-revise.", file=sys.stderr)
+        return 1
     brief = "\n".join([purpose, "", "Acceptance criteria:"] + [f"- {item}" for item in criteria])
     repo = Path(args.repo).expanduser()
     master.phase("intake", "passed", 0, f"request accepted for {args.task_id}")

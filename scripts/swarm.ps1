@@ -10,8 +10,8 @@
 .EXAMPLE
     .\scripts\swarm.ps1 status
     .\scripts\swarm.ps1 start
-    .\scripts\swarm.ps1 dispatch ~/code/my-app task-01 "Implement feature X"
-    .\scripts\swarm.ps1 job-init -Repo "~/code/my-app" -TaskId "task-01" -Mode free -Budget 0 -Purpose "Build CLI and unit tests"
+    .\scripts\swarm.ps1 dispatch -Repo "~/code/my-app" -TaskId "task-01" -Plan "~/code/plan-task-01.json" "Implement feature X"
+    .\scripts\swarm.ps1 job-init -Repo "~/code/my-app" -TaskId "task-01" -Mode free -Budget 0 -Plan "~/code/plan-task-01.json" -Purpose "Build CLI and unit tests"
     .\scripts\swarm.ps1 delegate -Role worker1 -Prompt "Build CLI and tests in wt1" -TaskId "task-01"
     .\scripts\swarm.ps1 job-done -TaskId "task-01" -Purpose "All tests pass; ready for Brian to merge"
     .\scripts\swarm.ps1 approve-merge -TaskId "task-01" -Cleanup
@@ -59,7 +59,10 @@ param(
     [switch]$Fresh,
     [switch]$Cleanup,
     [int]$Lines = 60,
-    [string]$Distro = ""
+    [string]$Distro = "",
+    # Plan JSON file for the plan gate. For dispatch/job-init the path must be
+    # visible inside WSL (e.g. ~/code/plan.json); for queue it is read on Windows.
+    [string]$Plan = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -149,14 +152,18 @@ PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh start "`$REPO" $qTask && ~/pi-swarm
         if (-not $effRepo -or -not $effTask) {
             throw "dispatch requires -Repo (e.g. ~/code/my-app) and -TaskId."
         }
+        if (-not $Plan) {
+            throw "dispatch requires -Plan <plan-json> (WSL-visible path) stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions."
+        }
         $qRepo    = ConvertTo-BashSingleQuoted $effRepo
         $qTask    = ConvertTo-BashSingleQuoted $effTask
         $qPurpose = ConvertTo-BashSingleQuoted $effPurpose
+        $qPlan    = ConvertTo-BashSingleQuoted $Plan
         $script = @"
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh dispatch "`$REPO" $qTask $qPurpose
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh dispatch --plan $qPlan "`$REPO" $qTask $qPurpose
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script
     }
@@ -170,17 +177,21 @@ PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh dispatch "`$REPO" $qTask $qPurpose
         if (-not $effRepo -or -not $effTask) {
             throw "job-init requires -Repo (e.g. ~/code/my-app) and -TaskId."
         }
+        if (-not $Plan) {
+            throw "job-init requires -Plan <plan-json> (WSL-visible path) stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions."
+        }
         $qRepo    = ConvertTo-BashSingleQuoted $effRepo
         $qTask    = ConvertTo-BashSingleQuoted $effTask
         $qMode    = ConvertTo-BashSingleQuoted $effMode
         $qBudget  = ConvertTo-BashSingleQuoted $effBudget
         $qPurpose = ConvertTo-BashSingleQuoted $effPurpose
+        $qPlan    = ConvertTo-BashSingleQuoted $Plan
         $freshArg = if ($Fresh) { "--fresh " } else { "" }
         $script = @"
 set -euo pipefail
 REPO=$qRepo
 REPO="`${REPO/#\~/\$HOME}"
-PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh job-init ${freshArg}"`$REPO" $qTask $qMode $qBudget $qPurpose
+PI_LOCAL_PROFILE=$LocalProfile ~/pi-swarm.sh job-init ${freshArg}--plan $qPlan "`$REPO" $qTask $qMode $qBudget $qPurpose
 "@
         Invoke-WslBash -Distro $Distro -LoginShell -Script $script
     }
@@ -333,6 +344,10 @@ echo "[OK] Sent prompt to pi:`$WIN_NAME"
         if ($Model) {
             throw "queue requires -LocalProfile basalt or ollama, not -Model."
         }
+        if (-not $Plan) {
+            throw "queue requires -Plan <plan-json> (Windows path) stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions."
+        }
+        $planObj = Get-Content -Path $Plan -Raw | ConvertFrom-Json
         $payloadObj = [ordered]@{
             id                 = $effTask
             repo               = $effRepo
@@ -345,6 +360,7 @@ echo "[OK] Sent prompt to pi:`$WIN_NAME"
             acceptanceCriteria = @($AcceptanceCriteria)
             createdAt          = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         }
+        $payloadObj.plan = $planObj
         $payload = $payloadObj | ConvertTo-Json -Depth 5
         $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($payload -replace "`r`n", "`n") + "`n"))
         $script = @"

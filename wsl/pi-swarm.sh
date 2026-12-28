@@ -26,6 +26,10 @@ HANDOFF="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_handoff.py"
 if [[ ! -f "$HANDOFF" ]]; then
   HANDOFF="$HOME/.local/share/pi-swarm/wsl/pi_handoff.py"
 fi
+PLAN_GATE="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pi_plan_gate.py"
+if [[ ! -f "$PLAN_GATE" ]]; then
+  PLAN_GATE="$HOME/.local/share/pi-swarm/wsl/pi_plan_gate.py"
+fi
 LEAD_MODEL="${PI_LEAD_MODEL:-local/$LOCAL_PROFILE}"
 WORKER1_MODEL="${PI_WORKER1_MODEL:-local/$LOCAL_PROFILE}"
 WORKER2_MODEL="${PI_WORKER2_MODEL:-local/$LOCAL_PROFILE}"
@@ -163,8 +167,10 @@ Usage:
   ~/pi-swarm.sh start [repo-path] [task-id]
       Start (or attach to) the 'pi' tmux session (lead + 3 workers + shell wall + ops) if absent.
 
-  ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> free 0 "<purpose>"
-      Initialize structured local work with one writer (worker1).
+  ~/pi-swarm.sh job-init [--fresh] [--plan <plan-json>] <repo-path> <task-id> free 0 "<purpose>"
+      Initialize structured local work with one writer (worker1). The plan file
+      must state why, how, successCriteria, nonGoals, inputs, stopConditions and
+      assumptions; a job missing any of these is rejected by the plan gate.
 
   ~/pi-swarm.sh delegate <lead|worker1|worker2|worker3|shell> "<subtask or JSON test argv>" [task-id]
       Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
@@ -191,7 +197,7 @@ Usage:
   ~/pi-swarm.sh send <lead|worker1|worker2|worker3|shell> "<message>"
   ~/pi-swarm.sh peek <lead|worker1|worker2|worker3|shell> [lines]
   ~/pi-swarm.sh state [task-id] [status] [cost_usd]
-  ~/pi-swarm.sh dispatch <repo-path> <task-id> [purpose]
+  ~/pi-swarm.sh dispatch [--plan <plan-json>] <repo-path> <task-id> [purpose]
   ~/pi-swarm.sh spawn <repo-path> <task-id> [model] [purpose]
   ~/pi-swarm.sh reset-wall <repo-path> <task-id> <lead|all>
   ~/pi-swarm.sh status | attach | stop <task-id> | cleanup <repo-path> <task-id> | kill-all
@@ -327,6 +333,7 @@ write_state_json() {
   local m_lead="${13:-$LEAD_MODEL}"
   local m_w1="${14:-$WORKER1_MODEL}"
   local m_w2="${15:-$WORKER2_MODEL}"
+  local plan_json="${16:-null}"
   local now
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -351,6 +358,7 @@ write_state_json() {
     --arg status "$status" \
     --argjson cost "$cost" \
     --arg purpose "$purpose" \
+    --argjson plan "$plan_json" \
     --arg now "$now" \
     '{
       version: 3,
@@ -359,6 +367,7 @@ write_state_json() {
       handoffs: {"1": {}},
       candidate: null,
       purpose: $purpose,
+      plan: $plan,
       repo: $repo,
       branch: $branch,
       branches: { worker1: $b1, worker2: $b2 },
@@ -738,12 +747,21 @@ case "$cmd" in
     [[ -z "${PI_ROLE:-}" ]] || { echo "Job initialization is operator-only." >&2; exit 4; }
     shift
     fresh_flag=""
+    plan_file=""
     positional=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --fresh)
           fresh_flag="--fresh"
           shift
+          ;;
+        --plan)
+          plan_file="${2:-}"
+          if [[ -z "$plan_file" ]]; then
+            echo "[ERROR] --plan requires a plan JSON file path." >&2
+            exit 1
+          fi
+          shift 2
           ;;
         *)
           positional+=("$1")
@@ -771,6 +789,19 @@ case "$cmd" in
     fi
 
     [[ "$mode" == free && "$budget" =~ ^0+(\.0+)?$ ]] || { echo "Structured jobs require free mode and zero budget." >&2; exit 69; }
+
+    # Plan gate: no structured job is initialized or dispatched without a complete plan.
+    [[ -f "$PLAN_GATE" ]] || { echo "[ERROR] Structured plan gate helper is not installed." >&2; exit 69; }
+    if [[ -z "$plan_file" ]]; then
+      echo "[ERROR] plan gate: job-init requires --plan <plan-json> stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions." >&2
+      exit 1
+    fi
+    if ! plan_errors="$(python3 "$PLAN_GATE" "$plan_file" 2>&1)"; then
+      echo "[ERROR] $plan_errors" >&2
+      exit 1
+    fi
+    plan_json="$(cat "$plan_file")"
+
     exec 9>"$SWARM_DIR/${task_id}.lock"
     flock -x 9
     [[ ! -e "$SWARM_DIR/${task_id}.json" ]] || { echo "Task already exists; use job-revise." >&2; exit 1; }
@@ -813,12 +844,16 @@ case "$cmd" in
     echo "[WORKTREE] worker1=$wt1 (pi/${task_id}-worker1)"
 
     # 3. Write revisioned task state and ACTIVE pointer
-    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "" "$wt1" "" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
+    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "" "$wt1" "" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2" "$plan_json"
     echo "[STATE] $SWARM_DIR/${task_id}.json"
     ;;
 
   dispatch)
-    exec "$0" job-init "${2:-}" "${3:-}" free 0 "${4:-Swarm task ${3:-}}"
+    if [[ "${2:-}" == "--plan" ]]; then
+      [[ -n "${3:-}" ]] || { echo "[ERROR] --plan requires a plan JSON file path." >&2; exit 1; }
+      exec bash "$0" job-init --plan "$3" "${4:-}" "${5:-}" free 0 "${6:-Swarm task ${5:-}}"
+    fi
+    exec bash "$0" job-init "${2:-}" "${3:-}" free 0 "${4:-Swarm task ${3:-}}"
     ;;
 
   delegate)

@@ -30,6 +30,9 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from redaction import redact_line  # noqa: E402
+
 SCHEMA_VERSION = 1
 QUEUE_STATES = ("queued", "claimed", "done", "failed", "needs_review", "cancelled",
                 "duplicates", "rejected")
@@ -39,30 +42,13 @@ MAX_ITEMS = 50
 MAX_WORKERS = 16
 READ_TIMEOUT_SECONDS = 10
 
-_SECRET = re.compile(
-    r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|'''
-    r'''password|passwd|secret|client[_-]?secret|authorization)["']?\s*[:=]\s*)'''
-    r'''("[^"]*"|'[^']*'|[^\s,}\]]+)''')
-_BEARER = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=!-]+")
-_BARE_TOKEN = re.compile(
-    r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"
-    r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bsk-[A-Za-z0-9_-]{20,}\b"
-    r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b")
-_URL_CRED = re.compile(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@")
-_SPACE_SECRET = re.compile(
-    r"(?i)\b(password|passwd|api[_ ]?key|access[_ ]?token|secret|cookie|session[_ ]?id)"
-    r"(\s+(?:is\s+)?)(\S+)")
-
 
 def _text(value, limit=220):
     """One-line, truncated, redacted text; '' for non-scalars."""
     if not isinstance(value, (str, int, float)):
         return ""
     out = " ".join(str(value).split())
-    out = _URL_CRED.sub(r"\1[redacted]@", out)
-    out = _BARE_TOKEN.sub("[redacted]", out)
-    out = _SECRET.sub(r"\1[redacted]", _BEARER.sub("Bearer [redacted]", out))
-    out = _SPACE_SECRET.sub(r"\1\2[redacted]", out)
+    out = redact_line(out)
     if "PRIVATE KEY-----" in out:
         out = "[redacted private key]"
     return out if len(out) <= limit else out[:limit - 1] + "…"

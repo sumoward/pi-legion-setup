@@ -44,13 +44,13 @@
 
 ## 4. Queue Lifecycle & Morning Report
 - `~/pi-queue/queued/` — Incoming task JSONs (see `supervisor/task-example.json`).
-- `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. The worker and its immediate child hold the lease; a vanished lease is recorded as an ambiguous failure, not replayed.
+- `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. A missing lease file does not release the slot while the worker or runner is alive. A genuinely stale attempt is recorded as ambiguous, not replayed; a recorded Herdr pane must be closed or confirmed absent before refill.
 - `~/pi-queue/done/`, `failed/`, `cancelled/` — Receipts retain the reason, attempts, worktree and logs. Duplicate task IDs do not dispatch again; duplicate drop files are retained in `duplicates/`.
 - Each claimed attempt records one acknowledged build handoff in `attempts[].handoff`, keyed by task, stage and lease revision. Role stops are not retried; queue `done` does not request approval. See [structured candidate gates](QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) for review, tests and the human gate.
 - `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
 - `~/pi-reports/YYYY-MM-DD.md` — Morning summary table viewable with `~/pi-supervisor.sh report`.
 
-Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Only a trusted pre-delivery transport failure can retry, only with `"idempotent": true`, and only twice (2s, then 4s). An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
+Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Headless pre-delivery transport failures and Basalt HTTP 429 overload share two retries (2s, then 4s), only with `"idempotent": true`. An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
 
 The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting. For a visible job it closes only that job's Herdr pane, never unrelated panes, worktrees or logs. Use `status` to see the admission mode and `report` for reasons.
 
@@ -73,7 +73,7 @@ the same Herdr socket as the interactive CLI. See
 [Legion install and live verification](HERDR-QUEUE-JOBS.md).
 
 ## 5. Non-Negotiable Guardrails
-- Keep `PI_MAX_PARALLEL=2` unchanged. Supervisor jobs are counted by owned leases, not by idle tmux windows; this setting is not a GPU slot count.
+- Use `PI_MAX_PARALLEL=1` on the Legion for the combined queue repair. Supervisor jobs are counted by reserved claims, not by idle tmux or Herdr windows; this setting is not a GPU slot count.
 - All repos in WSL ext4 (`~/code/`, backward-compatible with existing `~/repos/`), never `/mnt/c`.
 - Tests must run before opening any PR.
 - **Human approval required** before merge, publish, send, spend, or delete.

@@ -32,6 +32,10 @@ STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value,
           "cancelled", "duplicates", "rejected")
 
 
+class HerdrCleanupError(RuntimeError):
+    pass
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -359,11 +363,13 @@ class Queue:
                     self.quarantine_claim(path, error, task)
                 continue
             pane = evidence.get("herdrPane")
-            if stale_lease is not None and isinstance(pane, str) and pane:
+            if isinstance(pane, str) and pane:
                 try:
                     HerdrClient().close_pane(pane)
-                except HerdrUnavailableError:
-                    pass
+                except HerdrUnavailableError as exc:
+                    print(f"Could not close orphaned Herdr pane {pane}; keeping claim: {exc}", file=sys.stderr)
+                    count += 1
+                    continue
             self.finish(path, task, "cancelled" if cancel else "failed",
                         "cancelled" if cancel else "ambiguous_side_effect",
                         cancel["reason"] if cancel else
@@ -540,13 +546,16 @@ class Queue:
                 return bool(task.get("cancel"))
 
         try:
+            pane_evidence = dict(executionMode="herdr", herdrWorkspace=tab.workspace_id,
+                                 herdrTab=tab.tab_id, herdrPane=pane, herdrAgent=label)
+            if self.save_evidence(key, token, evidence | pane_evidence):
+                return None
             client.rename_pane(pane, "worker")
             if cancelled() or not client.start_agent(label, pane, runner, cancelled):
                 return None
             tab.agents["worker"] = label
-            evidence.update(executionMode="herdr", herdrWorkspace=tab.workspace_id,
-                            herdrTab=tab.tab_id, herdrPane=pane, herdrAgent=label)
-            if self.save_evidence(key, token, evidence):
+            evidence.update(pane_evidence)
+            if cancelled():
                 return None
             try:
                 return self.run_child(client.prompt_argv(label, prompt), key, token, fd, log,
@@ -558,7 +567,7 @@ class Queue:
             try:
                 client.close_pane(pane)
             except HerdrUnavailableError as exc:
-                log.write(f"Could not close Herdr pane {pane}: {exc}\n".encode())
+                raise HerdrCleanupError(f"Could not close Herdr pane {pane}; keeping claim: {exc}") from exc
 
     def execute(self, task, key, token, fd, log, evidence):
         profile = task.get("localProfile")
@@ -686,6 +695,9 @@ class Queue:
         with log_path.open("xb", buffering=0) as log:
             try:
                 outcome = self.execute(task, key, token, fd, log, evidence)
+            except HerdrCleanupError as exc:
+                log.write(f"{exc}\n".encode())
+                return 1
             except (OSError, ValueError, TypeError) as exc:
                 log.write(f"Supervisor error: {exc}\n".encode())
                 outcome = ("failed", "ambiguous_side_effect", "supervisor error; lead review required", 1)

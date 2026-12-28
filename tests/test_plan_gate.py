@@ -19,6 +19,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
+POWERSHELL = shutil.which("pwsh")
 GATE = ROOT / "wsl" / "pi_plan_gate.py"
 SUPERVISOR = ROOT / "supervisor" / "pi-supervisor.sh"
 
@@ -108,6 +109,25 @@ class PlanGateUnitTest(unittest.TestCase):
         task = json.loads((ROOT / "supervisor" / "task-example.json").read_text())
         self.assertEqual(plan_gate_errors(plan), [])
         self.assertEqual(plan_gate_errors(task["plan"]), [])
+
+
+@unittest.skipUnless(POWERSHELL and os.name != "nt", "pwsh with a stand-in wsl command is required")
+class WindowsDispatchPlanGateTest(unittest.TestCase):
+    def test_queue_reads_a_plan_file_with_brackets_in_its_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "wsl").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            (home / "pi-supervisor.sh").write_text('#!/bin/sh\n[ "$1" != submit ] || cat > "$HOME/payload.json"\n')
+            for name in ("wsl", "pi-supervisor.sh"):
+                (home / name).chmod(0o700)
+            plan = home / "plan[1].json"
+            plan.write_text(json.dumps(COMPLETE_PLAN))
+            env = dict(os.environ, HOME=str(home), PATH=f"{home}{os.pathsep}{os.environ['PATH']}")
+            result = subprocess.run(
+                [POWERSHELL, "-NoProfile", "-File", ROOT / "scripts" / "swarm.ps1", "queue", "-Repo", "~/code/x",
+                 "-TaskId", "bracket", "-Plan", plan, "-Distro", "fake"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads((home / "payload.json").read_text())["plan"], COMPLETE_PLAN)
 
 
 class InstallerPlanGateTest(unittest.TestCase):

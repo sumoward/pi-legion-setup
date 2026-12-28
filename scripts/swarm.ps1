@@ -347,7 +347,7 @@ echo "[OK] Sent prompt to pi:`$WIN_NAME"
         if (-not $Plan) {
             throw "queue requires -Plan <plan-json> (Windows path) stating why, how, successCriteria, nonGoals, inputs, stopConditions and assumptions."
         }
-        $planObj = Get-Content -Path $Plan -Raw -Encoding UTF8 | ConvertFrom-Json
+        $planObj = Get-Content -LiteralPath $Plan -Raw -Encoding UTF8 | ConvertFrom-Json
         $payloadObj = [ordered]@{
             id                 = $effTask
             repo               = $effRepo

@@ -50,7 +50,10 @@ elif command == ["agent", "read"]:
     result = {"read": {"text": "visible agent transcript"}}
 elif command == ["pane", "read"]:
     result = {"read": {"text": "visible pane transcript"}}
-elif command not in [["pane", "run"], ["pane", "rename"], ["agent", "rename"], ["pane", "close"]]:
+elif command == ["pane", "close"]:
+    if mode == "offline":
+        sys.exit(1)
+elif command not in [["pane", "run"], ["pane", "rename"], ["agent", "rename"]]:
     sys.exit(2)
 print(json.dumps({"result": result}))
 """)
@@ -153,6 +156,22 @@ if mode == "--check":"""))
         self.assertEqual(result["reason"], "ambiguous_side_effect")
         self.assertEqual(result["executionMode"], "herdr")
         self.assertIn("agent went away", log)
+        self.assertEqual(self.event_list(), [])
+
+    def test_stale_lease_closes_pane_even_if_recovery_cannot_reach_herdr(self):
+        self.command("status")
+        for mode in ("normal", "offline"):
+            with self.subTest(mode=mode):
+                key = f"stale-{mode}"
+                pane = "w3:p9" if mode == "normal" else "w3:p10"
+                path = self.queue / "claimed" / f"{key}.json"
+                path.write_text(json.dumps({"id": key, "_claim": {
+                    "lease": "a" * 32, "at": "fixture", "evidence": {"herdrPane": pane}}}))
+                self.env["HERDR_TEST_MODE"] = mode
+                self.command("once")
+                result = self.receipt("failed", key)["result"]
+                self.assertEqual((result["reason"], result["herdrPane"]), ("ambiguous_side_effect", pane))
+        self.assertEqual(self.herdr_calls(), [["pane", "close", "w3:p9"], ["pane", "close", "w3:p10"]])
         self.assertEqual(self.event_list(), [])
 
     def test_verify_failure_and_pane_transcript_fallback(self):

@@ -313,6 +313,12 @@ class Queue:
                 if path.exists() or path.is_symlink():
                     self.quarantine_claim(path, error, task)
                 continue
+            pane = evidence.get("herdrPane")
+            if stale_lease is not None and isinstance(pane, str) and pane:
+                try:
+                    HerdrClient().close_pane(pane)
+                except HerdrUnavailableError:
+                    pass
             self.finish(path, task, "cancelled" if cancel else "failed",
                         "cancelled" if cancel else "ambiguous_side_effect",
                         cancel["reason"] if cancel else

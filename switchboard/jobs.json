@@ -1,0 +1,1114 @@
+{
+ "buildBranch": "switchboard",
+ "jobs": [
+  {
+   "dependsOn": [],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/ledger.py",
+    "tests/test_sb_ledger.py"
+   ],
+   "hard": false,
+   "key": "SB-01",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "sqlite3 in WAL mode, short transactions, schema version in user_version",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "The same client_id twice returns one task",
+     "A killed process loses no committed task (tested with a subprocess)",
+     "Two threads writing 200 events lose none",
+     "usd stays NULL when unproven"
+    ],
+    "why": "Tasks, questions and approvals must survive a dropped call or a crash"
+   },
+   "prompt": "Build Ledger with the five tables, states and migrations in the contract. Methods: create_task, set_state, add_event, pending_events, mark_spoken, add_turn, add_cost, open_tasks, summary.",
+   "timeoutSec": 1800,
+   "title": "Task ledger",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_ledger"
+   ]
+  },
+  {
+   "dependsOn": [],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/router.py",
+    "tests/test_sb_router.py"
+   ],
+   "hard": false,
+   "key": "SB-02",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Normalise the text, then test control phrases, connected lane, leading names, focus, hold, in that order",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "tests/fixtures/switchboard_utterances.json",
+     "tests/test_sb_golden.py"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written",
+     "A reference utterance looks wrong: report it, do not edit the fixture"
+    ],
+    "successCriteria": [
+     "All reference utterances pass",
+     "Possessives and names later in a sentence never route",
+     "Unknown input returns hold, never a guess"
+    ],
+    "why": "Sending work to the wrong AI is the fault that would end trust in this"
+   },
+   "prompt": "Build parse, Route, LANES and ALIASES exactly as in the contract. It is rules only: no model call.",
+   "timeoutSec": 1800,
+   "title": "Name and command router",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_router",
+    "tests.test_sb_golden"
+   ]
+  },
+  {
+   "dependsOn": [],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/__init__.py",
+    "switchboard/lanes/base.py",
+    "switchboard/lanes/fake.py",
+    "tests/test_sb_lanes.py"
+   ],
+   "hard": false,
+   "key": "SB-03",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "An abstract base class, two dataclasses and two scripted fakes",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Dispatch twice with one client_id gives one external id",
+     "interrupt stops a running stream",
+     "health never raises"
+    ],
+    "why": "Every AI must look the same to the switchboard, and later jobs need something to test against"
+   },
+   "prompt": "Define Lane, Health and LaneEvent. Add FakeWorkLane (async work) and FakeTalkLane (streams words, can be interrupted, can be told to fail or hang).",
+   "timeoutSec": 1800,
+   "title": "Lane interface and fake lanes",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lanes"
+   ]
+  },
+  {
+   "dependsOn": [],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/speaker.py",
+    "tests/test_sb_speaker.py"
+   ],
+   "hard": false,
+   "key": "SB-04",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Strip Markdown and code, split into sentences under 200 characters, keep a three-level priority queue",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "No code, URL, hash or path survives",
+     "stop keeps reports that were not spoken yet",
+     "interrupt goes before reply, reply before report"
+    ],
+    "why": "Read-out code, links and hashes make a spoken report useless"
+   },
+   "prompt": "Build speakable and SpeechQueue as in the contract.",
+   "timeoutSec": 1800,
+   "title": "Speakable text and speech queue",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_speaker"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/pi_queue.py",
+    "tests/test_sb_lane_pi.py"
+   ],
+   "hard": false,
+   "key": "SB-05",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "A subprocess for submit and cancel, read-only access to PI_QUEUE_DIR for status",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "supervisor/pi_supervisor.py",
+     "wsl/pi_plan_gate.py",
+     "tests/test_supervisor.py"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "A real temporary queue accepts the job",
+     "A failed judge is reported as failure",
+     "A missing record is unknown, not success"
+    ],
+    "why": "Pi Swarm is the free default worker"
+   },
+   "prompt": "Dispatch by calling the supervisor's submit command with a full plan object. Poll by reading queue records. Map done to completion only when the record says it was verified; map needs_review and unclear results to a question.",
+   "timeoutSec": 1800,
+   "title": "Pi Swarm lane",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lane_pi"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/registry.py",
+    "config/switchboard-lanes.json",
+    "tests/test_sb_registry.py"
+   ],
+   "hard": false,
+   "key": "SB-06",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Validate on load, import an adapter only when its lane is enabled, run health checks in parallel with a time limit",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "config/provider-registry.json"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "An unknown adapter or duplicate name is refused with the entry named",
+     "Paid lanes are off unless allow_paid is set",
+     "The doctor finishes in 10 seconds even if a lane hangs"
+    ],
+    "why": "Adding the next AI should be one entry in a file"
+   },
+   "prompt": "Load lanes from config/switchboard-lanes.json: id, spoken name, adapter, command or URL, voice, live, cost class, private_ok, enabled. Adapters are fake, pi_queue, local_chat, acp, blackboard and devin; one whose module does not exist yet is reported as 'not built yet'. Every lane in the contract gets an entry; enable only pi. Use acp for claude, gemini, copilot, opencode, codex and grok (spoken name ChatGPT for codex; grok's command is 'grok agent stdio'); blackboard for tokenator and antigravity; devin for paul. Add 'python3 -m switchboard.lanes.registry doctor' that prints one plain line per lane.",
+   "timeoutSec": 1800,
+   "title": "Lane file and doctor",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_registry"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-01",
+    "SB-02",
+    "SB-03",
+    "SB-04"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/core.py",
+    "tests/test_sb_core.py"
+   ],
+   "hard": false,
+   "key": "SB-07",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Call the router, write the ledger, call the lane, return Out items; the clock is passed in so tests do not sleep",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Confirmation is name, task number, title",
+     "Two lanes give two tasks that do not share text",
+     "'No' within 2 seconds stops the dispatch",
+     "A lane that raises becomes a spoken failure, not a crash"
+    ],
+    "why": "One place decides what happens, for typed and spoken input alike"
+   },
+   "prompt": "Build Switchboard.handle for dispatch, focus, hold, status, cancel, stop, next, repeat and hang_up. Status polls every open task through its lane before it answers. Leave connect, talk and ask_all answering 'not available yet'.",
+   "timeoutSec": 2700,
+   "title": "Switchboard core",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_core"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-06",
+    "SB-07"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/gateway.py",
+    "tests/test_sb_gateway.py"
+   ],
+   "hard": false,
+   "key": "SB-08",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "python3-websockets is installed in WSL and in CI"
+    ],
+    "how": "websockets for /ws, plain files for the page, checks modelled on swarm-history/server.py",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "swarm-history/server.py"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written",
+     "The websockets package is missing: report it"
+    ],
+    "successCriteria": [
+     "Wrong Host, Origin or token is refused before any message is read",
+     "A second call is refused",
+     "Binding beyond loopback is refused",
+     "Reconnecting with the same client_id makes no second task"
+    ],
+    "why": "The page needs one safe door into the switchboard"
+   },
+   "prompt": "Serve the page folder and the /ws text protocol on loopback, with lanes from the lane file. 'python3 -m switchboard.gateway' starts it. Apply every connection check in the contract. Print one health line at /health with no private data.",
+   "timeoutSec": 2700,
+   "title": "Gateway",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_gateway"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-08"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/web/index.html",
+    "switchboard/web/app.js",
+    "switchboard/web/app.css",
+    "tests/test_sb_page.py"
+   ],
+   "hard": false,
+   "key": "SB-09",
+   "phase": "P1",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Plain HTML, CSS and JavaScript; no build step and no outside files; every value inserted with textContent",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "swarm-history/voice.py"
+    ],
+    "nonGoals": [
+     "Audio",
+     "Changing the existing voice page"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "No external URL and no innerHTML with data",
+     "Every control works by keyboard and has a label",
+     "The page reconnects after the gateway restarts"
+    ],
+    "why": "Typing must do everything speech does, so a noisy room or a broken microphone never blocks work"
+   },
+   "prompt": "One page: conversation, message box, strip of AIs with their state, task list, waiting list. Phone first. Financial Times look with dark mode, as on the current voice page.",
+   "timeoutSec": 2700,
+   "title": "Text page",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_page"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-04"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/speech/__init__.py",
+    "switchboard/speech/pi_speech.py",
+    "tests/test_sb_speech.py"
+   ],
+   "hard": false,
+   "key": "SB-10",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "One async class for each direction, tested against a fake server in the test file",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "A cancel stops sound for that id only",
+     "A 503 not_ready gives a plain message",
+     "The token never appears in an error or log"
+    ],
+    "why": "Speech runs on the Legion's processor, so talking costs nothing and leaves the graphics card alone"
+   },
+   "prompt": "Client for pi-speech: WS /listen for text, WS /speak/stream for sound, GET /health. Voice name per lane. Reconnect with a limit. Messages: listen sends speech_start, speech_end, final {text, ms}; speak takes {type: speak, id, text, voice} and {type: cancel, id}, and returns start, binary chunks (1 byte id length, id, PCM16LE), done, error.",
+   "timeoutSec": 2700,
+   "title": "Speech engine client",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_speech"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-08",
+    "SB-10"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/call.py",
+    "switchboard/gateway.py",
+    "tests/test_sb_call.py"
+   ],
+   "hard": true,
+   "key": "SB-11",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "An asyncio state machine with one task per direction and a cancel token per reply",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Speaking stops within 200 ms of speech_start in the fake",
+     "An interrupted answer does not carry on later",
+     "The switchboard's own voice never triggers a dispatch",
+     "A lost speech engine falls back to typing with a message"
+    ],
+    "why": "This is what makes it a conversation instead of dictation"
+   },
+   "prompt": "Join microphone, router core and speaker into one call with the four states. Speech start while speaking stops the sound at once. While speaking and for 300 ms after, act only on stop words unless the client reports headphones.",
+   "timeoutSec": 3600,
+   "title": "Call loop and interruption",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_call"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-09",
+    "SB-11"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/web/index.html",
+    "switchboard/web/audio.js",
+    "switchboard/web/mic-worklet.js",
+    "switchboard/web/app.js",
+    "tests/test_sb_page_audio.py"
+   ],
+   "hard": true,
+   "key": "SB-12",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Two small scripts; resample in the worklet; a queue of AudioBufferSourceNodes for playback",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Static checks: worklet used, echoCancellation true, no ScriptProcessor, no outside files",
+     "Microphone errors are in plain words"
+    ],
+    "why": "Speech in and out has to work on a phone browser as well as the Legion"
+   },
+   "prompt": "Microphone to 16 kHz PCM with an AudioWorklet and echo cancellation on. Play streamed PCM without gaps and drop it at once on stop. Show listening, thinking and speaking. Start sound inside the tap that starts the call.",
+   "timeoutSec": 3600,
+   "title": "Page audio",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_page_audio"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/local_chat.py",
+    "tests/test_sb_lane_qwen.py"
+   ],
+   "hard": false,
+   "key": "SB-13",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "urllib with a streamed response, tested against a loopback fake",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "interrupt closes the request",
+     "429 or a busy engine says 'the local model is busy'",
+     "Only loopback addresses are accepted"
+    ],
+    "why": "A free, private partner to talk to at any time"
+   },
+   "prompt": "Live lane for the local model through its OpenAI-style chat endpoint on loopback, streaming. System prompt: short spoken sentences. Keep the last 20 turns. No tools.",
+   "timeoutSec": 1800,
+   "title": "Qwen talk lane",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lane_qwen"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/acp.py",
+    "tests/test_sb_lane_acp.py",
+    "tests/fixtures/fake_acp_agent.py"
+   ],
+   "hard": true,
+   "key": "SB-14",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "JSON-RPC over a subprocess with a reader thread, tested with a scripted fake agent",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Text streams as it arrives",
+     "cancel stops the turn and the next prompt works",
+     "A crashed agent is reported and restarted once",
+     "A permission request never approves itself"
+    ],
+    "why": "One adapter brings in Claude, Gemini, Copilot, OpenCode, Codex and Grok"
+   },
+   "prompt": "One lane class for any agent that speaks the Agent Client Protocol over standard input and output. The command is a list from the lane file. Support initialize, session/new, session/prompt, session/update and session/cancel. Answer every permission request with reject unless the lane file lists that kind as allowed, and raise a question event.",
+   "timeoutSec": 3600,
+   "title": "ACP lane",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lane_acp"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-07",
+    "SB-13"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/core.py",
+    "tests/test_sb_talk.py"
+   ],
+   "hard": false,
+   "key": "SB-15",
+   "phase": "P2",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "A connected lane per session, streamed pieces passed through speakable",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Reserved phrases always work while connected",
+     "Two sessions never share history",
+     "An interrupted answer is marked as cut off in the ledger"
+    ],
+    "why": "Going back and forth with one AI is the heart of the request"
+   },
+   "prompt": "Make connect, talk and switchboard work. While connected, everything goes to that lane except control phrases. Say who is on the line when it changes. 'Give that to Paul' turns the last answer into a task after a read-back. For a lane with live=False, say it answers later and offer to leave a message.",
+   "timeoutSec": 2700,
+   "title": "Live conversation mode",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_talk"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/blackboard.py",
+    "tests/test_sb_lane_blackboard.py"
+   ],
+   "hard": false,
+   "key": "SB-16",
+   "phase": "P3",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Plain files; a synced Drive folder moves them, so this code never talks to Google",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Google sign-in or the Drive API",
+     "Moving or deleting notes"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "The note has the status line, six fields and a change log",
+     "Text matching the redaction rules is refused",
+     "A reply is reported once, even if the file is saved again"
+    ],
+    "why": "Tokenator and Antigravity already work from the shared Drive folder"
+   },
+   "prompt": "Write a six-field handoff note, one ask per note, into an outbox folder. Read replies by file name from an inbox folder. Never edit a note another AI wrote. A lane file sets the folders and the target name.",
+   "timeoutSec": 1800,
+   "title": "Shared Drive lane",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lane_blackboard"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-03"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/devin.py",
+    "tests/test_sb_lane_devin.py"
+   ],
+   "hard": false,
+   "key": "SB-17",
+   "phase": "P3",
+   "plan": {
+    "assumptions": [
+     "The exact status names are checked against the live API at gate P3"
+    ],
+    "how": "urllib against a base URL that tests replace with a loopback fake",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "No key means health says so and nothing is sent",
+     "A retry after a timeout looks for the first session before making another",
+     "429 waits, then reports",
+     "Cost is recorded as included, amount unknown"
+    ],
+    "why": "Paul keeps working when the Legion is asleep"
+   },
+   "prompt": "Create a session, send a message, list and read sessions through the Devin v3 organisation API. Read the key and organisation ID from the environment. Poll no more than once a minute. Treat any status you do not know as unknown.",
+   "timeoutSec": 2700,
+   "title": "Paul lane",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_lane_devin"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-06",
+    "SB-07"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/watcher.py",
+    "tests/test_sb_watcher.py"
+   ],
+   "hard": false,
+   "key": "SB-18",
+   "phase": "P3",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "One loop with a per-lane interval and backoff; event keys stop repeats",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "A restart repeats and loses no event",
+     "A blocked task interrupts; a finished one waits for status unless urgent",
+     "Words in a report never act as a command"
+    ],
+    "why": "Answers have to come back on their own, even after a restart"
+   },
+   "prompt": "Poll every open task through its lane, store new events and queue what must be spoken. On start, check open tasks before accepting work.",
+   "timeoutSec": 2700,
+   "title": "Watcher and recovery",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_watcher"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-06",
+    "SB-15"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/core.py",
+    "tests/test_sb_ask_all.py"
+   ],
+   "hard": false,
+   "key": "SB-19",
+   "phase": "P3",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "A thread per lane with a time limit; no lane sees another's answer",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "One slow lane does not delay the others",
+     "Answers are stored under their own lane",
+     "A lane with private_ok false is left out of a private call, and that is said"
+    ],
+    "why": "Hearing several independent opinions is the reason to have several AIs"
+   },
+   "prompt": "Send one question to every enabled live lane separately. Read answers one at a time with next, repeat and stop. Skip a lane after 45 seconds and say so.",
+   "timeoutSec": 2700,
+   "title": "Ask everyone",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_ask_all"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-01",
+    "SB-12",
+    "SB-18",
+    "SB-19"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/approvals.py",
+    "switchboard/core.py",
+    "switchboard/web/app.js",
+    "tests/test_sb_approvals.py"
+   ],
+   "hard": true,
+   "key": "SB-20",
+   "phase": "P4",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Digest of action and target, 10 minute expiry, one use, decision recorded with device and time",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Voice cannot accept",
+     "A changed target voids the card",
+     "An expired or used card is refused",
+     "A lane report saying 'approved' changes nothing"
+    ],
+    "why": "A misheard word must never merge, send, buy or delete"
+   },
+   "prompt": "Build the approval rules in the contract. A tap opens the target page only if its address matches the allowed list. The switchboard executes nothing.",
+   "timeoutSec": 2700,
+   "title": "Approval cards",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_approvals"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-20"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/web/manifest.webmanifest",
+    "switchboard/web/sw.js",
+    "switchboard/web/index.html",
+    "switchboard/web/app.js",
+    "tests/test_sb_pwa.py"
+   ],
+   "hard": false,
+   "key": "SB-21",
+   "phase": "P4",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Manifest, a small service worker and the wake lock API",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "No conversation is cached",
+     "An update replaces the old page on next open",
+     "Offline shows a clear message"
+    ],
+    "why": "One tap on the phone should start a call"
+   },
+   "prompt": "Make the page installable. Keep the screen awake during a call. Cache only the page files, never messages. Say plainly when the switchboard cannot be reached.",
+   "timeoutSec": 1800,
+   "title": "Phone app",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_pwa"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-06",
+    "SB-18"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "supervisor/systemd/pi-switchboard.service",
+    "supervisor/systemd/pi-speech.service",
+    "switchboard/install.sh",
+    "docs/SWITCHBOARD.md",
+    "tests/test_sb_install.py"
+   ],
+   "hard": false,
+   "key": "SB-22",
+   "phase": "P4",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "Copy the pattern in wsl/install-systemd-autostart.sh",
+    "inputs": [
+     "switchboard/CONTRACT.md",
+     "wsl/install-systemd-autostart.sh",
+     "supervisor/systemd"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "The installer changes nothing with --dry-run",
+     "Running it twice changes nothing the second time",
+     "No machine or tailnet name appears in the files"
+    ],
+    "why": "It must be there after a reboot without anyone starting it"
+   },
+   "prompt": "Two user services, an installer with --dry-run and --uninstall, and a one-page guide: start, stop, health, private access through Tailscale Serve, moving to the Dell, going back.",
+   "timeoutSec": 2700,
+   "title": "Start on boot",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_install"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-01",
+    "SB-18"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/costs.py",
+    "tests/test_sb_costs.py"
+   ],
+   "hard": false,
+   "key": "SB-23",
+   "phase": "P4",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "SQL over tasks and costs, worded as two or three spoken sentences",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "Unknown cost is never added as zero",
+     "The week is Dublin time, including clock changes"
+    ],
+    "why": "Free has to be shown, not claimed"
+   },
+   "prompt": "Answer 'what did Paul do this week' from the ledger: tasks, results, known cost, and how many have unknown cost.",
+   "timeoutSec": 1800,
+   "title": "Cost and use report",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_costs"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-01"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/housekeeping.py",
+    "tests/test_sb_housekeeping.py"
+   ],
+   "hard": false,
+   "key": "SB-24",
+   "phase": "P4",
+   "plan": {
+    "assumptions": [
+     "The jobs this one waits for are committed on this branch"
+    ],
+    "how": "sqlite3 backup, then an integrity check on the copy",
+    "inputs": [
+     "switchboard/CONTRACT.md"
+    ],
+    "nonGoals": [
+     "Changing the contract or any file not listed"
+    ],
+    "stopConditions": [
+     "The contract cannot be met as written"
+    ],
+    "successCriteria": [
+     "The copy opens and passes integrity_check",
+     "A failed copy keeps the old ones",
+     "Only turns are ever deleted"
+    ],
+    "why": "One file holds everything, so losing it would hurt"
+   },
+   "prompt": "Daily copy of the ledger with SQLite's backup call, 14 kept. Delete conversation turns older than 90 days. Keep tasks, approvals and costs.",
+   "timeoutSec": 1800,
+   "title": "Backup and clean-up",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_housekeeping"
+   ]
+  }
+ ],
+ "maxAttempts": 2,
+ "phases": {
+  "P1": "Text switchboard",
+  "P2": "Voice both ways",
+  "P3": "All the AIs",
+  "P4": "Always on, phone and approvals"
+ },
+ "schemaVersion": 1
+}

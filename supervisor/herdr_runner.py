@@ -29,6 +29,7 @@ JOB_ROLES = (
      "line: Verdict: pass or Verdict: fail."),
 )
 VERDICT_ROLES = ("tester", "judge")
+SETTLE_SEC = float(os.environ.get("PI_HERDR_SETTLE_SEC", "5"))
 HANDOFF_CHARS = 4000
 TERMINAL_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 VERDICT_HEADER = re.compile(
@@ -219,6 +220,30 @@ class HerdrClient:
     def prompt_argv(self, label, prompt):
         # A separate wait could see the initial idle state before Pi starts working.
         return [self.binary, "agent", "prompt", label, prompt, "--wait", "--until", "idle", "--until", "done"]
+
+    def wait_settled(self, label, cancelled, deadline):
+        """Wait until the agent has stopped working for SETTLE_SEC.
+
+        Herdr can report "done" between two steps of one answer, which would start
+        the next role on half-finished work. False means cancelled or out of time.
+        """
+        quiet_since = lost_since = None
+        while not cancelled() and time.monotonic() < deadline:
+            try:
+                agent = self._result("agent", "get", label).get("agent")
+                working = not isinstance(agent, dict) or agent.get("agent_status") in ("working", "starting")
+                lost_since = None
+            except HerdrUnavailableError:
+                working = True
+                lost_since = lost_since or time.monotonic()
+            now = time.monotonic()
+            if lost_since and now - lost_since >= 4 * SETTLE_SEC:
+                return True  # Herdr is gone: reading the pane decides, not the job deadline.
+            quiet_since = None if working else quiet_since if quiet_since is not None else now
+            if quiet_since is not None and now - quiet_since >= SETTLE_SEC:
+                return True
+            time.sleep(min(0.5, SETTLE_SEC / 4))
+        return False
 
     def read_agent_output(self, label, pane):
         for argv in (("agent", "read", label), ("pane", "read", pane)):

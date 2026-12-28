@@ -830,6 +830,8 @@ class Queue:
                                         key, token, fd, log, cwd=worktree, timeout=remaining,
                                         running_cancel_result=HERDR_PROMPT_CANCELLED)
                     step["exit"] = None if rc is HERDR_PROMPT_CANCELLED else rc
+                    if rc == 0 and not client.wait_settled(label, cancelled, deadline):
+                        return HERDR_PROMPT_CANCELLED if time.monotonic() < deadline else 124
                 finally:
                     output = client.read_agent_output(label, tab.panes[role])
                     log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())

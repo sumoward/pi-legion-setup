@@ -15,6 +15,9 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Changed
 
+- The queue waits until a role has been quiet for 5 seconds
+  (`PI_HERDR_SETTLE_SEC`) before it starts the next one. Herdr could report a
+  builder as done while it was still working.
 - Queue jobs are told that Git is read-only for them. Testers and judges were
   failing work for being uncommitted, which no job could avoid.
 - Queue jobs that ran without a tester and judge (the headless fallback) end in

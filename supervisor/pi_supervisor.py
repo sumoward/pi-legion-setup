@@ -19,7 +19,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError, worker_label
 from wsl.pi_handoff import TaskState, complete, handoff
-from wsl.pi_local import target as local_target
+from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
 
 
 HOME = Path.home()
@@ -81,9 +81,29 @@ def write(path, value):
         tmp.unlink(missing_ok=True)
 
 
-def open_lock(path):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+def open_lock(path, *, create=True):
+    fd = os.open(path, (os.O_CREAT if create else 0) | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     return os.fdopen(fd, "r+")
+
+
+def process_alive(pid, probe):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
+        return False
+    try:
+        probe(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_child(child):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.communicate()
 
 
 class Queue:
@@ -273,7 +293,7 @@ class Queue:
             raise ValueError("invalid claim evidence")
         return claim, cancel if cancel else None, evidence
 
-    def active(self):
+    def active(self, *, reap=True):
         count = 0
         for path in sorted((self.root / "claimed").glob("*.json")):
             task = None
@@ -286,27 +306,40 @@ class Queue:
                     if not isinstance(dest, str) or dest not in STATES:
                         raise ValueError("invalid completion state")
             except (OSError, ValueError, TypeError) as error:
-                if path.exists() or path.is_symlink():
+                if reap and (path.exists() or path.is_symlink()):
                     self.quarantine_claim(path, error, task)
                 continue
             if "_destination" in task:
-                self.move_result(path, task)
+                if reap:
+                    self.move_result(path, task)
                 continue
             raw_claim = task.get("_claim")
             token = raw_claim.get("lease", "") if isinstance(raw_claim, dict) else ""
+            if isinstance(raw_claim, dict) and (
+                    process_alive(raw_claim.get("pid"), os.kill)
+                    or process_alive(raw_claim.get("pgid"), os.killpg)
+                    or process_alive(raw_claim.get("childPgid"), os.killpg)):
+                count += 1
+                continue
             stale_lease = None
             if isinstance(token, str) and re.fullmatch(r"[a-f0-9]{32}", token):
                 lease_path = self.lease_file(token)
                 if lease_path.is_symlink() or lease_path.is_dir():
-                    self.quarantine_claim(path, ValueError("invalid lease file"), task)
+                    if reap:
+                        self.quarantine_claim(path, ValueError("invalid lease file"), task)
                     continue
-                with open_lock(lease_path) as lock:
-                    try:
+                try:
+                    with open_lock(lease_path, create=False) as lock:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        count += 1
-                        continue
-                stale_lease = lease_path
+                except FileNotFoundError:
+                    pass
+                except BlockingIOError:
+                    count += 1
+                    continue
+                else:
+                    stale_lease = lease_path
+            if not reap:
+                continue
             try:
                 _, cancel, evidence = self._validate_claimed(task)
             except (ValueError, TypeError, KeyError, AttributeError) as error:
@@ -385,6 +418,8 @@ class Queue:
                     [sys.executable, __file__, "_worker", key, token, str(lock.fileno())],
                     pass_fds=(lock.fileno(),), start_new_session=True,
                 )
+                task["_claim"].update(pid=child.pid, pgid=child.pid)
+                write(claim_path, task)
             finally:
                 lock.close()
             return (child, key, token), earliest
@@ -418,8 +453,9 @@ class Queue:
                     child.returncode = os.waitstatus_to_exitcode(status)
                     if child.returncode == HELD:
                         seen.add(key)
-                    if child.returncode in {0, HELD}:
-                        self.lease_file(token).unlink(missing_ok=True)
+                    with self.locked():
+                        if not self.path("claimed", key).exists():
+                            self.lease_file(token).unlink(missing_ok=True)
                 elif active:
                     time.sleep(0.2)
                 elif running and due is not None:
@@ -436,31 +472,40 @@ class Queue:
 
     def run_child(self, argv, key, token, fd, log, *, timeout, cwd=None, prompt=None, stdout=None):
         with self.locked():
-            _, task = self.owned_task(key, token)
+            path, task = self.owned_task(key, token)
             if task.get("cancel"):
                 return None
             child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
                                      stdout=log if stdout is None else stdout, stderr=log,
                                      start_new_session=True,
                                      pass_fds=(fd,))
-        deadline = time.monotonic() + timeout
-        payload = prompt.encode() if prompt else None
-        while True:
             try:
-                child.communicate(input=payload, timeout=0.2)
-                return child.returncode
-            except subprocess.TimeoutExpired:
-                payload = None
-            with self.locked():
-                _, task = self.owned_task(key, token)
-                cancelled = bool(task.get("cancel"))
-            if cancelled or time.monotonic() >= deadline:
+                task["_claim"]["childPgid"] = child.pid
+                write(path, task)
+            except BaseException:
+                stop_child(child)
+                raise
+        try:
+            deadline = time.monotonic() + timeout
+            payload = prompt.encode() if prompt else None
+            while True:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.communicate()
-                return None if cancelled else 124
+                    child.communicate(input=payload, timeout=0.2)
+                    return child.returncode
+                except subprocess.TimeoutExpired:
+                    payload = None
+                with self.locked():
+                    _, task = self.owned_task(key, token)
+                    cancelled = bool(task.get("cancel"))
+                if cancelled or time.monotonic() >= deadline:
+                    return None if cancelled else 124
+        finally:
+            if child.returncode is None:
+                stop_child(child)
+            with self.locked():
+                path, task = self.owned_task(key, token)
+                task["_claim"].pop("childPgid")
+                write(path, task)
 
     def save_evidence(self, key, token, evidence):
         with self.locked():
@@ -589,6 +634,12 @@ class Queue:
             return "cancelled", "cancelled", "", None
         if rc == 0:
             return "done", "success", "build handoff only; independent review and tests still required", 0
+        if rc == BACKEND_OVERLOADED:
+            tries = sum(row["reason"] == "backend_overloaded" for row in task.get("attempts", [])) + 1
+            if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
+                evidence["retryDelaySec"] = 2 ** tries
+                return "retry", "backend_overloaded", "Basalt returned HTTP 429; backing off", rc
+            return "failed", "backend_overloaded", "Basalt HTTP 429 retry cap reached or work not marked idempotent; lead review required", rc
         if rc in {ROLE_STOPPED, 124}:
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
         if rc == HELD:
@@ -677,7 +728,7 @@ def main():
             queue.submit(json.load(sys.stdin))
         elif args.command == "status":
             with queue.locked():
-                print(f"Active jobs : {queue.active()} / {queue.capacity}")
+                print(f"Active jobs : {queue.active(reap=False)} / {queue.capacity}")
                 print("Admission   : " + json.dumps(queue.control()))
                 for state in STATES:
                     print(f"{state.title():12}: {len(list((queue.root / state).glob('*.json')))}")

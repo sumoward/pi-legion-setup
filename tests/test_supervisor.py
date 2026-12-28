@@ -46,6 +46,8 @@ if key == "uncertain":
     sys.exit(1)
 if key == "role-cap":
     sys.exit(76)
+if key.startswith("overload"):
+    sys.exit(77)
 emit("end")
 """)
         helper = self.root / "worktree"
@@ -221,6 +223,55 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(result["worktree"], "keep")
         self.assertEqual(self.event_list(), [])
 
+    def test_missing_lease_cannot_refill_while_a_pi_runner_is_alive(self):
+        self.env["PI_MAX_PARALLEL"] = "1"
+        self.submit("b-slow")
+        self.submit("c-refill")
+        original = self.poller()
+        self.wait_for(lambda: ["b-slow", "start", "basalt"] in self.event_list())
+        claim = self.receipt("claimed", "b-slow")["_claim"]
+        lease = self.queue / "claimed" / f"{claim['lease']}.lease"
+        with lease.open("r+") as old_inode:
+            lease.unlink()
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(old_inode, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Simulate a new once with no in-memory child handles.
+            original.kill()
+            original.wait(timeout=5)
+            poller = self.poller()
+            self.assertIn("Active jobs : 1 / 1", self.command("status").stdout)
+            time.sleep(0.45)
+            os.kill(claim["childPgid"], 0)
+            self.assertEqual(self.event_list(), [["b-slow", "start", "basalt"]])
+            self.assertFalse(lease.exists())
+            self.assertTrue((self.queue / "claimed" / "b-slow.json").exists())
+
+        self.allow_slow.touch()
+        self.assertEqual(poller.wait(timeout=5), 0, poller.stdout.read())
+        self.assertEqual(self.event_list(), [
+            ["b-slow", "start", "basalt"], ["b-slow", "end", "basalt"],
+            ["c-refill", "start", "basalt"], ["c-refill", "end", "basalt"],
+        ])
+        self.assertEqual(self.receipt("done", "b-slow")["result"]["reason"], "success")
+
+    def test_live_child_group_counts_even_without_worker_or_lease(self):
+        self.command("status")
+        path = self.queue / "claimed" / "orphan.json"
+        token = "a" * 32
+        with subprocess.Popen(["sleep", "15"], start_new_session=True) as runner:
+            try:
+                path.write_text(json.dumps({"id": "orphan", "_claim": {
+                    "lease": token, "at": "fixture", "childPgid": runner.pid,
+                }}))
+                self.assertIn("Active jobs : 1 / 2", self.command("status").stdout)
+            finally:
+                runner.terminate()
+        self.assertIn("Active jobs : 0 / 2", self.command("status").stdout)
+        self.assertTrue(path.exists())
+        self.assertFalse((self.queue / "claimed" / f"{token}.lease").exists())
+        self.command("once")
+        self.assertEqual(self.receipt("failed", "orphan")["result"]["reason"], "ambiguous_side_effect")
+
     def test_pause_drain_and_cancel_keep_evidence(self):
         self.command("pause", "operator checking profile")
         self.submit("a-pending")
@@ -282,6 +333,21 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.command("cancel", "unavailable", "profile not approved")
         self.assertEqual(self.receipt("cancelled", "unavailable")["result"]["reason"], "cancelled")
 
+    def test_backend_overload_retries_only_idempotent_work_up_to_cap(self):
+        self.submit("overload-capped", idempotent=True)
+        self.submit("overload-unsafe")
+        started = time.monotonic()
+        self.command("once")
+        self.assertGreaterEqual(time.monotonic() - started, 6)
+        for key, statuses, delays in [
+                ("overload-capped", ["retry", "retry", "failed"], [2, 4, None]),
+                ("overload-unsafe", ["failed"], [None])]:
+            with self.subTest(key=key):
+                attempts = self.receipt("failed", key)["attempts"]
+                self.assertEqual([a["status"] for a in attempts], statuses)
+                self.assertEqual([a.get("retryDelaySec") for a in attempts], delays)
+                self.assertEqual({(a["reason"], a["exitCode"]) for a in attempts}, {("backend_overloaded", 77)})
+
     def test_resolved_provider_model_evidence_in_receipts(self):
         # Requested basalt runs basalt/qwen4; legacy and fallback/free
         # submissions resolve to ollama (env profile) and, being held
@@ -327,9 +393,10 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
             status = self.command("status").stdout
             self.assertIn("Active jobs : 1 / 2", status)
             self.assertTrue(live_path.exists())
-            self.assertFalse((self.queue / "claimed" / "corrupt.json").exists())
+            self.assertEqual((self.queue / "claimed" / "corrupt.json").read_text(), raw_corrupt)
 
         self.command("once")
+        self.assertFalse((self.queue / "claimed" / "corrupt.json").exists())
         self.assertEqual(self.event_list(), [["valid-job", "start", "basalt"], ["valid-job", "end", "basalt"]])
         self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
         self.assertEqual(self.receipt("done", "valid-job")["id"], "valid-job")

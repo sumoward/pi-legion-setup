@@ -567,6 +567,7 @@ class Queue:
         # ollama -> qwen3.5:9b). Claim evidence is updated first so a
         # stale-lease finish preserves the attribution too.
         evidence.update(provider=profile, model=local_target(profile)[1])
+        deadline = time.monotonic() + timeout
         try:
             rc = self.run_herdr(runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence)
         except HerdrUnavailableError as exc:
@@ -576,10 +577,14 @@ class Queue:
             rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
         else:
             if rc == 0 and verify is not None:
-                rc = self.run_child(runner + ["--test-only", json.dumps(verify)], key, token, fd, log,
-                                    cwd=worktree, timeout=timeout)
-                if rc not in {None, 0, ROLE_STOPPED, 124}:
-                    rc = VERIFY_FAILED
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    rc = 124
+                else:
+                    rc = self.run_child(runner + ["--test-only", json.dumps(verify)], key, token, fd, log,
+                                        cwd=worktree, timeout=remaining)
+                    if rc not in {None, 0, ROLE_STOPPED, 124}:
+                        rc = VERIFY_FAILED
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:

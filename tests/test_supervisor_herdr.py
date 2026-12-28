@@ -1,3 +1,4 @@
+from io import BytesIO
 import json
 from pathlib import Path
 import shlex
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from supervisor.herdr_runner import HerdrClient
+from supervisor.pi_supervisor import Queue
 
 if __package__:
     from .test_supervisor import SupervisorFixture
@@ -182,6 +184,34 @@ if mode == "--check":"""))
         self.assertEqual((result["reason"], result["exitCode"]), ("deterministic_test_failure", 65))
         self.assertIn("visible pane transcript", log)
         self.assertEqual(self.event_list(), [])
+
+    def test_verification_uses_only_remaining_build_deadline(self):
+        with patch.dict("os.environ", self.env):
+            queue = Queue()
+        verify = [sys.executable, "-c", "pass"]
+        task = dict(repo=str(self.repo), localProfile="basalt", timeoutSec=10, verifyArgv=verify)
+
+        def run_child(*args, stdout=None, **kwargs):
+            if stdout is not None:
+                stdout.write(f"{self.repo}\n".encode())
+            return 0
+
+        for elapsed, expected in ((7, ("done", "success", 0)), (10, ("failed", "role_stopped", 124))):
+            with (
+                self.subTest(elapsed=elapsed),
+                patch.object(queue, "run_child", side_effect=run_child) as child,
+                patch.object(queue, "run_herdr", return_value=0),
+                patch.object(queue, "save_evidence"),
+                patch("supervisor.pi_supervisor.time.monotonic", side_effect=[100, 100 + elapsed]),
+            ):
+                state, reason, _, rc = queue.execute(task, "visible", "token", 0, BytesIO(), {})
+                self.assertEqual((state, reason, rc), expected)
+                if elapsed == 10:
+                    self.assertEqual(child.call_count, 2)
+                else:
+                    self.assertEqual(child.call_count, 3)
+                    self.assertEqual(child.call_args.args[0][-2:], ["--test-only", json.dumps(verify)])
+                    self.assertEqual(child.call_args.kwargs["timeout"], 3)
 
     def test_split_role_pane_in_same_job_tab(self):
         with patch.dict("os.environ", self.env):

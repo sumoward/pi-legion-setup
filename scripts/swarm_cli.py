@@ -57,6 +57,10 @@ GROUPS = {
         }.items()},
         "queue": Command("Show queue status or run an existing supervisor subcommand",
                          "supervisor/pi-supervisor.sh", "supervisor"),
+        "correct": Command("Record a failure correction with a permanent guard",
+                           "supervisor/pi-supervisor.sh", "supervisor", ("correct",)),
+        "guards": Command("List permanent guards; fail if a recorded failure has no guard",
+                          "supervisor/pi-supervisor.sh", "supervisor", ("guards",)),
     },
     "herdr": {
         "launch": Command("Launch the Herdr view-wall", HERDR),

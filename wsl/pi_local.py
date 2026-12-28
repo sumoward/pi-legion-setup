@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from uuid import uuid4
 
 
@@ -27,6 +28,7 @@ ROLE_STOPPED = 76
 BACKEND_OVERLOADED = 77
 ROLE_LIMITS = {"lead": (6, 12, 240), "worker1": (16, 40, 900), "worker2": (8, 20, 480)}
 TEST_TIMEOUT = 600
+BASALT_WAKE_TIMEOUT_SEC = 60
 
 
 class RoleBudget:
@@ -131,8 +133,8 @@ def select_model(profile):
     return {"providers": {profile: provider}}
 
 
-def profile_json(port, path):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+def profile_json(port, path, timeout=3):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
@@ -146,13 +148,46 @@ def profile_json(port, path):
         conn.close()
 
 
+def wake_basalt(port, model, timeout):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("POST", "/v1/chat/completions", json.dumps({
+            "model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1,
+        }), {"Content-Type": "application/json"})
+        conn.getresponse().close()
+    finally:
+        conn.close()
+
+
+def basalt_model_matches(rows, model):
+    return isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get("id") == model
+
+
+def wait_for_basalt(port, model):
+    deadline = time.monotonic() + BASALT_WAKE_TIMEOUT_SEC
+    try:
+        wake_basalt(port, model, timeout=BASALT_WAKE_TIMEOUT_SEC)
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            if profile_json(port, "/health", timeout=min(3, remaining)).get("loaded") is True:
+                remaining = deadline - time.monotonic()
+                return remaining > 0 and basalt_model_matches(
+                    profile_json(port, "/v1/models", timeout=min(3, remaining)).get("data"), model)
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    return False
+
+
 def verify_profile(profile):
     port, model = PROFILES[profile]
     if profile == "basalt":
         rows = profile_json(port, "/v1/models").get("data")
-        ready = profile_json(port, "/health").get("loaded") is True
-        ready = ready and isinstance(rows, list) and len(rows) == 1 and (
-            isinstance(rows[0], dict) and rows[0].get("id") == model)
+        loaded = profile_json(port, "/health").get("loaded")
+        ready = basalt_model_matches(rows, model) and (
+            loaded is True or (loaded is False and wait_for_basalt(port, model)))
     else:
         rows = profile_json(port, "/api/ps").get("models")
         ready = isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)

@@ -109,6 +109,53 @@ f.check("repeated tool failure");
                     else:
                         pi_local.verify_profile(profile)
 
+    def test_basalt_wakes_expected_model_and_waits_for_readiness(self):
+        models = {"data": [{"id": "qwen4"}]}
+        unloaded = {"loaded": False}
+        with patch.object(pi_local, "profile_json", side_effect=[
+            models, unloaded, unloaded, {"loaded": True}, models,
+        ]) as probe, patch.object(pi_local.time, "sleep") as sleep, \
+                patch.object(pi_local.http.client, "HTTPConnection") as connection:
+            pi_local.verify_profile("basalt")
+        connection.assert_called_once_with("127.0.0.1", 8080, timeout=60)
+        client = connection.return_value
+        client.request.assert_called_once()
+        method, path, body, headers = client.request.call_args.args
+        self.assertEqual((method, path), ("POST", "/v1/chat/completions"))
+        self.assertEqual(json.loads(body), {"model": "qwen4", "max_tokens": 1,
+                                           "messages": [{"role": "user", "content": "ping"}]})
+        self.assertEqual(headers, {"Content-Type": "application/json"})
+        client.getresponse.return_value.close.assert_called_once()
+        client.close.assert_called_once()
+        sleep.assert_called_once()
+        self.assertEqual([call.args[1] for call in probe.call_args_list],
+                         ["/v1/models", "/health", "/health", "/health", "/v1/models"])
+
+    def test_basalt_still_unloaded_after_wake_is_unavailable(self):
+        for error in (None, TimeoutError):
+            with self.subTest(error=error), patch.object(pi_local, "profile_json", side_effect=[
+                {"data": [{"id": "qwen4"}]}, {"loaded": False}, {"loaded": False},
+            ]), patch.object(pi_local, "time") as clock, \
+                    patch.object(pi_local.http.client, "HTTPConnection") as connection:
+                clock.monotonic.side_effect = [0, 59.9, 59.9, 60]
+                client = connection.return_value
+                client.getresponse.side_effect = error
+                client.getresponse.return_value.status = 503
+                with self.assertRaisesRegex(ValueError, "^expected only resident basalt/qwen4$"):
+                    pi_local.verify_profile("basalt")
+                client.request.assert_called_once()
+                client.close.assert_called_once()
+                self.assertLessEqual(clock.sleep.call_args.args[0], 0.1 + 1e-9)
+
+    def test_basalt_does_not_wake_wrong_or_missing_model(self):
+        for rows in ([], [{"id": "wrong"}]):
+            with self.subTest(rows=rows), patch.object(pi_local, "profile_json", side_effect=[
+                {"data": rows}, {"loaded": False},
+            ]), patch.object(pi_local.http.client, "HTTPConnection") as connection:
+                with self.assertRaisesRegex(ValueError, "^expected only resident basalt/qwen4$"):
+                    pi_local.verify_profile("basalt")
+                connection.assert_not_called()
+
     def test_unavailable_profile_refuses_to_launch(self):
         with patch.object(sys, "argv", ["pi_local.py", "ollama", "--headless"]), \
                 patch.object(pi_local, "local_dependencies"), \

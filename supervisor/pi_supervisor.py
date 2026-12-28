@@ -593,7 +593,7 @@ class Queue:
             return "failed", "invalid_payload", "timeoutSec must be positive", 1
 
         runner = [sys.executable, str(self.runner), profile]
-        rc = self.run_child(runner + ["--check"], key, token, fd, log, timeout=30)
+        rc = self.run_child(runner + ["--check"], key, token, fd, log, timeout=90 if profile == "basalt" else 30)
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc:
@@ -638,8 +638,10 @@ class Queue:
         try:
             rc = self.run_herdr(runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence)
         except HerdrUnavailableError as exc:
-            log.write(f"Herdr unavailable ({exc}); falling back to headless runner\n".encode())
-            evidence["executionMode"] = "headless"
+            message = f"Herdr unavailable ({exc}); falling back to headless runner"
+            log.write(f"{message}\n".encode())
+            print(f"[pi_supervisor] {key}: {message}", file=sys.stderr, flush=True)
+            evidence.update(executionMode="headless", herdrFallbackReason=str(exc))
             self.save_evidence(key, token, evidence)
             rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
         else:

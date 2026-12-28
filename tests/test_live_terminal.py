@@ -140,6 +140,13 @@ class LiveTerminalTests(unittest.TestCase):
         self.assertTrue(bounded["truncated"])
         self.assertEqual(bounded["text"], "last\n")
 
+    def test_finished_herdr_log_preserves_visible_json(self):
+        visible = '{"type":"result","message":"visible in pane"}\n'
+        path = self.log("finished", visible)
+        self.receipt("done", "finished", result={"executionMode": "herdr", "logFile": str(path)})
+        snapshot = live.read_job_output("finished", self.queue, self.logs)
+        self.assertEqual((snapshot["source"], snapshot["text"]), ("log", visible))
+
     def test_untrusted_paths_rejected_and_newest_job_log_used(self):
         outside = self.root / "sup-bad-lease.log"
         outside.write_text("outside")

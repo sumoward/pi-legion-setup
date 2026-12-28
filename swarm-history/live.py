@@ -259,7 +259,9 @@ def read_job_output(job_id, queue_dir, logs_dir, max_bytes=32768, max_lines=400)
     if source is None and state != "queued":
         raw, truncated = _tail(logs, job_id, evidence, max_bytes)
         if raw is not None:
-            text, source = _clean(_log_text(raw)), "log"
+            if evidence.get("executionMode") != "herdr":
+                raw = _log_text(raw)
+            text, source = _clean(raw), "log"
     if not text.strip():
         note = note or ("Waiting to run." if state == "queued" else "No terminal output yet.")
     lines = text.splitlines(keepends=True)

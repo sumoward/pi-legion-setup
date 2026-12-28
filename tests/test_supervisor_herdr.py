@@ -121,17 +121,26 @@ if mode == "--check":"""))
         self.assertEqual(self.event_list(), [])
 
     def test_unavailable_herdr_falls_back_without_prompting(self):
-        for mode in ("missing-binary", "offline", "no-workspace", "blocked"):
+        for mode, reason in {
+            "missing-binary": f"Herdr executable not found: {self.root / 'absent-herdr'}",
+            "offline": "workspace list exited 1",
+            "no-workspace": "workspace 'pi-swarm' not found",
+            "blocked": "sandboxed Pi did not become ready",
+        }.items():
             with self.subTest(mode=mode):
                 with patch.dict(self.env, {"HERDR_TEST_MODE": mode}):
                     if mode == "missing-binary":
                         self.env["HERDR_BIN"] = str(self.root / "absent-herdr")
                     self.submit(mode)
-                    self.command("once")
+                    stderr = self.command("once").stderr
                 result, log = self.result_and_log("done", mode)
                 self.assertEqual(result["executionMode"], "headless")
                 self.assertNotIn("herdrPane", result)
                 self.assertIn("falling back to headless runner", log)
+                self.assertEqual(result["herdrFallbackReason"], reason)
+                message = f"Herdr unavailable ({reason}); falling back to headless runner"
+                self.assertIn(message, log)
+                self.assertIn(f"[pi_supervisor] {mode}: {message}", stderr)
                 self.assertIn([mode, "start", "basalt"], self.event_list())
         calls = self.herdr_calls()
         self.assertFalse(any(call[:2] == ["agent", "prompt"] for call in calls))

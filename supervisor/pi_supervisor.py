@@ -29,6 +29,7 @@ HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
 HERDR_PROMPT_CANCELLED = object()
 MAX_ATTEMPTS = 3
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
+GUARD_KINDS = {"test", "check", "prompt", "routing"}
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
           "cancelled", "duplicates", "rejected")
 # Outcome quality per terminal dispatch state; held/retry dispatches
@@ -173,6 +174,7 @@ class Queue:
         self.reports = Path(os.environ.get("PI_REPORT_DIR", HOME / "pi-reports"))
         self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
         self.run_ledger = Path(os.environ.get("PI_RUN_LEDGER_PATH", self.logs / "run-ledger.jsonl"))
+        self.corrections = Path(os.environ.get("PI_CORRECTIONS_PATH", self.logs / "corrections.jsonl"))
         runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
         self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
         self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
@@ -220,6 +222,104 @@ class Queue:
                 continue
             if isinstance(task, dict) and task_id(task.get("id")) == key:
                 yield path
+
+    def correction_entries(self):
+        """Read the corrections ledger; any incomplete record raises ValueError."""
+        if not self.corrections.exists():
+            return []
+        entries = []
+        for number, line in enumerate(self.corrections.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError as exc:
+                raise ValueError(f"corrections ledger line {number}: malformed JSON ({exc})") from exc
+            guard = entry.get("guard") if isinstance(entry, dict) else None
+            complete = (isinstance(entry, dict) and isinstance(entry.get("taskId"), str) and entry["taskId"]
+                        and isinstance(guard, dict) and guard.get("kind") in GUARD_KINDS
+                        and isinstance(guard.get("description"), str) and guard["description"].strip()
+                        and all(isinstance(entry.get(field), str) and entry[field].strip()
+                                for field in ("rootCause", "fix")))
+            if not complete:
+                raise ValueError(f"corrections ledger line {number}: not a complete guard record")
+            entries.append(entry)
+        return entries
+
+    def failed_failures(self):
+        """Map each failed task ID to (file name, failure reason); list unreadable files."""
+        failures, broken = {}, []
+        for path in sorted((self.root / "failed").glob("*.json")):
+            try:
+                task = read(path)
+                key = task_id(task.get("id")) if isinstance(task, dict) else ""
+                if not key:
+                    raise ValueError("missing task ID")
+                result = task.get("result", {})
+                reason = result.get("reason") if isinstance(result, dict) else None
+            except (OSError, ValueError, AttributeError):
+                broken.append(path.name)
+                continue
+            failures.setdefault(key, (path.name, reason))
+        return failures, broken
+
+    def correct(self, key, root_cause, fix, guard_kind, guard):
+        """Record a failure correction: failure snapshot, root cause, fix and a permanent guard."""
+        key = task_id(key)
+        if not key:
+            raise ValueError("correct requires a valid task ID")
+        for name, value in (("root cause", root_cause), ("fix", fix),
+                            ("guard description", guard)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"correct requires a nonempty {name}")
+        if guard_kind not in GUARD_KINDS:
+            raise ValueError(f"guard kind must be one of: {', '.join(sorted(GUARD_KINDS))}")
+        with self.locked():
+            failure = None
+            path = next(self.matching_paths("failed", key), None)
+            if path is not None:
+                try:
+                    result = read(path).get("result", {})
+                    failure = {"reason": result.get("reason"), "detail": result.get("detail"),
+                               "file": str(path.relative_to(self.root))}
+                except (OSError, ValueError, AttributeError):
+                    failure = None
+            entry = {"taskId": key, "recordedAt": now(), "failure": failure,
+                     "rootCause": root_cause.strip(), "fix": fix.strip(),
+                     "guard": {"kind": guard_kind, "description": guard.strip()}}
+            self.corrections.parent.mkdir(parents=True, exist_ok=True)
+            with self.corrections.open("a", encoding="utf-8") as ledger:
+                ledger.write(json.dumps(entry) + "\n")
+                ledger.flush()
+                os.fsync(ledger.fileno())
+            self.report(key, "corrected", f"{guard_kind} guard: {guard}")
+        print(f"Recorded correction for {key}: permanent {guard_kind} guard registered.")
+
+    def guards(self):
+        """List permanent guards; fail when a recorded failure has no guard."""
+        entries = self.correction_entries()
+        with self.locked():
+            failures, broken = self.failed_failures()
+        guarded = {entry["taskId"] for entry in entries}
+        unguarded = sorted(key for key in failures if key not in guarded)
+        print(f"Guards: {len(entries)} recorded")
+        for entry in entries:
+            guard = entry["guard"]
+            print(f"- {entry['taskId']} [{guard['kind']}]: {guard['description']}")
+        if unguarded or broken:
+            sys.stdout.flush()
+            print(f"{len(unguarded) + len(broken)} recorded failure(s) have no guard:", file=sys.stderr)
+            for key in unguarded:
+                name, reason = failures[key]
+                print(f"- {key}: {reason} ({name})", file=sys.stderr)
+            for name in broken:
+                print(f"- unreadable failed entry ({name}): repair or remove it", file=sys.stderr)
+            print("Record one with: pi-supervisor.sh correct <task-id> --root-cause <cause> "
+                  "--fix <fix> --guard-kind <kind> --guard <description>", file=sys.stderr)
+            return 1
+        print(f"Failed entries: {len(failures)}; all guarded." if failures
+              else "No guards needed: no failed entries.")
+        return 0
 
     def unused_path(self, state, key):
         path = self.path(state, key)
@@ -790,8 +890,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("once").add_argument("--sync", action="store_true")
-    for command in ("report", "status", "submit"):
+    for command in ("report", "status", "submit", "guards"):
         commands.add_parser(command)
+    correct = commands.add_parser("correct", help="Record a failure correction with a permanent guard")
+    correct.add_argument("task_id")
+    correct.add_argument("--root-cause", required=True)
+    correct.add_argument("--fix", required=True)
+    correct.add_argument("--guard-kind", required=True, choices=sorted(GUARD_KINDS))
+    correct.add_argument("--guard", required=True)
     for command in ("pause", "drain", "resume", "cancel"):
         sub = commands.add_parser(command)
         if command == "cancel":
@@ -824,6 +930,10 @@ def main():
         elif args.command == "report":
             path = queue.reports / (datetime.now().date().isoformat() + ".md")
             print(path.read_text(encoding="utf-8") if path.exists() else f"No report yet ({path}).")
+        elif args.command == "guards":
+            return queue.guards()
+        elif args.command == "correct":
+            queue.correct(args.task_id, args.root_cause, args.fix, args.guard_kind, args.guard)
         else:
             reason = args.reason.strip()
             if not reason:

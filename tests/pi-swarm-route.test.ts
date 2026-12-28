@@ -1,0 +1,62 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const dir = mkdtempSync(join(tmpdir(), "pi-route-"));
+const ssh = join(dir, "ssh");
+
+function fakeSsh(body: string) {
+  writeFileSync(ssh, `#!/bin/sh\nprintf '%s\\n' "$@" > '${dir}/args'\ncat > '${dir}/stdin'\n${body}\n`);
+  chmodSync(ssh, 0o755);
+}
+
+async function load() {
+  process.env.PI_SSH_BIN = ssh;
+  const sent: string[] = [];
+  let onInput: any;
+  const mod = await import("../extensions/dell/pi-swarm-route");
+  mod.default({
+    on: (_name: string, handler: any) => (onInput = handler),
+    sendMessage: (message: any) => sent.push(message.content),
+  });
+  const ctx = { hasUI: true, ui: { setStatus() {}, notify() {} } };
+  return { sent, input: (text: string, extra = {}) => onInput({ text, source: "interactive", ...extra }, ctx) };
+}
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", () => {
+  it("sends the prompt on stdin, not argv, and shows the labelled answer", async () => {
+    fakeSsh("echo '[handled by: Pi Swarm lead in Herdr, basalt/qwen4]'; echo hi");
+    const { sent, input } = await load();
+    const prompt = "fix \"this\"; rm -rf $(pwd)";
+    expect(await input(prompt)).toEqual({ action: "handled" });
+    expect(readFileSync(join(dir, "stdin"), "utf8")).toBe(prompt);
+    expect(readFileSync(join(dir, "args"), "utf8")).not.toContain("rm -rf");
+    expect(sent).toEqual([`> ${prompt}\n\n[handled by: Pi Swarm lead in Herdr, basalt/qwen4]\nhi`]);
+  });
+
+  it("shows a labelled fallback answer even when the remote exits non-zero", async () => {
+    fakeSsh("echo '[not handled: fallback also failed]'; exit 1");
+    const { sent, input } = await load();
+    await input("x");
+    expect(sent[0]).toContain("[not handled: fallback also failed]");
+  });
+
+  it("says so when the Legion cannot be reached", async () => {
+    fakeSsh("echo 'ssh: connect timed out' >&2; exit 255");
+    const { sent, input } = await load();
+    await input("x");
+    expect(sent[0]).toContain("[not handled: no answer from the Legion");
+    expect(sent[0]).toContain("connect timed out");
+  });
+
+  it("leaves commands and extension input local", async () => {
+    const { input } = await load();
+    for (const text of ["/model", "!ls", "  "]) {
+      expect(await input(text)).toEqual({ action: "continue" });
+    }
+    expect(await input("x", { source: "extension" })).toEqual({ action: "continue" });
+  });
+});

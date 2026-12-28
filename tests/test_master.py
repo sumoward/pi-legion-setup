@@ -171,6 +171,14 @@ class MasterRunTest(MasterFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(marker.exists())
 
+    def test_master_uses_home_defaults_for_blank_path_overrides(self):
+        result = self.master(env=dict.fromkeys(
+            ["PI_CODE_DIR", "PI_SWARM_DIR", "PI_LOG_DIR", "PI_REPORT_DIR", "PI_COST_LEDGER_PATH"], ""))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state()["status"], "done")
+        self.assertIn("All phases passed", self.report_text())
+        self.assertEqual(self.ledger_rows()[-1]["event"], "master_complete")
+
 
 class MasterRefusalTest(MasterFixture):
     def assert_no_job_state(self):

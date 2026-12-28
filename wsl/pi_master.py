@@ -34,11 +34,11 @@ def last_line(text):
 class Master:
     def __init__(self, task):
         self.task = task
-        code = Path(os.environ.get("PI_CODE_DIR", HOME / "code"))
-        self.swarm_dir = Path(os.environ.get("PI_SWARM_DIR", code / ".swarm"))
-        self.logs = Path(os.environ.get("PI_LOG_DIR", HOME / "pi-logs"))
-        self.reports = Path(os.environ.get("PI_REPORT_DIR", HOME / "pi-reports"))
-        self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
+        code = Path(os.environ.get("PI_CODE_DIR") or HOME / "code")
+        self.swarm_dir = Path(os.environ.get("PI_SWARM_DIR") or code / ".swarm")
+        self.logs = Path(os.environ.get("PI_LOG_DIR") or HOME / "pi-logs")
+        self.reports = Path(os.environ.get("PI_REPORT_DIR") or HOME / "pi-reports")
+        self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH") or self.logs / "cost-ledger.jsonl")
         self.state_path = self.swarm_dir / f"{task}.json"
         self.phases = []
 

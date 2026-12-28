@@ -17,7 +17,8 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError, worker_label
+from supervisor.herdr_runner import (JOB_ROLES, HerdrClient, HerdrUnavailableError, agent_label,
+                                     role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
 from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
@@ -518,12 +519,14 @@ class Queue:
                 if path.exists() or path.is_symlink():
                     self.quarantine_claim(path, error, task)
                 continue
-            pane = evidence.get("herdrPane")
-            if isinstance(pane, str) and pane:
+            recorded = evidence.get("herdrPanes")
+            panes = recorded.values() if isinstance(recorded, dict) else [evidence.get("herdrPane")]
+            panes = [pane for pane in panes if isinstance(pane, str) and pane]
+            if panes:
                 try:
-                    HerdrClient().close_pane(pane)
+                    HerdrClient().close_panes(panes)
                 except HerdrUnavailableError as exc:
-                    print(f"Could not close orphaned Herdr pane {pane}; keeping claim: {exc}", file=sys.stderr)
+                    print(f"Could not close orphaned Herdr pane {exc}; keeping claim", file=sys.stderr)
                     count += 1
                     continue
             self.finish(path, task, "cancelled" if cancel else "failed",
@@ -704,42 +707,80 @@ class Queue:
             write(path, task)
             return bool(task.get("cancel"))
 
-    def run_herdr(self, runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence):
+    def run_herdr(self, runner, key, token, fd, log, worktree, deadline, profile, prompt, evidence):
+        """Run lead, builder, tester and judge in turn, each in its own pane of one job tab."""
         client = HerdrClient()
-        tab = client.create_job_tab(client.find_workspace(), key, worktree,
-                                    {"PI_TASK_ID": key, "PI_LOCAL_PROFILE": profile, "PI_ROLE": "worker"})
-        pane = tab.panes["worker"]
-        label = worker_label(key)
+        workspace = client.find_workspace()
+
+        def pane_env(role):
+            return {"PI_TASK_ID": key, "PI_LOCAL_PROFILE": profile, "PI_ROLE": role}
+
+        tab = client.create_job_tab(workspace, key, worktree, pane_env("lead"), "lead")
 
         def cancelled():
             with self.locked():
                 _, task = self.owned_task(key, token)
                 return bool(task.get("cancel"))
 
+        def pane_evidence(role):
+            return dict(executionMode="herdr", herdrWorkspace=tab.workspace_id, herdrTab=tab.tab_id,
+                        herdrPane=tab.panes[role], herdrAgent=agent_label(key, role),
+                        herdrPanes=dict(tab.panes))
+
+        def out_of_time():
+            if time.monotonic() < deadline:
+                return False
+            evidence.update(provider="", model="")  # no model has been prompted yet
+            return True
+
         try:
-            pane_evidence = dict(executionMode="herdr", herdrWorkspace=tab.workspace_id,
-                                 herdrTab=tab.tab_id, herdrPane=pane, herdrAgent=label)
-            if self.save_evidence(key, token, evidence | pane_evidence):
-                return None
-            client.rename_pane(pane, "worker")
-            if cancelled() or not client.start_agent(label, pane, runner, cancelled):
-                return None
-            tab.agents["worker"] = label
-            evidence.update(pane_evidence)
-            if cancelled():
-                return None
-            try:
-                return self.run_child(client.prompt_argv(label, prompt), key, token, fd, log,
-                                      cwd=worktree, timeout=timeout,
-                                      running_cancel_result=HERDR_PROMPT_CANCELLED)
-            finally:
-                output = client.read_agent_output(label, pane)
-                log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())
+            # Every agent is ready before the first prompt, so a Herdr failure can still fall back.
+            for role, anchor, direction, read_only, _ in JOB_ROLES:
+                # "job-" keeps these apart from the interactive wall's "lead" and "worker*" labels.
+                if out_of_time():
+                    return 124
+                if anchor:
+                    tab.add_role_pane(client, role, worktree, pane_env(role), anchor, direction, f"job-{role}")
+                if self.save_evidence(key, token, evidence | pane_evidence(role)):
+                    return None
+                if not anchor:
+                    client.rename_pane(tab.panes[role], f"job-{role}")
+                argv = runner + ["--lead-strict"] if read_only else runner
+                label = agent_label(key, role)
+                if cancelled() or not client.start_agent(label, tab.panes[role], argv, cancelled, deadline):
+                    return None if cancelled() or not out_of_time() else 124
+                tab.agents[role] = label
+
+            reports = {}
+            cancelled_result = None  # HERDR_PROMPT_CANCELLED once a model has run
+            for role, _, _, _, brief in JOB_ROLES:
+                evidence.update(pane_evidence(role))
+                if self.save_evidence(key, token, evidence):
+                    return cancelled_result
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if cancelled_result is None:
+                        evidence.update(provider="", model="")
+                    return 124
+                log.write(f"=== {role} ===\n".encode())
+                label = tab.agents[role]
+                try:
+                    rc = self.run_child(client.prompt_argv(label, role_prompt(role, brief, prompt, reports)),
+                                        key, token, fd, log, cwd=worktree, timeout=remaining,
+                                        running_cancel_result=HERDR_PROMPT_CANCELLED)
+                finally:
+                    output = client.read_agent_output(label, tab.panes[role])
+                    log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())
+                if rc != 0:
+                    return cancelled_result if rc is None else rc
+                cancelled_result = HERDR_PROMPT_CANCELLED
+                reports[role] = output
+            return 0
         finally:
             try:
-                client.close_pane(pane)
+                client.close_panes(tab.panes.values())
             except HerdrUnavailableError as exc:
-                raise HerdrCleanupError(f"Could not close Herdr pane {pane}; keeping claim: {exc}") from exc
+                raise HerdrCleanupError(f"Could not close Herdr pane {exc}; keeping claim") from exc
 
     def execute(self, task, key, token, fd, log, evidence):
         profile = task.get("localProfile")
@@ -809,7 +850,7 @@ class Queue:
         evidence.update(provider=profile, model=local_target(profile)[1])
         deadline = time.monotonic() + timeout
         try:
-            rc = self.run_herdr(runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence)
+            rc = self.run_herdr(runner, key, token, fd, log, worktree, deadline, profile, prompt, evidence)
         except HerdrUnavailableError as exc:
             message = f"Herdr unavailable ({exc}); falling back to headless runner"
             log.write(f"{message}\n".encode())

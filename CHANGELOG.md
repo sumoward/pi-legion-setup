@@ -18,6 +18,10 @@ Work merged after the v0.1.0 cut belongs here.
 - Plan gate: queue jobs, `job-init` and `dispatch` need a plan (why, how,
   successCriteria, nonGoals, inputs, stopConditions, assumptions) and the
   plan is put in the model prompt. Breaking: planless jobs are refused, and `swarm job master` now needs `--plan`.
+- A queue job shown in Herdr now runs as four roles in one tab: lead,
+  builder, tester and judge take turns, each in its own sandboxed pane
+  (lead and judge read-only). `timeoutSec` covers all four turns; the
+  headless fallback stays single-agent.
 - Domain model (`docs/DOMAIN-MODEL.md`) and a per-PR ripple checklist
   in the pull request template.
 - Types that make illegal states fail: `TaskState` (unknown job status

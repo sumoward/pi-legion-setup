@@ -42,6 +42,8 @@ def receipt(owner, sha='abc1234', **over):
               'summary': 'ok', 'acknowledgedAt': '2026-12-20T21:00:00Z',
               'completedAt': '2026-12-20T21:30:00Z',
               'receipt': {'candidate': sha, 'owner': owner, 'exitCode': 0}}
+    if owner == 'worker2':
+        record['receipt']['gate'] = {'verdict': 'ACCEPT', 'judgeLogFile': '/private/judge.log'}
     record.update(over)
     return record
 
@@ -136,6 +138,13 @@ class T(unittest.TestCase):
         self.assertTrue(good['jobs'][0]['prReady'])
         self.assertEqual(good['state'], 'pr_ready')
         self.assertEqual(good['prReady'][0]['candidateSha'], sha)
+        self.assertNotIn('/private/judge.log', json.dumps(good))
+        legacy_review = receipt('worker2', sha)
+        del legacy_review['receipt']['gate']
+        legacy = self.build(job_files=[('job1.json', job(
+            repo, wt, candidate=candidate,
+            review=legacy_review, test=receipt('shell', sha)))])
+        self.assertFalse(legacy['jobs'][0]['prReady'])
         # Drift: another commit on the worker branch invalidates readiness.
         (wt / 'c.txt').write_text('drift\n')
         subprocess.run(['git', 'add', '.'], cwd=wt, check=True)

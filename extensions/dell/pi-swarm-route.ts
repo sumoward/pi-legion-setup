@@ -1,7 +1,7 @@
 // Dell-side Pi extension: send each typed prompt to wsl/pi_ask.py on the Legion
 // over SSH and show its labelled answer. Slash and ! commands stay local.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { writeSync } from "node:fs";
 
 const HOST = process.env.PI_LEGION_SSH || "sumow@gaming-1";
 const REMOTE = process.env.PI_LEGION_ASK || "python3 ~/code/pi-legion-setup/wsl/pi_ask.py";
@@ -24,8 +24,19 @@ export function askLegion(text: string): Promise<string> {
   });
 }
 
-// Pi redirects console.log to stderr outside the TUI.
-const print = (text: string) => writeFileSync(1, `${text}\n`);
+// Pi redirects console.log to stderr outside the TUI. A full pipe raises EAGAIN,
+// and a throwing input handler would hand the prompt to the Dell model.
+async function print(text: string) {
+  const data = Buffer.from(`${text}\n`);
+  for (let offset = 0; offset < data.length; ) {
+    try {
+      offset += writeSync(1, data, offset);
+    } catch (error: any) {
+      if (error.code !== "EAGAIN") return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+}
 
 export default function (pi: any) {
   pi.on("input", async (event: any, ctx: any) => {
@@ -36,7 +47,7 @@ export default function (pi: any) {
     if (event.images?.length) {
       const note = "[not handled: images cannot be sent to the Legion; remove them and resend]";
       if (ctx.hasUI) ctx.ui.notify(note, "error");
-      else print(note);
+      else await print(note);
       return { action: "handled" };
     }
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", "asking the Legion swarm…");
@@ -45,7 +56,7 @@ export default function (pi: any) {
     ctx.sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
     pi.sendMessage({ customType: "pi-swarm", content: `> ${text}\n\n${answer}`, display: true });
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", undefined);
-    else print(answer);
+    else await print(answer);
     return { action: "handled" };
   });
 }

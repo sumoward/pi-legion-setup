@@ -3,13 +3,19 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const stdout = vi.hoisted(() => [] as string[]);
+const stdout = vi.hoisted(() => ({ text: "", errors: [] as string[] }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
-    writeFileSync: (file: any, data: any, options?: any) =>
-      file === 1 ? void stdout.push(data) : fs.writeFileSync(file, data, options),
+    writeSync: (fd: number, data: any, offset: number) => {
+      if (fd !== 1) return fs.writeSync(fd, data, offset);
+      const code = stdout.errors.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+      const chunk = data.subarray(offset, offset + 7);
+      stdout.text += chunk;
+      return chunk.length;
+    },
   };
 });
 
@@ -60,8 +66,19 @@ describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", (
     fakeSsh("echo '[handled by: x]'; echo hi");
     const { sent, input } = await load(false);
     await input("x");
-    expect(stdout).toEqual(["[handled by: x]\nhi\n"]);
+    expect(stdout.text).toBe("[handled by: x]\nhi\n");
     expect(sent).toEqual(["> x\n\n[handled by: x]\nhi"]);
+  });
+
+  it("keeps the prompt handled when stdout is full or closed", async () => {
+    fakeSsh("echo '[handled by: x]'; echo hi");
+    const { input } = await load(false);
+    stdout.text = "";
+    stdout.errors = ["EAGAIN"];
+    expect(await input("x")).toEqual({ action: "handled" });
+    expect(stdout.text).toBe("[handled by: x]\nhi\n");
+    stdout.errors = ["EPIPE"];
+    expect(await input("x")).toEqual({ action: "handled" });
   });
 
   it("shows a labelled fallback answer even when the remote exits non-zero", async () => {

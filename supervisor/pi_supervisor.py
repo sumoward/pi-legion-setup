@@ -26,6 +26,7 @@ HOME = Path.home()
 PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
 HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
+HERDR_PROMPT_CANCELLED = object()
 MAX_ATTEMPTS = 3
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
@@ -534,7 +535,8 @@ class Queue:
             raise ValueError("stale worker completion")
         return path, task
 
-    def run_child(self, argv, key, token, fd, log, *, timeout, cwd=None, prompt=None, stdout=None):
+    def run_child(self, argv, key, token, fd, log, *, timeout, cwd=None, prompt=None,
+                  stdout=None, running_cancel_result=None):
         with self.locked():
             path, task = self.owned_task(key, token)
             if task.get("cancel"):
@@ -562,7 +564,7 @@ class Queue:
                     _, task = self.owned_task(key, token)
                     cancelled = bool(task.get("cancel"))
                 if cancelled or time.monotonic() >= deadline:
-                    return None if cancelled else 124
+                    return running_cancel_result if cancelled else 124
         finally:
             if child.returncode is None:
                 stop_child(child)
@@ -605,7 +607,8 @@ class Queue:
                 return None
             try:
                 return self.run_child(client.prompt_argv(label, prompt), key, token, fd, log,
-                                      cwd=worktree, timeout=timeout)
+                                      cwd=worktree, timeout=timeout,
+                                      running_cancel_result=HERDR_PROMPT_CANCELLED)
             finally:
                 output = client.read_agent_output(label, pane)
                 log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())
@@ -691,7 +694,11 @@ class Queue:
             self.save_evidence(key, token, evidence)
             rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
         else:
-            if rc == 0 and verify is not None:
+            if rc is None:
+                evidence.update(provider="", model="")
+            elif rc is HERDR_PROMPT_CANCELLED:
+                rc = None
+            elif rc == 0 and verify is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     rc = 124

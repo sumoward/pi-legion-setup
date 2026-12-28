@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "swarm-history"))
@@ -231,6 +232,18 @@ class RunSummaryTest(unittest.TestCase):
             ledger.main(["runs", "--run-ledger", str(self.path)])
         self.assertIn("Runs recorded: 0", out.getvalue())
         self.assertIn("Quality: none", out.getvalue())
+
+    def test_run_ledger_path_defaults_to_supervisor_environment(self):
+        explicit = self.path.with_name("custom.jsonl")
+        for path, key in ((self.path, "log-dir"), (explicit, "explicit")):
+            path.write_text(json.dumps(self.local(key, "2026-12-28T10:00:00Z", 2)) + "\n")
+        for override, expected in (("", "log-dir"), (str(explicit), "explicit")):
+            with self.subTest(override=override), patch.dict(
+                "os.environ", PI_LOG_DIR=self.tmp.name, PI_RUN_LEDGER_PATH=override
+            ), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ledger.main(["runs", "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["summary"]["recent"][0]["taskId"],
+                             expected)
 
     def test_run_rows_never_leak_into_build_counts(self):
         self.write(self.local("r1", "2026-12-28T10:00:00Z", 2.0))

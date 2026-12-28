@@ -152,6 +152,14 @@ if mode == "--check":"""))
         last_start = max(i for i, kind in enumerate(kinds) if kind == ["agent", "rename"])
         self.assertLess(last_start, kinds.index(["agent", "prompt"]))
         self.assertEqual(calls[-4:], [["pane", "close", pane] for pane in panes.values()])
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertEqual(record["verification"], "passed")
+        self.assertEqual(record["decisions"][-1]["chose"], "visible Herdr panes")
+        self.assertEqual([step["exit"] for step in record["commands"]], [0] * 7)
+        for step, role in zip(record["commands"][2:6], panes):
+            self.assertIn(f"herdr agent prompt visible-{role}", step["run"])
+        self.assertIn("--test-only", record["commands"][6]["run"])
+        self.assertIn("Herdr only reports", " ".join(record["uncertainty"]))
         self.assertEqual(self.event_list(), [])
 
     def test_partial_tab_falls_back_and_closes_created_panes(self):
@@ -260,6 +268,9 @@ if mode == "--check":"""))
                          ("basalt", "qwen4", 0.0))
         self.assertEqual([c[2] for c in self.herdr_calls() if c[:2] == ["pane", "close"]],
                          ["w3:p9", "w3:p10", "w3:p11", "w3:p12"])
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertIn("herdr agent prompt", record["commands"][-1]["run"])
+        self.assertIsNone(record["commands"][-1]["exit"])
         self.assertEqual(self.event_list(), [])
 
     def test_cancel_between_roles_still_attributes_the_model(self):

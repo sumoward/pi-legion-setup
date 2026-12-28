@@ -78,6 +78,13 @@ class LiveTerminalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live.read_job_output(key, self.queue, self.logs)
 
+    def test_output_finds_receipt_by_id_when_filename_differs(self):
+        self.receipt("done", "unrelated-filename", id="finished")
+        self.log("finished", "final output")
+        self.assertEqual(live.list_jobs(self.queue, self.logs)["jobs"][0]["id"], "finished")
+        snapshot = live.read_job_output("finished", self.queue, self.logs)
+        self.assertEqual((snapshot["state"], snapshot["text"]), ("done", "final output"))
+
     def test_herdr_read_and_fallback(self):
         path = self.log("active", "saved output\n")
         binary = self.root / "herdr"

@@ -78,16 +78,16 @@ def _receipts(queue, folder, key=None):
     directory = queue / folder
     if directory.is_symlink():
         return
-    if key is None:
-        paths = directory.glob("*.json")
-    else:
-        path = directory / (key + ".json")
-        receipt = _receipt(path)
+    direct = None
+    if key is not None:
+        direct = directory / (key + ".json")
+        receipt = _receipt(direct)
         if receipt and receipt[0] == key:
             yield receipt
             return
-        paths = directory.glob(f"{key}-*.json")
-    for path in paths:
+    for path in directory.glob("*.json"):
+        if path == direct:
+            continue
         receipt = _receipt(path)
         if receipt and (key is None or receipt[0] == key):
             yield receipt

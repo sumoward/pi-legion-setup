@@ -337,7 +337,7 @@ def import_queue(queue_root="~/pi-queue"):
     """
     root = Path(os.path.expanduser(str(queue_root)))
     entries, warnings = [], []
-    for state in ("done", "failed", "cancelled"):
+    for state in ("done", "failed", "needs_review", "cancelled"):
         for path in sorted((root / state).glob("*.json")):
             try:
                 if path.is_symlink() or not path.is_file() \
@@ -607,7 +607,7 @@ FAILED_OUTCOMES = ("failed", "cancelled", "rejected")
 NON_BUILD_OUTCOMES = FAILED_OUTCOMES + ("held", "retry")
 # Mirrors supervisor.RUN_QUALITY: the quality a run gets when its row
 # carries no explicit quality field.
-RUN_QUALITY_FALLBACK = {"done": "passed", "failed": "failed",
+RUN_QUALITY_FALLBACK = {"done": "passed", "failed": "failed", "needs_review": "unreviewed",
                         "cancelled": "cancelled", "held": "not-run",
                         "retry": "retry"}
 

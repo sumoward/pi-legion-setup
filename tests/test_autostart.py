@@ -162,6 +162,38 @@ class TestAutostartSetup(unittest.TestCase):
         self.assertIn('swarm-history/peer_link.py', ps1)
         self.assertIn('pi-swarm-dashboard.service', ps1)
         self.assertIn('pi-status-api.service', ps1)
+        self.assertIn('--wall --peer-link --with-supervisor', ps1)
+        # A failed model must not stop WSL, SSH, the dashboards or the queue.
+        self.assertNotIn('elseif ($exitCode -eq 0)', ps1)
+
+    def test_wsl_boot_script_continues_when_the_backend_is_down(self):
+        ps1 = (REPO / 'scripts' / 'legion-autostart.ps1').read_text()
+        script = ps1.split("$wslBootScript = @'\n", 1)[1].split("\n'@", 1)[0]
+        script = (script.replace('@BACKEND_URL@', 'http://127.0.0.1:1/health').replace('@CURL_FLAGS@', '-fsS')
+                  .replace('@BACKEND_PROFILE@', 'basalt').replace('@BACKEND_MODEL@', 'basalt/qwen4'))
+        with tempfile.TemporaryDirectory() as tmp:
+            wsl = Path(tmp) / 'code' / 'pi-legion-setup' / 'wsl'
+            wsl.mkdir(parents=True)
+            for name in ('ensure-swarm-wall.sh', 'install-systemd-autostart.sh'):
+                (wsl / name).write_text(f'echo "RAN {name} $*"\n')
+            result = subprocess.run(['bash', '-c', script], env={**os.environ, 'HOME': tmp},
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('WSL_BACKEND=DOWN', result.stdout)
+        self.assertNotIn('RAN ensure-swarm-wall.sh', result.stdout)
+        self.assertIn('RAN install-systemd-autostart.sh --wall --peer-link --with-supervisor --backend basalt',
+                      result.stdout)
+
+    def test_queue_unit_uses_the_checkout_and_the_selected_backend(self):
+        unit = (REPO / 'supervisor/systemd/pi-supervisor.service').read_text()
+        self.assertIn('%h/code/pi-legion-setup/supervisor/pi-supervisor.sh once', unit)
+        self.assertLess(unit.index('Environment=PI_LOCAL_PROFILE'), unit.index('EnvironmentFile=-'))
+
+    def test_wsl_keepalive_task_has_no_time_limit_and_can_be_removed(self):
+        install = (REPO / 'scripts/install-wsl-keepalive.ps1').read_text()
+        self.assertIn('--exec sleep infinity', install)
+        self.assertIn('ExecutionTimeLimit ([TimeSpan]::Zero)', install)
+        self.assertIn('PiLegionWslKeepAlive', (REPO / 'scripts/uninstall-autostart.ps1').read_text())
 
     def test_wall_and_peer_link_systemd_units(self):
         wall_unit = (REPO / 'supervisor' / 'systemd' / 'pi-swarm-wall.service').read_text()

@@ -91,7 +91,14 @@ case "$3" in
   status) ;;
 esac
 """)
-        self.stub("worktree", 'printf "worktree %s\\n" "$*" >> "$CALLS"; printf "%s\\n" "$4"')
+        # A linked worktree with the metadata git keeps outside it.
+        self.stub("worktree", """printf 'worktree %s\\n' "$*" >> "$CALLS"
+tree="$HOME/trees/$5"; admin="$4/.git/worktrees/$5"
+mkdir -p "$tree" "$admin"
+echo "gitdir: $admin" > "$tree/.git"
+echo "$tree/.git" > "$admin/gitdir"
+echo "$tree"
+""")
         self.calls = self.home / "calls"
         self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], CALLS=str(self.calls),
                         PI_LOCAL_RUNNER=str(self.runner), PI_WORKTREE_HELPER=str(self.bin / "worktree"),
@@ -159,6 +166,22 @@ esac
         commands = self.calls.read_text()
         self.assertLess(commands.index("runner basalt --check"), commands.index(" fetch origin"))
         self.assertLess(commands.index(" fetch origin"), commands.index("runner basalt --headless"))
+
+    def test_github_never_runs_git_in_a_worktree_whose_metadata_the_job_replaced(self):
+        self.runner.write_text(self.runner.read_text() + """
+    import pathlib, shutil
+    pathlib.Path(".git").unlink()
+    pathlib.Path(".git").mkdir()
+    print("model output with a secret")
+""")
+        summary = self.home / "summary"
+        result = self.launch("pi-github-dispatch.sh", PI_TASK_ID="hostile", GITHUB_STEP_SUMMARY=str(summary))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("untrusted worktree", result.stderr)
+        after = self.calls.read_text().split("runner basalt --headless", 1)[1]
+        self.assertNotIn("git ", after)
+        # Actions logs and summaries of this repository are public.
+        self.assertNotIn("model output", result.stdout + result.stderr + summary.read_text())
 
     def test_github_clones_same_basename_under_each_owner(self):
         for owner in ("first", "second"):

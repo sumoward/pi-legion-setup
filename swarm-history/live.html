@@ -65,7 +65,7 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
       <select id="filter">
         <option value="">All jobs</option><option value="running">Running</option>
         <option value="queued">Queued</option><option value="done">Done</option>
-        <option value="failed">Failed</option>
+        <option value="failed">Failed</option><option value="needs review">Needs review</option>
       </select>
     </div>
     <div id="jobs"></div>
@@ -75,7 +75,7 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
 <script>
 const BASE = location.pathname.replace(/\/+$/, '');
 const $ = id => document.getElementById(id);
-const states = {running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed'};
+const states = {running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', 'needs review': 'Needs review'};
 let jobs = [], selected = '', selection = 0, paused = false, busy = false, again = false;
 let pinned = false, selectedState = '', lastText = '', lastChangedAt = '', lastCheckedAt = '', refreshFailed = false;
 let listKey = '';
@@ -167,8 +167,9 @@ async function refresh() {
     const data = await api('jobs');
     jobs = data.jobs;
     $('counts').textContent = Object.keys(states).map(state => `${data.counts[state]} ${state}`).join(' · ');
-    const shown = jobs.filter(job => job.state === 'done' || job.state === 'failed').length;
-    const total = data.counts.done + data.counts.failed;
+    const finished = ['done', 'failed', 'needs review'];
+    const shown = jobs.filter(job => finished.includes(job.state)).length;
+    const total = finished.reduce((sum, state) => sum + data.counts[state], 0);
     $('recent').textContent = shown < total ? `Showing the latest ${shown} of ${total} finished jobs.` : '';
     followSelection();
     renderQueue();

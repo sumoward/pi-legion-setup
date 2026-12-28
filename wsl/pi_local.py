@@ -277,8 +277,7 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
 # (DENY_DIR_NAMES / DENY_BASENAME_GLOBS / _TEMPLATE_SUFFIXES). The installed
 # launcher cannot rely on importing that module, so the constants live here
 # too; tests/test_pi_local.py checks parity against the policy when present.
-# ".config/gcloud" is the one policy entry omitted: it is nested, and this
-# scan only masks top-level workspace entries.
+# ".config/gcloud" is the one policy entry omitted: this scan matches single names.
 _DENY_DIR_NAMES = frozenset({
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker",
     "keyrings", ".password-store",
@@ -291,6 +290,25 @@ _DENY_BASENAME_GLOBS = (
     "*_token", "*_token.*", "token.json", ".git-credentials",
 )
 _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+
+
+# Below the top level, broad name patterns would blank ordinary source files
+# (secret_scan.py), and dependency trees ship public certificates.
+_BROAD_GLOBS = frozenset({"credentials*", "*secret*", "*_token", "*_token.*"})
+_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".html", ".java", ".js", ".jsx", ".kt", ".lua",
+    ".md", ".mjs", ".php", ".ps1", ".py", ".rb", ".rs", ".sh", ".sql", ".svg", ".swift", ".ts", ".tsx",
+})
+_UNSCANNED_DIRS = frozenset({".git", ".tox", ".venv", "__pycache__", "node_modules", "site-packages", "venv"})
+
+
+def _is_denied_nested(name):
+    if not _is_denied_name(name):
+        return False
+    lowered = name.lower()
+    if Path(lowered).suffix not in _SOURCE_SUFFIXES or lowered in _DENY_DIR_NAMES:
+        return True
+    return any(fnmatch.fnmatchcase(lowered, glob) for glob in _DENY_BASENAME_GLOBS if glob not in _BROAD_GLOBS)
 
 
 def _is_denied_name(name):
@@ -422,8 +440,9 @@ def _mask_destination(workspace, workspace_resolved, entry):
 
 
 def workspace_mask_args(workspace, mask_file):
-    """Scan the workspace top level for denied entries; return bubblewrap
-    mask args to place after the workspace bind.
+    """Scan the workspace for denied entries; return bubblewrap mask args to
+    place after the workspace bind. Nested symlinks are left alone: their
+    targets are scanned by name wherever they really are.
 
     Directories are masked with --tmpfs, files with a read-only bind of
     ``mask_file`` -- a zero-length regular file the caller keeps alive for
@@ -454,7 +473,35 @@ def workspace_mask_args(workspace, mask_file):
             mask_args.extend(["--tmpfs", destination[0]])
         else:
             mask_args.extend(["--ro-bind", str(mask_file), destination[0]])
+
+    def unreadable(error):
+        raise ValueError(f"cannot scan the workspace for secrets: {error.filename}") from error
+
+    top = {entry.name for entry in entries if entry.is_dir() and not entry.is_symlink()
+           and entry.name not in _UNSCANNED_DIRS and not _is_denied_name(entry.name)}
+    for name in sorted(top):
+        for directory, folders, files in os.walk(workspace / name, onerror=unreadable):
+            base = Path(directory)
+            kept = []
+            for folder in sorted(folders):
+                path = base / folder
+                if path.is_symlink() or folder in _UNSCANNED_DIRS:
+                    continue
+                destination = f"/workspace/{path.relative_to(workspace)}"
+                if not _is_denied_nested(folder):
+                    kept.append(folder)
+                elif destination not in seen:
+                    seen.add(destination)
+                    mask_args.extend(["--tmpfs", destination])
+            folders[:] = kept
+            for file in sorted(files):
+                path = base / file
+                destination = f"/workspace/{path.relative_to(workspace)}"
+                if _is_denied_nested(file) and not path.is_symlink() and destination not in seen:
+                    seen.add(destination)
+                    mask_args.extend(["--ro-bind", str(mask_file), destination])
     return mask_args
+
 
 def linked_git_mount(workspace):
     gitfile = workspace / ".git"
@@ -514,7 +561,11 @@ def sandbox(bwrap, package, node, workspace, bridge, config, profile, smoke, git
            "--bind", str(budget.directory), "/limits", "--setenv", "PI_MAX_ROLE_TOOLS", str(budget.tools)]
           if budget else []),
         *git_mount,
-        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace", *mask_args,
+        "--ro-bind" if lead_strict else "--bind", str(workspace), "/workspace",
+        # Host git later trusts this entry, so a job must not be able to replace it.
+        *(["--ro-bind", str(Path(workspace) / ".git"), "/workspace/.git"]
+          if not lead_strict and os.path.lexists(Path(workspace) / ".git") else []),
+        *mask_args,
         "--chdir", "/workspace",
         "--setenv", "HOME", "/home/pi", "--setenv", "PI_CODING_AGENT_DIR", "/home/pi/agent",
         "--setenv", "PATH", "/pi-node:/usr/bin", "--setenv", "TERM", os.environ.get("TERM", "xterm"),

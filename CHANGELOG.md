@@ -8,8 +8,26 @@ Semantic Versioning (see `docs/RELEASE-PREP.md`).
 
 Work merged after the v0.1.0 cut belongs here.
 
+### Changed
+
+- Queue jobs that ran without a tester and judge (the headless fallback) end in
+  `needs_review`, not `done`. Breaking for scripts that read `~/pi-queue/done`.
+- The queue runs from `~/code/pi-legion-setup`, one job at a time, and follows
+  the backend in `autostart.env`. `pi-supervisor.sh status` shows the commit.
+- Autostart brings up WSL, the dashboards and the queue timer even when the
+  model fails to start. Use `pi-supervisor.sh pause` to hold the queue across
+  a reboot; stopping the timer lasts only until the next one.
+- The Dell route wakes an idle Basalt and answers `[not handled: ...]` rather
+  than loading Ollama beside a running Basalt.
+
+### Fixed
+
+- A dead job no longer blocks the queue for ever when Herdr does not answer.
+- The dashboards share one redaction list and cover more key formats.
+
 ### Added
 
+- `scripts/install-wsl-keepalive.ps1` keeps the WSL distro running.
 - Correction-to-guard loop: `pi-supervisor.sh correct` records a failed job's
   root cause, fix and a permanent guard (test, check, prompt or routing)
   in `~/pi-logs/corrections.jsonl`; `pi-supervisor.sh guards` lists guards
@@ -43,6 +61,9 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Security
 
+- A sandboxed job can no longer replace its worktree's `.git`, and host git
+  refuses a worktree whose metadata changed. Secrets in subfolders are masked.
+- GitHub dispatch no longer copies model output to public logs or issues.
 - Dashboard and voice server (`swarm-history/server.py`) checks `Host`
   on every request (except on a wildcard bind), and `Origin` and
   `Content-Type` on voice POSTs, blocking DNS rebinding and cross-site

@@ -16,6 +16,7 @@ PROFILE="${PI_LOCAL_PROFILE:-basalt}"
 SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]:-$0}")")"
 LOCAL_RUNNER="${PI_LOCAL_RUNNER:-$SCRIPT_DIR/pi_local.py}"
 WORKTREE_HELPER="${PI_WORKTREE_HELPER:-$SCRIPT_DIR/pi-worktree.sh}"
+GIT_GUARD="$SCRIPT_DIR/pi_git_guard.py"
 if [[ ! -f "$WORKTREE_HELPER" && -z "${PI_WORKTREE_HELPER:-}" ]]; then
   WORKTREE_HELPER="$HOME/pi-worktree.sh"
 fi
@@ -143,6 +144,12 @@ PY
 
 setup_transient_git_auth
 
+# Git in the job's worktree never needs a token, a hook or a file-system monitor.
+job_git() {
+  env -u GH_TOKEN -u PI_DISPATCH_GH_TOKEN -u GIT_ASKPASS \
+    git -C "$WT_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+}
+
 echo "=== Pi Legion GitHub Runner Dispatch ==="
 echo "Target Repo : $TARGET_REPO"
 echo "Task ID     : $TASK_ID"
@@ -221,27 +228,33 @@ PI_EXIT=0
 
 scrub_secrets_in_file "$LOG_FILE"
 echo "[DISPATCH] Pi finished with exit code $PI_EXIT."
-TAIL_OUT="$(tail -n 80 "$LOG_FILE" || true)"
-echo "--- Pi output (last 80 lines) ---"
-echo "$TAIL_OUT"
+# This repository's Actions logs, summaries and issues are public: never copy model output there.
+echo "[DISPATCH] Full output stays on this machine: $(basename "$LOG_FILE")"
 
 PR_URL=""
 DIFF_STAT=""
 COMMIT_MSG="pi(${TASK_ID}): automated task via Legion WSL2 Pi Swarm"
 
 # Check for file changes in the isolated worktree
-CHANGES="$(git -C "$WT_DIR" status --porcelain)"
+# Pi could write anywhere in it, so prove its Git metadata before any host git call.
+CHANGES=""
+if [[ "$PI_EXIT" == 0 ]] && ! python3 "$GIT_GUARD" "$WT_DIR"; then
+  PI_EXIT=1
+fi
+if [[ "$PI_EXIT" == 0 ]]; then
+  CHANGES="$(job_git status --porcelain)"
+fi
 if [[ "$PI_EXIT" != 0 ]]; then
   echo "[DISPATCH] Held or failed; preserving $WT_DIR and $LOG_FILE without committing or publishing."
 elif [[ -n "$CHANGES" ]]; then
   echo "[DISPATCH] Changes detected in worktree; committing to branch $BRANCH..."
-  git -C "$WT_DIR" add -A
-  git -C "$WT_DIR" commit -m "$COMMIT_MSG"
-  DIFF_STAT="$(git -C "$WT_DIR" show --stat --oneline HEAD)"
+  job_git add -A
+  job_git commit -m "$COMMIT_MSG"
+  DIFF_STAT="$(job_git show --no-ext-diff --no-textconv --stat --oneline HEAD)"
 
   if [[ "$OPEN_DRAFT_PR" == "true" ]]; then
     echo "[DISPATCH] Pushing feature branch $BRANCH and opening Draft PR..."
-    git -C "$WT_DIR" push -u "https://github.com/${TARGET_REPO}.git" "$BRANCH"
+    git -C "$WT_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null push -u "https://github.com/${TARGET_REPO}.git" "$BRANCH"
     if command -v gh >/dev/null 2>&1; then
       PR_BODY="Automated draft PR produced by Brian's Legion WSL2 Pi Swarm.\n\n- **Task ID**: \`${TASK_ID}\`\n- **Model**: \`${MODEL}\`\n- **Branch**: \`${BRANCH}\`\n\nHuman review required before merging."
       PR_URL="$(gh pr create --repo "$TARGET_REPO" --base "$BASE_BRANCH" --head "$BRANCH" --draft --title "pi(${TASK_ID}): draft changes" --body "$(printf '%b' "$PR_BODY")" 2>&1 || true)"
@@ -270,11 +283,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       echo "$DIFF_STAT"
       echo '```'
     fi
-    echo ""
-    echo "#### Pi Response (tail)"
-    echo '```text'
-    echo "$TAIL_OUT"
-    echo '```'
+    echo "- **Log (on the Legion only)**: \`$(basename "$LOG_FILE")\`"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
@@ -295,12 +304,7 @@ if [[ -n "$ISSUE_NUMBER" ]] && command -v gh >/dev/null 2>&1; then
       echo '```'
     fi
     echo ""
-    echo "<details><summary>Pi output (last 80 lines)</summary>"
-    echo ""
-    echo '```text'
-    echo "$TAIL_OUT"
-    echo '```'
-    echo "</details>"
+    echo "Log (on the Legion only): \`$(basename "$LOG_FILE")\`"
   } > "$COMMENT_FILE"
   GH_TOKEN="${PI_DISPATCH_GH_TOKEN:-${GH_TOKEN:-}}" gh issue comment "$ISSUE_NUMBER" --repo "$DISPATCH_REPO" --body-file "$COMMENT_FILE" || true
 fi

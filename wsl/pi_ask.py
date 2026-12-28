@@ -2,8 +2,8 @@
 """Answer one request from stdin: Pi Swarm lead in Herdr first, Legion Ollama second.
 
 The first output line always names the path that handled the request.
-Falls back to Ollama only when the Basalt or swarm dispatcher check fails;
-a request the lead accepted is re-run only if Basalt then fails and the lead
+An idle Basalt is woken first. Ollama answers only when Basalt is not running:
+both engines do not fit on the GPU together. A request the lead accepted is re-run only if Basalt then fails and the lead
 stopped without calling any tool. Stdlib only, no imports from this repo.
 """
 import fcntl
@@ -13,6 +13,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -21,6 +23,7 @@ BASALT_URL = os.environ.get("PI_BASALT_URL", "http://127.0.0.1:8080")
 WORKSPACE = os.environ.get("PI_HERDR_WORKSPACE", "pi-swarm")
 REPO = os.environ.get("PI_REPO", str(HOME / "code/pi-legion-setup"))
 TIMEOUT = int(os.environ.get("PI_ASK_TIMEOUT", "900"))
+WAKE_SEC = int(os.environ.get("PI_BASALT_WAKE_SEC", "60"))
 FALLBACK = ("ollama", "qwen3.5:9b")
 LOCAL_PROVIDERS = ("basalt", "ollama")
 # Non-interactive SSH shells do not load the profile that adds these.
@@ -41,9 +44,42 @@ def get_json(url):
         return json.loads(response.read(2**20))
 
 
+def wake_basalt():
+    """Basalt unloads its model when idle; one tiny request loads it again."""
+    deadline = time.monotonic() + WAKE_SEC
+    body = json.dumps({"model": "qwen4", "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1})
+    request = urllib.request.Request(f"{BASALT_URL}/v1/chat/completions", body.encode(),
+                                     {"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=max(1, WAKE_SEC)) as response:
+            response.read(2**20)
+    except (OSError, ValueError):
+        pass  # the health check below decides
+    while True:
+        try:
+            if get_json(f"{BASALT_URL}/health").get("loaded") is True:
+                return True
+        except (OSError, ValueError, AttributeError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def basalt_running():
+    try:
+        get_json(f"{BASALT_URL}/health")
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def check_basalt():
     try:
-        loaded = get_json(f"{BASALT_URL}/health").get("loaded") is True
+        loaded = get_json(f"{BASALT_URL}/health").get("loaded") is True or wake_basalt()
         models = [row.get("id") for row in get_json(f"{BASALT_URL}/v1/models").get("data", [])]
     except (OSError, ValueError, AttributeError) as exc:
         raise Unavailable(f"Basalt health check failed ({exc})") from exc
@@ -199,7 +235,8 @@ def ask_ollama(request):
     try:
         proc = subprocess.run(
             [os.environ.get("PI_BIN", "pi"), "--print", "--no-session",
-             "--provider", provider, "--model", model],
+             # Unlike the queue, this Pi is not sandboxed: it may look but not act.
+             "--tools", "read,grep,find,ls", "--provider", provider, "--model", model],
             input=request, capture_output=True, text=True, timeout=TIMEOUT, cwd=work_dir())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Failed(f"{type(exc).__name__}: {exc}"[:300]) from exc
@@ -223,6 +260,9 @@ def main():
         return 1
     except Unavailable as exc:
         reason = str(exc)
+    if basalt_running():
+        print(f"[not handled: {reason}. Basalt is running, so Ollama was not loaded beside it; try again shortly]")
+        return 1
     name = "/".join(FALLBACK)
     try:
         answer = ask_ollama(request)

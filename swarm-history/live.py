@@ -8,10 +8,12 @@ from pathlib import Path
 from threading import Semaphore
 
 import status
+from redaction import redact_line
 from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError
 
 STATES = (("claimed", "running"), ("queued", "queued"),
-          ("done", "done"), ("failed", "failed"))
+          ("done", "done"), ("failed", "failed"),
+          ("needs_review", "needs review"))
 JOB_ID = re.compile(r"[a-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"w[0-9]+:p[0-9]+")
 AGENT_LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -190,15 +192,7 @@ def _clean(text):
     text = "".join(c for c in text if c in "\n\t" or c.isprintable())
     text = PRIVATE_KEY.sub("[redacted private key]", text)
     text = PRIVATE_KEY_TAIL.sub("[redacted private key]", text)
-    return "\n".join(_redact_line(line) for line in text.split("\n"))
-
-
-def _redact_line(line):
-    line = status._URL_CRED.sub(r"\1[redacted]@", line)
-    line = status._BARE_TOKEN.sub("[redacted]", line)
-    line = status._BEARER.sub("Bearer [redacted]", line)
-    line = status._SECRET.sub(r"\1[redacted]", line)
-    return status._SPACE_SECRET.sub(r"\1\2[redacted]", line)
+    return "\n".join(redact_line(line) for line in text.split("\n"))
 
 
 def _log_text(text):
@@ -231,7 +225,7 @@ def read_job_output(job_id, queue_dir, logs_dir, max_bytes=32768, max_lines=400)
         raise ValueError("invalid job id")
     queue = Path(queue_dir).expanduser()
     logs = Path(logs_dir).expanduser().resolve()
-    for folder, state in (STATES[0], STATES[2], STATES[3], STATES[1]):
+    for folder, state in (STATES[0], STATES[2], STATES[3], STATES[4], STATES[1]):
         receipt = next(_receipts(queue, folder, job_id), None)
         if receipt:
             break

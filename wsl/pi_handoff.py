@@ -18,10 +18,12 @@ import tempfile
 if __package__:
     from .pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
                                 final_assistant_text, validate_approaches)
+    from .pi_git_guard import check as check_worktree
     from .pi_plan_gate import format_plan
 else:
     from pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
                                final_assistant_text, validate_approaches)
+    from pi_git_guard import check as check_worktree
     from pi_plan_gate import format_plan
 
 
@@ -194,6 +196,7 @@ class Job:
 
     def git_identity(self, state):
         wt = state["worktrees"]["worker1"]
+        check_worktree(wt)
         branch = "refs/heads/" + state["branches"]["worker1"]
         if git(wt, "symbolic-ref", "HEAD") != branch:
             raise ValueError("worker1 must use its assigned branch")
@@ -204,6 +207,7 @@ class Job:
         stages = self.current(state)
         if stages.get("build", {}).get("status") != "passed" or state.get("candidate"):
             raise ValueError("freeze requires a completed build and no existing candidate")
+        check_worktree(state["worktrees"]["worker1"])
         clean(state["worktrees"]["worker1"])
         base_branch, base, sha = self.git_identity(state)
         if sha == base or git(self.repo, "merge-base", base, sha) != base:
@@ -346,6 +350,11 @@ class Job:
                     prompt = ("Implement and test in /workspace only. Leave changes for the operator to commit. "
                               f"Never access secrets, push, merge or publish.\n{instructions}")
                     rc = self.run(runner, profile, stage, tree, out, prompt, lease=lease)
+                    if rc == 0:
+                        try:
+                            check_worktree(tree)
+                        except (OSError, ValueError) as exc:
+                            rc, reason = 1, str(exc)
                     if rc == 0 and (git(tree, "rev-parse", "HEAD") == git(self.repo, "rev-parse", "HEAD")
                                     and not git(tree, "status", "--porcelain")):
                         rc, reason = 1, "no progress: build produced no candidate changes"

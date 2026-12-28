@@ -27,7 +27,7 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(record["taskId"], "audited")
         self.assertEqual(record["inputs"]["prompt"], "Audit the trail")
         self.assertEqual(record["inputs"]["plan"], COMPLETE_PLAN)
-        self.assertEqual(record["outcome"]["status"], "done")
+        self.assertEqual(record["outcome"]["status"], "needs_review")
         self.assertEqual(record["verification"], "passed")
         self.assertEqual([(step["run"].split()[0], step["exit"]) for step in record["commands"]],
                          [("pi_local.py", 0), ("pi-worktree.sh", 0), ("pi_local.py", 0)])
@@ -39,10 +39,10 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         self.assertTrue(Path(record["evidence"]["logFile"]).exists())
         self.assertEqual((record["cost"]["mode"], record["cost"]["costUsd"]), ("free", 0.0))
         self.assertGreaterEqual(record["cost"]["seconds"], 0)
-        self.assertEqual(record["uncertainty"], ["not independently reviewed"])
+        self.assertEqual(record["uncertainty"], ["no tester or judge has seen this work"])
         sample = self.command("morning").stdout
-        for text in ("audited: done (success)", "\n    asked: Audit the trail", "\n    tests: passed",
-                     "chose the headless runner, not visible Herdr panes", "open: not independently reviewed"):
+        for text in ("audited: needs_review (not_reviewed)", "\n    asked: Audit the trail", "\n    tests: passed",
+                     "chose the headless runner, not visible Herdr panes", "open: no tester or judge has seen this work"):
             self.assertIn(text, sample)
 
     def test_unverified_and_failed_runs_do_not_claim_tests(self):
@@ -66,9 +66,9 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         sample = self.command("morning", "2").stdout
         self.assertEqual(sample.count("waiting: held"), 1)
         self.assertIn("[2 runs]", sample)
-        self.assertIn("other: done", sample)
+        self.assertIn("other: needs_review", sample)
         self.assertIn("tests: not reached", sample)
-        self.assertNotIn("other: done", self.command("morning", "1").stdout)
+        self.assertNotIn("other: needs_review", self.command("morning", "1").stdout)
 
     def test_stale_claim_recovery_is_recorded_with_the_interrupted_command(self):
         self.command("status")
@@ -86,7 +86,7 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         self.submit("survives")
         result = self.command("once")
         self.assertIn("work trail not written", result.stderr)
-        self.assertEqual(self.receipt("done", "survives")["result"]["status"], "done")
+        self.assertEqual(self.receipt("needs_review", "survives")["result"]["status"], "needs_review")
 
     def test_damaged_lines_and_terminal_escapes(self):
         path = self.root / "trail.jsonl"

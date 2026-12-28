@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Pi Swarm history: parse Pi sessions, headless logs, ledger + queue."""
-import argparse, json, os, re
+import argparse, json, os, re, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-SECRET = re.compile(
-    r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|client[_-]?secret|authorization)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}\]]+)''')
-BEARER = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=!-]+')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from redaction import redact
+
+# The dashboard reloads every 15 seconds, so it reads recent logs only.
+MAX_LOGS = 50
+MAX_LOG_BYTES = 256 * 1024
+
 SENSITIVE = re.compile(r'(?i)api[_-]?key|access[_-]?token|refresh[_-]?token|^token$|password|passwd|secret|authorization')
 PRIVATE_JUDGE_LOG = re.compile(r'.+-review-r[0-9]+-judge(?:\.stderr)?\.log')
-
-def redact(s):
-    return SECRET.sub(r'\1[redacted]', BEARER.sub('Bearer [redacted]', str(s or '')))
 
 def redact_obj(o):
     if isinstance(o, dict):
@@ -120,12 +121,17 @@ def load_headless_logs(root):
     out = []
     if not root.is_dir():
         return out
-    for p in sorted(root.glob('*.log')):
-        if PRIVATE_JUDGE_LOG.fullmatch(p.name):
-            continue
+    logs = [p for p in root.glob('*.log') if not PRIVATE_JUDGE_LOG.fullmatch(p.name)]
+    for p in sorted(sorted(logs, key=_mtime_iso, reverse=True)[:MAX_LOGS]):
         try:
-            lines = p.read_text(errors='replace').splitlines()
-        except Exception:
+            with p.open('rb') as source:
+                start = max(0, p.stat().st_size - MAX_LOG_BYTES)
+                source.seek(start)
+                raw = source.read(MAX_LOG_BYTES)
+            if start:  # a cut first line may have lost the label that marks its secret
+                raw = raw.partition(b'\n')[2]
+            lines = raw.decode(errors='replace').splitlines()
+        except OSError:
             continue
         ts = _mtime_iso(p)
         events = [{'ts': ts, 'kind': 'log', 'role': agent_of(p.name),
@@ -169,7 +175,7 @@ def load_headless_logs(root):
 
 def load_queue(root):
     root = Path(os.path.expanduser(str(root))); out = []
-    for state in ('queued', 'claimed', 'done', 'failed', 'cancelled', 'rejected'):
+    for state in ('queued', 'claimed', 'done', 'failed', 'needs_review', 'cancelled', 'rejected'):
         for p in sorted((root / state).glob('*.json')):
             try:
                 d = json.loads(p.read_text())

@@ -22,11 +22,20 @@ def ran(evidence, command):
 def uncertainty(attempt):
     state = attempt["status"]
     if state == "done":
-        notes = ["not independently reviewed"]
+        verdicts = attempt.get("roleVerdicts")
+        reviewed = (isinstance(verdicts, dict)
+                    and verdicts.get("tester") == "pass"
+                    and verdicts.get("judge") == "pass")
+        notes = [] if reviewed else ["not independently reviewed"]
         if attempt.get("verification") != "passed":
             notes.append("no verification command passed; the work is untested")
         if attempt.get("executionMode") == "herdr":
-            notes.append("Herdr only reports that Pi went idle; check the transcript in the log")
+            notes.append("Herdr only reports that Pi went idle; verdicts were parsed from pane output")
+        return notes
+    if state == "needs_review":
+        notes = ["no tester or judge has seen this work"]
+        if attempt.get("verification") != "passed":
+            notes.append("no verification command passed; the work is untested")
         return notes
     if state == "held":
         return ["the job has not run; restore the local profile"]
@@ -108,6 +117,10 @@ def morning_text(entries, source):
         out.extend(line(f"    chose {d.get('chose')}, not {d.get('over')}: {d.get('why')}")
                    for d in record.get("decisions", []))
         out.append(line(f"    tests: {record.get('verification')}"))
+        verdicts = record.get("evidence", {}).get("roleVerdicts")
+        if isinstance(verdicts, dict) and verdicts:
+            summary = ", ".join(f"{role}={verdict}" for role, verdict in verdicts.items())
+            out.append(line(f"    verdicts: {summary}"))
         out.extend(line(f"    open: {note}") for note in record.get("uncertainty", []))
         out.append(line(f"    log: {record.get('evidence', {}).get('logFile')}"))
     out.append(f"Full records: {source}")

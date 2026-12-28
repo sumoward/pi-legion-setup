@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from supervisor.herdr_runner import JOB_ROLES, HerdrClient, agent_label
-from supervisor.pi_supervisor import ROLE_STOPPED, Queue
+from supervisor.herdr_runner import JOB_ROLES, HerdrClient, agent_label, parse_verdict
+from supervisor.pi_supervisor import ROLE_STOPPED, VERDICT_FAILED, VERDICT_MISSING, Queue
 
 if __package__:
     from .test_supervisor import SupervisorFixture
@@ -67,9 +67,17 @@ elif command == ["agent", "read"]:
         time.sleep(0.02)
     if mode == "pane-output":
         sys.exit(1)
-    result = {"read": {"text": "visible agent transcript \x1b[31mfrom " + args[2]}}
+    custom = json.loads(os.environ.get("HERDR_TEST_ROLE_OUTPUTS", "{}"))
+    role = args[2].rsplit("-", 1)[-1]
+    if role in custom:
+        text = custom[role]
+    else:
+        text = "visible agent transcript \x1b[31mfrom " + args[2]
+        if role in {"tester", "judge"}:
+            text += "\\nVerdict: pass"
+    result = {"read": {"text": text}}
 elif command == ["pane", "read"]:
-    result = {"read": {"text": "visible pane transcript"}}
+    result = {"read": {"text": "visible pane transcript\\nVerdict: pass"}}
 elif command == ["pane", "close"]:
     if mode in {"offline", "already-closed"}:
         sys.exit(1)
@@ -109,10 +117,13 @@ if mode == "--check":"""))
         result, log = self.result_and_log("done", key)
         panes = {"lead": "w3:p9", "builder": "w3:p10", "tester": "w3:p11", "judge": "w3:p12"}
         self.assertEqual({k: result[k] for k in ("executionMode", "herdrWorkspace", "herdrTab", "herdrPane",
-                                                "herdrAgent", "herdrPanes", "provider", "model")},
+                                                "herdrAgent", "herdrPanes", "provider", "model",
+                                                "roleVerdicts", "detail")},
                          {"executionMode": "herdr", "herdrWorkspace": "w3", "herdrTab": "w3:t7",
                           "herdrPane": "w3:p12", "herdrAgent": "visible-judge", "herdrPanes": panes,
-                          "provider": "basalt", "model": "qwen4"})
+                          "provider": "basalt", "model": "qwen4",
+                          "roleVerdicts": {"tester": "pass", "judge": "pass"},
+                          "detail": "tester and judge passed"})
         self.assertIn("visible agent transcript", log)
         self.assertIn("sandbox verification fixture\nverification in worktree", log)
         calls = self.herdr_calls()
@@ -160,13 +171,18 @@ if mode == "--check":"""))
             self.assertIn(f"herdr agent prompt visible-{role}", step["run"])
         self.assertIn("--test-only", record["commands"][6]["run"])
         self.assertIn("Herdr only reports", " ".join(record["uncertainty"]))
+        self.assertNotIn("not independently reviewed", record["uncertainty"])
+        self.assertEqual(record["evidence"]["roleVerdicts"], {"tester": "pass", "judge": "pass"})
+        run_row = json.loads(self.run_ledger.read_text())
+        self.assertEqual((run_row["status"], run_row["quality"], run_row["reason"]),
+                         ("done", "passed", "success"))
         self.assertEqual(self.event_list(), [])
 
     def test_partial_tab_falls_back_and_closes_created_panes(self):
         self.env["HERDR_TEST_MODE"] = "split-error"
         self.submit("partial")
         self.command("once")
-        result, _ = self.result_and_log("done", "partial")
+        result, _ = self.result_and_log("needs_review", "partial")
         self.assertEqual(result["executionMode"], "headless")
         self.assertNotIn("herdrPanes", result)
         calls = self.herdr_calls()
@@ -232,7 +248,7 @@ if mode == "--check":"""))
                         self.env["HERDR_BIN"] = str(self.root / "absent-herdr")
                     self.submit(mode)
                     stderr = self.command("once").stderr
-                result, log = self.result_and_log("done", mode)
+                result, log = self.result_and_log("needs_review", mode)
                 self.assertEqual(result["executionMode"], "headless")
                 self.assertNotIn("herdrPane", result)
                 self.assertIn("falling back to headless runner", log)
@@ -385,6 +401,27 @@ if mode == "--check":"""))
                                             ["pane", "list"]])
         self.assertEqual(self.event_list(), [])
 
+    def test_dead_job_releases_its_slot_when_herdr_never_answers(self):
+        self.command("status")
+        self.env.update(PI_MAX_PARALLEL="1", HERDR_BIN=str(self.root / "absent-herdr"))
+        path = self.queue / "claimed" / "dead.json"
+        claim = {"lease": "a" * 32, "at": "fixture", "evidence": {"herdrPane": "w3:p9"}}
+        path.write_text(json.dumps({"id": "dead", "_claim": claim}))
+        self.submit("waiting")
+        refill = self.poller()
+        self.wait_for(lambda: "herdrUnreachableSince" in path.read_text())
+        time.sleep(0.5)
+        self.assertTrue(path.exists())  # a short outage keeps the claim
+        with (self.queue / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            task = json.loads(path.read_text())
+            task["_claim"]["herdrUnreachableSince"] -= 60
+            path.write_text(json.dumps(task))
+        self.assertEqual(refill.wait(timeout=10), 0)
+        result = self.receipt("failed", "dead")["result"]
+        self.assertEqual((result["reason"], result["orphanPanes"]), ("ambiguous_side_effect", ["w3:p9"]))
+        self.receipt("needs_review", "waiting")
+
     def test_reaping_a_stale_job_closes_every_role_pane(self):
         self.command("status")
         panes = {"lead": "w3:p9", "builder": "w3:p10", "tester": "w3:p11", "judge": "w3:p12"}
@@ -415,7 +452,7 @@ if mode == "--check":"""))
                 stdout.write(f"{self.repo}\n".encode())
             return 0
 
-        for elapsed, expected in ((7, ("done", "success", 0)), (10, ("failed", "role_stopped", 124))):
+        for elapsed, expected in ((7, ("needs_review", "not_reviewed", 0)), (10, ("failed", "role_stopped", 124))):
             with (
                 self.subTest(elapsed=elapsed),
                 patch.object(queue, "run_child", side_effect=run_child) as child,
@@ -466,3 +503,134 @@ if mode == "--check":"""))
         self.assertEqual(self.herdr_calls()[-2:],
                          [["pane", "split", "--pane", "w3:p9", "--direction", "down", "--cwd", str(self.repo),
                            "--env", "PI_ROLE=tester", "--no-focus"], ["pane", "rename", "w3:p10", "tester"]])
+
+    def test_parse_verdict_handles_markdown_ansi_and_rejects_prompt_echo(self):
+        cases = [
+            ("### Verdict: fail. One acceptance criterion (the commit) is unmet.", "fail"),
+            ("Verdict: pass", "pass"),
+            ("Verdict: fail", "fail"),
+            ("VERDICT: PASS", "pass"),
+            ("Verdict: Passed", "pass"),
+            ("Verdict: Failed", "fail"),
+            ("**Verdict:** pass", "pass"),
+            ("**Verdict: FAIL**", "fail"),
+            ("- Verdict: fail (commit missing)", "fail"),
+            ("\x1b[31mVerdict: fail\x1b[0m", "fail"),
+            ("Verdict: fail. Tests did not pass.", "fail"),
+            ("Verdict: pass\nWait, missing commit.\nVerdict: fail", "fail"),
+            ("Verdict: pass\nVerdict: maybe", "unparseable"),
+            ("Verdict: maybe", "unparseable"),
+            ("Verdict: not pass", "unparseable"),
+            ("Verdict:", "unparseable"),
+            ("", "missing"),
+            ("All tests ran and passed.", "missing"),
+            ("end with a final line: Verdict: pass or Verdict: fail.", "missing"),
+            ("Verdict: pass or fail", "missing"),
+            ("Verdict: pass/fail", "missing"),
+            ("Verdict: pass | fail", "missing"),
+            ("| Verdict: pass", "missing"),
+            ("**Verdict**: pass or **Verdict**: fail", "missing"),
+            ("**Verdict:** pass / **Verdict:** fail", "missing"),
+            ("Check 1 output:\nVerdict: pass\nThe second acceptance check failed.", "unparseable"),
+            ("Verdict: pass\nThe commit is missing.", "unparseable"),
+            ("Verdict: pass\nThe second check failed.\nVerdict: pass", "pass"),
+            ("Verdict: pass (12 passed,\n0 failed)\n> \nbasalt/qwen4  14%", "pass"),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(parse_verdict(text), expected)
+
+    def test_canary_tester_and_judge_fail_marks_job_failed(self):
+        # Reproduces Legion job canary-20261228-142959: builder wrote file without committing,
+        # tester and judge both ended with Verdict: fail.
+        self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({
+            "lead": "Plan: write the file and commit it.",
+            "builder": "Wrote the file.",
+            "tester": "File exists, but no git commit was made.\nVerdict: fail",
+            "judge": "Checked git status and git log.\n### Verdict: fail. One acceptance criterion (the commit) is unmet.",
+        })
+        key = "canary-20261228-142959"
+        self.submit(key, prompt="Write file and commit.")
+        self.command("once")
+        self.assertFalse((self.queue / "done" / f"{key}.json").exists())
+        result, log = self.result_and_log("failed", key)
+        self.assertEqual((result["status"], result["reason"], result["exitCode"]),
+                         ("failed", "role_verdict_failed", VERDICT_FAILED))
+        self.assertEqual(result["roleVerdicts"], {"tester": "fail", "judge": "fail"})
+        self.assertIn("tester=fail, judge=fail", result["detail"])
+        self.assertNotIn("build handoff only", result["detail"])
+        self.assertIn("=== tester ===", log)
+        self.assertIn("=== judge ===", log)
+        row = json.loads(self.run_ledger.read_text())
+        self.assertEqual((row["status"], row["quality"], row["reason"]),
+                         ("failed", "failed", "role_verdict_failed"))
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertEqual((record["outcome"]["status"], record["outcome"]["reason"]),
+                         ("failed", "role_verdict_failed"))
+        self.assertEqual(record["evidence"]["roleVerdicts"], {"tester": "fail", "judge": "fail"})
+        self.assertNotIn("not independently reviewed", record["uncertainty"])
+        morning = self.command("morning").stdout
+        self.assertIn("verdicts: tester=fail, judge=fail", morning)
+
+    def test_single_role_fail_fails_job(self):
+        cases = [
+            ("tester-fail", {"tester": "Verdict: fail", "judge": "Verdict: pass"},
+             {"tester": "fail", "judge": "pass"}),
+            ("judge-fail", {"tester": "Verdict: pass", "judge": "### Verdict: fail. Missing edge case."},
+             {"tester": "pass", "judge": "fail"}),
+        ]
+        for key, outputs, expected_verdicts in cases:
+            with self.subTest(key=key):
+                with patch.dict(self.env, {"HERDR_TEST_ROLE_OUTPUTS": json.dumps(outputs)}):
+                    self.submit(key)
+                    self.command("once")
+                result, _ = self.result_and_log("failed", key)
+                self.assertEqual((result["reason"], result["exitCode"], result["roleVerdicts"]),
+                                 ("role_verdict_failed", VERDICT_FAILED, expected_verdicts))
+                rows = [json.loads(line) for line in self.run_ledger.read_text().splitlines()]
+                self.assertEqual((rows[-1]["status"], rows[-1]["quality"]), ("failed", "failed"))
+
+    def test_missing_or_unparseable_verdict_fails_job(self):
+        cases = [
+            ("tester-missing", {"tester": "Ran tests; Verdict: pass or fail", "judge": "Verdict: pass"},
+             {"tester": "missing", "judge": "pass"}),
+            ("judge-missing", {"tester": "Verdict: pass", "judge": "Echoed prompt:\n| Verdict: pass\nDone."},
+             {"tester": "pass", "judge": "missing"}),
+            ("judge-unparseable", {"tester": "Verdict: pass", "judge": "Verdict: maybe"},
+             {"tester": "pass", "judge": "unparseable"}),
+            ("tester-unparseable", {"tester": "Verdict: partial", "judge": "Verdict: pass"},
+             {"tester": "unparseable", "judge": "pass"}),
+        ]
+        for key, outputs, expected_verdicts in cases:
+            with self.subTest(key=key):
+                with patch.dict(self.env, {"HERDR_TEST_ROLE_OUTPUTS": json.dumps(outputs)}):
+                    self.submit(key)
+                    self.command("once")
+                result, _ = self.result_and_log("failed", key)
+                self.assertEqual((result["reason"], result["exitCode"], result["roleVerdicts"]),
+                                 ("role_verdict_missing", VERDICT_MISSING, expected_verdicts))
+                rows = [json.loads(line) for line in self.run_ledger.read_text().splitlines()]
+                self.assertEqual((rows[-1]["status"], rows[-1]["quality"], rows[-1]["reason"]),
+                                 ("failed", "failed", "role_verdict_missing"))
+
+    def test_earlier_pass_does_not_hide_a_later_failure(self):
+        self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({
+            "tester": "Verdict: pass\nThe second acceptance check failed.",
+            "judge": "Verdict: pass",
+        })
+        self.submit("late-failure")
+        self.command("once")
+        result, _ = self.result_and_log("failed", "late-failure")
+        self.assertEqual(result["reason"], "role_verdict_missing")
+
+    def test_verdict_failure_skips_post_herdr_verification(self):
+        self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({
+            "tester": "Verdict: pass",
+            "judge": "Verdict: fail",
+        })
+        self.submit("skip-verify", verifyArgv=[sys.executable, "-c", 'print("should not run")'])
+        self.command("once")
+        result, log = self.result_and_log("failed", "skip-verify")
+        self.assertEqual(result["reason"], "role_verdict_failed")
+        self.assertEqual(result["verification"], "not run")
+        self.assertNotIn("should not run", log)

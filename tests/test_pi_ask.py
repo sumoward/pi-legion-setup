@@ -60,6 +60,16 @@ print("ollama answer")
 
 class Basalt(BaseHTTPRequestHandler):
     loaded = True
+    wakes = False
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if self.wakes:
+            Basalt.loaded = True
+        self.send_response(200 if self.wakes else 503)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
 
     def log_message(self, *args):
         pass
@@ -102,7 +112,7 @@ class PiAskTest(unittest.TestCase):
         (self.home / "state.json").write_text(json.dumps(state))
         env = {**os.environ, "HOME": str(self.home), "FAKE_STATE": str(self.home / "state.json"),
                "HERDR_BIN": str(self.home / "herdr"), "PI_BIN": str(self.home / "pi"),
-               "PI_BASALT_URL": self.url, "PI_REPO": str(self.home / "repo")}
+               "PI_BASALT_WAKE_SEC": "1", "PI_BASALT_URL": self.url, "PI_REPO": str(self.home / "repo")}
         proc = subprocess.run([sys.executable, str(SCRIPT)], input=request, env=env,
                               capture_output=True, text=True, timeout=30)
         log = self.home / "log"
@@ -119,8 +129,24 @@ class PiAskTest(unittest.TestCase):
         self.assertTrue(first.startswith("[handled by: FALLBACK Legion Ollama ollama/qwen3.5:9b"), first)
         self.assertIn(reason, first)
         self.assertEqual(answer, "ollama answer")
-        self.assertEqual(self.ran("pi"), [["pi", "--print", "--no-session", "--provider", "ollama",
+        self.assertEqual(self.ran("pi"), [["pi", "--print", "--no-session", "--tools", "read,grep,find,ls",
+                                           "--provider", "ollama",
                                            "--model", "qwen3.5:9b", "do the thing"]])
+
+    def assert_not_handled(self, result, reason):
+        """Basalt is running, so nothing else may be loaded on the GPU."""
+        code, out = result
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("[not handled: "), out)
+        self.assertIn(reason, out)
+        self.assertIn("Ollama was not loaded", out)
+        self.assertEqual(self.ran("pi"), [])
+
+    def test_idle_basalt_is_woken_instead_of_abandoned(self):
+        Basalt.loaded, Basalt.wakes = False, True
+        self.addCleanup(setattr, Basalt, "wakes", False)
+        code, out = self.ask()
+        self.assertEqual((code, out), (0, "[handled by: Pi Swarm lead in Herdr, basalt/qwen4]\nswarm answer\n"))
 
     def test_swarm_path_returns_lead_reply_with_label(self):
         code, out = self.ask()
@@ -136,26 +162,26 @@ class PiAskTest(unittest.TestCase):
         self.assert_fallback(self.ask(), "Basalt health check failed")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
-    def test_basalt_not_loaded_falls_back(self):
+    def test_basalt_that_will_not_load_is_not_handled(self):
         Basalt.loaded = False
-        self.assert_fallback(self.ask(), "qwen4 not loaded")
+        self.assert_not_handled(self.ask(), "qwen4 not loaded")
 
-    def test_missing_lead_pane_falls_back(self):
-        self.assert_fallback(self.ask(panes=["shell"]), "no lead pane")
+    def test_missing_lead_pane_is_not_handled(self):
+        self.assert_not_handled(self.ask(panes=["shell"]), "no lead pane")
 
-    def test_busy_lead_falls_back(self):
-        self.assert_fallback(self.ask(status="working"), "lead is working")
+    def test_busy_lead_is_not_handled(self):
+        self.assert_not_handled(self.ask(status="working"), "lead is working")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
-    def test_rejected_prompt_falls_back(self):
-        self.assert_fallback(self.ask(accept=False, prompt_error=1), "did not start the request")
+    def test_rejected_prompt_is_not_handled(self):
+        self.assert_not_handled(self.ask(accept=False, prompt_error=1), "did not start the request")
 
     def test_non_local_lead_model_is_never_prompted(self):
-        self.assert_fallback(self.ask(provider="moonshot"), "non-local provider moonshot")
+        self.assert_not_handled(self.ask(provider="moonshot"), "non-local provider moonshot")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
     def test_unverifiable_lead_model_is_never_prompted(self):
-        self.assert_fallback(self.ask(provider=None), "cannot verify the lead's model")
+        self.assert_not_handled(self.ask(provider=None), "cannot verify the lead's model")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
     def test_accepted_request_is_not_rerun_when_lead_gives_no_answer(self):
@@ -164,8 +190,8 @@ class PiAskTest(unittest.TestCase):
         self.assertIn("NO ANSWER", out)
         self.assertEqual(self.ran("pi"), [])
 
-    def test_basalt_dying_before_any_tool_call_falls_back(self):
-        self.assert_fallback(self.ask(reply="", basalt_dies=True), "qwen4 not loaded")
+    def test_basalt_dying_before_any_tool_call_is_not_handled(self):
+        self.assert_not_handled(self.ask(reply="", basalt_dies=True), "qwen4 not loaded")
 
     def test_basalt_dying_after_a_tool_call_is_not_rerun(self):
         code, out = self.ask(reply="", tool_call=True, basalt_dies=True)
@@ -176,7 +202,8 @@ class PiAskTest(unittest.TestCase):
     def test_fallback_works_in_the_lead_checkout(self):
         checkout = self.home.resolve() / "checkout"
         checkout.mkdir()
-        self.assert_fallback(self.ask(status="working", cwd=str(checkout)), "lead is working")
+        self.url = "http://127.0.0.1:1"
+        self.assert_fallback(self.ask(cwd=str(checkout)), "Basalt health check failed")
         self.assertEqual((self.home / "log.cwd").read_text(), str(checkout))
 
     def test_fallback_follows_the_resumed_session_directory(self):
@@ -184,7 +211,8 @@ class PiAskTest(unittest.TestCase):
         checkout.mkdir()
         (self.home / "session.jsonl").write_text(
             json.dumps({"type": "session", "cwd": str(checkout)}) + "\n")
-        self.assert_fallback(self.ask(status="working", cwd=str(self.home)), "lead is working")
+        self.url = "http://127.0.0.1:1"
+        self.assert_fallback(self.ask(cwd=str(self.home)), "Basalt health check failed")
         self.assertEqual((self.home / "log.cwd").read_text(), str(checkout))
 
     def test_fallback_without_herdr_works_in_the_repo(self):
@@ -195,9 +223,10 @@ class PiAskTest(unittest.TestCase):
         self.assertEqual((self.home / "log.cwd").read_text(), str(repo))
 
     def test_both_paths_failing_is_reported(self):
+        self.url = "http://127.0.0.1:1"
         code, out = self.ask(panes=[], ollama_fails=True)
         self.assertEqual(code, 1)
-        self.assertIn("[not handled: swarm dispatcher check failed", out)
+        self.assertIn("[not handled: Basalt health check failed", out)
         self.assertIn("ollama down", out)
 
 

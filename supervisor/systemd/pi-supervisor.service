@@ -4,8 +4,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/pi-supervisor.sh once
-Environment=PI_MAX_PARALLEL=2
+WorkingDirectory=%h/code/pi-legion-setup
+ExecStart=/usr/bin/env bash %h/code/pi-legion-setup/supervisor/pi-supervisor.sh once
+Environment=PI_MAX_PARALLEL=1
 Environment=PI_LOCAL_PROFILE=basalt
+# Written by install-systemd-autostart.sh --backend; overrides the lines above.
+EnvironmentFile=-%h/.config/pi-swarm/autostart.env
 StandardOutput=append:%h/pi-logs/supervisor.log
 StandardError=append:%h/pi-logs/supervisor.log

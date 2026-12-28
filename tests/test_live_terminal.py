@@ -85,7 +85,7 @@ class LiveTerminalTests(unittest.TestCase):
                                             "detail": "api_key=hidden-detail"})
         self.receipt("failed", "recent", result={"completedAt": "2026-12-03T00:00:00Z"})
         data = live.list_jobs(self.queue, self.logs, limit=2)
-        self.assertEqual(data["counts"], {"running": 1, "queued": 1, "done": 1, "failed": 2})
+        self.assertEqual(data["counts"], {"running": 1, "queued": 1, "done": 1, "failed": 2, "needs review": 0})
         running, queued, recent, done = data["jobs"]
         self.assertEqual([j["id"] for j in data["jobs"]], ["active", "queued", "recent", "done"])
         self.assertEqual(running["herdr_pane"], "w3:p6")
@@ -108,7 +108,7 @@ class LiveTerminalTests(unittest.TestCase):
         (folder / "large.json").write_bytes(b" " * (1024 * 1024 + 1))
         os.mkfifo(folder / "pipe.json")
         data = live.list_jobs(self.queue, self.logs)
-        self.assertEqual(data["counts"], {"running": 0, "queued": 0, "done": 1, "failed": 0})
+        self.assertEqual(data["counts"], {"running": 0, "queued": 0, "done": 1, "failed": 0, "needs review": 0})
         valid.unlink()
         self.assertEqual(live.list_jobs(self.queue, self.logs)["jobs"], [])
         self.assertIsNone(live.read_job_output("missing", self.queue, self.logs))
@@ -232,7 +232,7 @@ class LiveTerminalTests(unittest.TestCase):
         self.log("finished", "final output")
         port = self.serve()
         for path in ("/live", "/live/"):
-            status, headers, html = self.request(port, path, host="gaming-1.tail6c0aa5.ts.net")
+            status, headers, html = self.request(port, path, host="gaming-1.example-tailnet.ts.net")
             self.assertEqual(status, 200)
             self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
             self.assertIn("Pi Swarm Live Terminal", html)

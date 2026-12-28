@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switchboard</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="frame masthead-row">
+    <div>
+      <p class="kicker">Pi Swarm</p>
+      <h1>Switchboard</h1>
+    </div>
+    <div class="masthead-controls">
+      <p class="call-state">Call: <span id="call-state" class="pill">disconnected</span></p>
+      <button id="theme" type="button" aria-pressed="false">Dark mode</button>
+    </div>
+  </div>
+</header>
+
+<div class="frame">
+  <p id="connection-status" class="status" role="status" aria-live="polite">Not connected. Enter the device token to connect.</p>
+
+  <form id="token-form" class="token-form">
+    <div class="field">
+      <label for="token">Device token</label>
+      <input id="token" name="token" type="password" autocomplete="off"
+             autocapitalize="off" spellcheck="false"
+             aria-describedby="token-hint">
+      <p id="token-hint" class="hint">Kept only in this tab (session storage), never logged.
+        The same value the gateway was started with.</p>
+    </div>
+    <div class="button-row">
+      <button id="connect" type="submit">Connect</button>
+      <button id="reconnect" type="button" class="secondary" disabled>Reconnect now</button>
+      <button id="forget-token" type="button" class="secondary">Forget token</button>
+    </div>
+  </form>
+
+  <section aria-labelledby="lanes-heading" class="lanes-section">
+    <h2 id="lanes-heading">AIs</h2>
+    <p class="hint">Choose one to start a message addressed to it, or just type a name first,
+      for example “Pi, check the build”.</p>
+    <ul id="lane-strip" class="lane-strip"></ul>
+    <p id="lanes-empty" class="empty">No AIs reported yet. Connect to see who is available.</p>
+  </section>
+
+  <main class="layout">
+    <section aria-labelledby="conversation-heading" class="conversation-section">
+      <h2 id="conversation-heading">Conversation</h2>
+      <ol id="conversation" class="conversation" role="log" aria-live="polite"
+          aria-label="Conversation"></ol>
+      <p id="conversation-empty" class="empty">Nothing yet. Type below — typing does everything
+        speech does.</p>
+
+      <form id="message-form" class="composer">
+        <div class="field">
+          <label for="message">Message</label>
+          <textarea id="message" name="message" rows="3" maxlength="8000"
+                    aria-describedby="message-hint"
+                    placeholder="Pi, check the build"></textarea>
+          <p id="message-hint" class="hint">Enter sends. Shift+Enter starts a new line.
+            Messages typed while disconnected wait below and send on reconnect.</p>
+        </div>
+        <div class="button-row">
+          <button id="send" type="submit">Send</button>
+          <button id="stop" type="button" class="secondary" disabled>Stop speaking</button>
+        </div>
+      </form>
+    </section>
+
+    <div class="side">
+      <section aria-labelledby="tasks-heading">
+        <h2 id="tasks-heading">Tasks</h2>
+        <ul id="task-list" class="plain-list"></ul>
+        <p id="tasks-empty" class="empty">No open tasks.</p>
+      </section>
+
+      <section aria-labelledby="waiting-heading">
+        <h2 id="waiting-heading">Waiting</h2>
+        <ul id="waiting-list" class="plain-list"></ul>
+        <p id="waiting-empty" class="empty">Nothing waiting.</p>
+      </section>
+    </div>
+  </main>
+</div>
+</body>
+</html>

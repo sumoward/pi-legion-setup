@@ -143,6 +143,11 @@ if ($LASTEXITCODE -ne 0) { throw 'the Windows copy could not be fast-forwarded' 
 "Now at $(git -C $copy rev-parse --short HEAD)"
 $logs = Join-Path $copy 'logs'
 if ('@NEWEST@') { Copy-Item '@NEWEST@' $logs }
+Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)"
+  $parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)").Name
+  "Model port 8080: $($_.LocalAddress) PID $($p.ProcessId) $($p.Name) started $($p.CreationDate) by $parent | $($p.CommandLine)"
+} | Tee-Object (Join-Path $logs 'port-8080.log')
 $latest = Join-Path $logs 'autostart-latest.log'
 $started = Get-Date
 Start-ScheduledTask PiLegionAutostart -ErrorAction Stop

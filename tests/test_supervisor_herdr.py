@@ -48,6 +48,11 @@ elif command == ["pane", "split"]:
     result = {"pane": {"pane_id": f"w3:p{9 + count}"}}
 elif command == ["agent", "get"]:
     status = {"blocked": "blocked", "startup": "starting"}.get(mode, "idle")
+    calls = [json.loads(line) for line in open(os.environ["HERDR_TEST_CALLS"])]
+    prompts = [i for i, call in enumerate(calls) if call[:2] == ["agent", "prompt"]]
+    if mode == "early-done" and prompts:
+        # Reported done, then back to work for a while.
+        status = "done" if len(calls) - prompts[-1] in (2, 6, 7, 8, 9, 10, 11, 12) else "working"
     result = {"agent": {"agent": "pi", "agent_status": status}}
 elif command == ["agent", "prompt"]:
     if mode == "judge-wait" and args[2].endswith("-judge"):
@@ -100,7 +105,8 @@ print(json.dumps({"result": result}))
     sys.exit(subprocess.run(json.loads(sys.argv[3])).returncode)
 if mode == "--check":"""))
         self.env.update(HERDR_BIN=str(binary), PI_HERDR_ENABLED="1", PI_HERDR_WORKSPACE="pi-swarm",
-                        HERDR_TEST_CALLS=str(self.calls), HERDR_TEST_MODE="normal")
+                        HERDR_TEST_CALLS=str(self.calls), HERDR_TEST_MODE="normal",
+                        PI_HERDR_SETTLE_SEC="0.05")
 
     def herdr_calls(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -178,6 +184,17 @@ if mode == "--check":"""))
         self.assertEqual((run_row["status"], run_row["quality"], run_row["reason"]),
                          ("done", "passed", "success"))
         self.assertEqual(self.event_list(), [])
+
+    def test_next_role_waits_for_an_agent_that_goes_back_to_work(self):
+        self.env.update(HERDR_TEST_MODE="early-done", PI_HERDR_SETTLE_SEC="0.4")
+        self.submit("early")
+        self.command("once")
+        self.result_and_log("done", "early")
+        kinds = [c[:2] for c in self.herdr_calls()]
+        first = kinds.index(["agent", "prompt"])
+        read = kinds.index(["agent", "read"])
+        # One "done", four "working", then a full quiet period before the pane is read.
+        self.assertGreaterEqual(kinds[first:read].count(["agent", "get"]), 8)
 
     def test_partial_tab_falls_back_and_closes_created_panes(self):
         self.env["HERDR_TEST_MODE"] = "split-error"

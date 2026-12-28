@@ -334,6 +334,7 @@ class Windows:
                         break
         for engine, procs in ordered.items():
             found[engine] = [pid for _, pid in sorted(procs)]
+        names = {item["ProcessId"]: item["Name"] for item in data["processes"]}
         for listener in data["listeners"] if check_listeners else ():
             for engine, port in PORTS.items():
                 if listener["LocalPort"] == port:
@@ -341,7 +342,8 @@ class Windows:
                     if engine == "whisper" and not self.whisper_scripts:
                         found[engine].append(pid)
                     require(listener["LocalAddress"] == "127.0.0.1" and pid in found[engine],
-                            f"{engine}: unsafe or unrecognized listener on port {port} (PID {pid})")
+                            f"{engine}: unsafe or unrecognized listener on port {port} "
+                            f"(PID {pid}, {names.get(pid, 'unknown program')}, {listener['LocalAddress']})")
                     owned[engine].add(pid)
         return found, owned
 

@@ -147,6 +147,19 @@ f.check("repeated tool failure");
                 client.close.assert_called_once()
                 self.assertLessEqual(clock.sleep.call_args.args[0], 0.1 + 1e-9)
 
+    def test_basalt_ready_after_wake_timeout_is_not_held(self):
+        models = {"data": [{"id": "qwen4"}]}
+        with patch.object(pi_local, "profile_json", side_effect=[
+            models, {"loaded": False}, {"loaded": True}, models,
+        ]) as probe, patch.object(pi_local, "time") as clock, \
+                patch.object(pi_local, "wake_basalt", side_effect=TimeoutError) as wake:
+            clock.monotonic.side_effect = [0, pi_local.BASALT_WAKE_TIMEOUT_SEC]
+            pi_local.verify_profile("basalt")
+            wake.assert_called_once_with(8080, "qwen4", timeout=pi_local.BASALT_WAKE_TIMEOUT_SEC)
+            clock.sleep.assert_not_called()
+        self.assertEqual([call.args[1] for call in probe.call_args_list],
+                         ["/v1/models", "/health", "/health", "/v1/models"])
+
     def test_basalt_does_not_wake_wrong_or_missing_model(self):
         for rows in ([], [{"id": "wrong"}]):
             with self.subTest(rows=rows), patch.object(pi_local, "profile_json", side_effect=[

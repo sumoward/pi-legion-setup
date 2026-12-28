@@ -169,15 +169,19 @@ def wait_for_basalt(port, model):
         wake_basalt(port, model, timeout=BASALT_WAKE_TIMEOUT_SEC)
     except (OSError, http.client.HTTPException, ValueError):
         pass
-    while (remaining := deadline - time.monotonic()) > 0:
+    first_probe = True
+    while (remaining := deadline - time.monotonic()) > 0 or first_probe:
+        first_probe = False
+        timeout = min(3, max(1, remaining)) if remaining > 0 else 3
         try:
-            if profile_json(port, "/health", timeout=min(3, remaining)).get("loaded") is True:
-                remaining = deadline - time.monotonic()
-                return remaining > 0 and basalt_model_matches(
-                    profile_json(port, "/v1/models", timeout=min(3, remaining)).get("data"), model)
+            if profile_json(port, "/health", timeout=timeout).get("loaded") is True:
+                return basalt_model_matches(profile_json(port, "/v1/models", timeout=timeout).get("data"), model)
         except (OSError, http.client.HTTPException, ValueError):
             pass
-        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.25, remaining))
     return False
 
 

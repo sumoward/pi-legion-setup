@@ -100,6 +100,15 @@ class LiveTerminalTests(unittest.TestCase):
         self.assertEqual(snapshot["text"], "saved output\n")
         self.assertIn("unavailable", snapshot["note"])
 
+    def test_herdr_read_falls_back_when_slots_are_full(self):
+        self.receipt("claimed", "active", _claim={"evidence": {"herdrPane": "w3:p6"}})
+        self.log("active", "saved output")
+        with live.HERDR_READ_SLOTS, live.HERDR_READ_SLOTS, patch.object(live, "HerdrClient") as client:
+            snapshot = live.read_job_output("active", self.queue, self.logs)
+        client.assert_not_called()
+        self.assertEqual(snapshot["source"], "log")
+        self.assertEqual(snapshot["text"], "saved output")
+
     def test_finished_log_tail_and_redaction(self):
         log = self.log(
             "finished", "start\n"

@@ -5,6 +5,7 @@ import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Semaphore
 
 import status
 from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError
@@ -14,6 +15,7 @@ STATES = (("claimed", "running"), ("queued", "queued"),
 JOB_ID = re.compile(r"[a-z0-9._-]{1,40}")
 PANE_ID = re.compile(r"w[0-9]+:p[0-9]+")
 AGENT_LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+HERDR_READ_SLOTS = Semaphore(2)
 ANSI = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|\Z)"
@@ -243,10 +245,13 @@ def read_job_output(job_id, queue_dir, logs_dir, max_bytes=32768, max_lines=400)
     agent = agent if isinstance(agent, str) and AGENT_LABEL.fullmatch(agent) else ""
     text, source, note, truncated = "", None, "", False
     if state == "running" and (pane or agent):
-        try:
-            text = _clean(HerdrClient().read_agent_output(agent, pane))
-        except HerdrUnavailableError:
-            pass
+        if HERDR_READ_SLOTS.acquire(blocking=False):
+            try:
+                text = _clean(HerdrClient().read_agent_output(agent, pane))
+            except HerdrUnavailableError:
+                pass
+            finally:
+                HERDR_READ_SLOTS.release()
         if text.strip():
             source = "herdr"
         else:

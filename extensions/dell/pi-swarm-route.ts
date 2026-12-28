@@ -41,12 +41,11 @@ export default function (pi: any) {
     }
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", "asking the Legion swarm…");
     const answer = await askLegion(text);
-    if (ctx.hasUI) {
-      ctx.ui.setStatus("pi-swarm", undefined);
-      pi.sendMessage({ customType: "pi-swarm", content: `> ${text}\n\n${answer}`, display: true });
-    } else {
-      print(answer);
-    }
+    // Pi saves a session only once it holds a user or assistant message.
+    ctx.sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+    pi.sendMessage({ customType: "pi-swarm", content: `> ${text}\n\n${answer}`, display: true });
+    if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", undefined);
+    else print(answer);
     return { action: "handled" };
   });
 }

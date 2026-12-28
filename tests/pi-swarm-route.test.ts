@@ -24,14 +24,16 @@ function fakeSsh(body: string) {
 async function load(hasUI = true) {
   process.env.PI_SSH_BIN = ssh;
   const sent: string[] = [];
+  const saved: any[] = [];
   let onInput: any;
   const mod = await import("../extensions/dell/pi-swarm-route");
   mod.default({
     on: (_name: string, handler: any) => (onInput = handler),
     sendMessage: (message: any) => sent.push(message.content),
   });
-  const ctx = { hasUI, ui: { setStatus() {}, notify() {} } };
-  return { sent, input: (text: string, extra = {}) => onInput({ text, source: "interactive", ...extra }, ctx) };
+  const sessionManager = { appendMessage: (message: any) => saved.push(message) };
+  const ctx = { hasUI, ui: { setStatus() {}, notify() {} }, sessionManager };
+  return { sent, saved, input: (text: string, extra = {}) => onInput({ text, source: "interactive", ...extra }, ctx) };
 }
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -47,12 +49,19 @@ describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", (
     expect(sent).toEqual([`> ${prompt}\n\n[handled by: Pi Swarm lead in Herdr, basalt/qwen4]\nhi`]);
   });
 
+  it("records the prompt as a user message so Pi saves the session", async () => {
+    fakeSsh("echo '[handled by: x]'");
+    const { saved, input } = await load();
+    await input("keep me");
+    expect(saved).toMatchObject([{ role: "user", content: "keep me" }]);
+  });
+
   it("writes the answer to stdout in print mode", async () => {
     fakeSsh("echo '[handled by: x]'; echo hi");
     const { sent, input } = await load(false);
     await input("x");
     expect(stdout).toEqual(["[handled by: x]\nhi\n"]);
-    expect(sent).toEqual([]);
+    expect(sent).toEqual(["> x\n\n[handled by: x]\nhi"]);
   });
 
   it("shows a labelled fallback answer even when the remote exits non-zero", async () => {

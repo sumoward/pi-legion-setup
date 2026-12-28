@@ -169,6 +169,8 @@ Usage:
   ~/pi-swarm.sh delegate <lead|architect|arena|worker1|worker2|shell> "<subtask or JSON payload>" [task-id]
       Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
       With --build-gate, run architect and arena (JSON approaches) before worker1.
+      Worker2 must supply evidence, blast radius and rollback; a separate
+      read-only judge must accept before review produces a receipt.
 
   ~/pi-swarm.sh job-freeze [task-id]
       Pin worker1's committed candidate and its base before review and tests.

@@ -6,7 +6,14 @@
 Every artifact must pass "could this be simpler?" with 10-line AGENTS.md style rules: simple, delete over add.
 
 ### (b) Cross-Lab Gate
-Worker2 (independent pane) reviews the diff, quotes evidence, reports pass/fail before merging.
+In a structured job, `delegate worker2` reviews the frozen base-to-candidate
+diff read-only. Worker2 must supply nonempty `EVIDENCE:`, `BLAST-RADIUS:` and
+`ROLLBACK:` lines and finish with `REVIEW: PASS`. A separate read-only,
+lead-budget invocation independently interrogates those claims against the
+same diff. Only a successful invocation ending with `VERDICT: ACCEPT` mints
+the review receipt; rejection, an incomplete response, or no verdict stops
+the stage. These are separate invocations, not necessarily different models.
+The judge does not run candidate code or substitute for the test receipt.
 
 ### (c) Test Gate
 Shell pane runs real test command; exit code 0 required; output must be pasted in commit message or PR.
@@ -19,7 +26,7 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 | Gate     | Writes                          | Verifies                      | Evidence to Unblock          |
 |----------|---------------------------------|-------------------------------|------------------------------|
 | Simplicity   | Author writes artifact          | Self-check + AGENTS.md rules  | Diff shows minimal changes   |
-| Cross-lab    | Worker2 reviews diff            | Quotes evidence, pass/fail    | Review comment with quote    |
+| Cross-lab    | Worker2 reviews diff and impact | Judge interrogates claims     | Accept for the frozen SHA    |
 | Test         | Shell runs test command         | Exit code 0, output captured  | Terminal paste in PR body    |
 | Human        | Workers prepare merge request   | Brian signs off               | Approval note in thread      |
 
@@ -58,10 +65,32 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 ## 7. Muse: verify structured handoffs on the Legion
 
 Repo tests use local fixtures; the Legion and installed Pi remain unverified here.
-On the Legion, record the approved checkout SHA, then deploy from that checkout
-with `git rev-parse HEAD` and `.\scripts\04-tmux-launcher.ps1` in Windows
-PowerShell. In WSL, use a disposable repo and the approved resident profile
-(`basalt` below; use `ollama` only if that is already the selected profile).
+In Legion Ubuntu WSL as `sumow`, stop the queue timer and let any current
+supervisor job and structured stages finish. Do not start another poller by
+hand. After Paul merges, update the checkout and the bounded-stage CLI:
+
+```bash
+cd ~/code/pi-legion-setup
+systemctl --user stop pi-supervisor.timer
+systemctl --user is-active pi-supervisor.service  # wait for inactive before continuing
+git fetch github main && git merge --ff-only github/main
+git rev-parse HEAD  # confirm the approved merge is present
+install -Dm 0644 wsl/pi_build_gate.py ~/.local/share/pi-swarm/wsl/pi_build_gate.py
+install -Dm 0644 wsl/pi_handoff.py ~/.local/share/pi-swarm/wsl/pi_handoff.py
+if [[ ! -L ~/pi-swarm.sh ]]; then
+  install -m 0755 wsl/pi-swarm.sh ~/pi-swarm.sh
+else
+  test "$(realpath ~/pi-swarm.sh)" = "$PWD/wsl/pi-swarm.sh"
+fi
+systemctl --user try-restart pi-status-api.service pi-swarm-dashboard.service
+systemctl --user list-units 'herdr*.service'
+~/.local/bin/herdr pane list
+```
+
+Stop if the supervisor does not quiesce, the checkout cannot fast-forward, or
+an installed path differs from the one your service or CLI uses. No unit
+files or queue settings change. Then use a disposable repo and the approved
+resident profile (`basalt` below; use `ollama` only if already selected).
 
 ```bash
 export PATH="$PATH:/usr/lib/wsl/lib"
@@ -81,6 +110,7 @@ git -C "$wt" commit -m 'Add verification marker'
 ~/pi-swarm.sh job-freeze "$task"
 ~/pi-swarm.sh job-done "$task" 'Must refuse: no receipts'
 ~/pi-swarm.sh delegate worker2 'Check that only the requested marker changed' "$task"
+~/pi-swarm.sh state "$task" | jq -e '.handoffs["1"].review.receipt.gate.verdict == "ACCEPT"'
 ~/pi-swarm.sh delegate worker2 'Must refuse: duplicate review' "$task"
 ~/pi-swarm.sh delegate shell '["python3","-c","assert open(\"marker.txt\").read() == \"legion-ok\\n\""]' "$task"
 ~/pi-swarm.sh job-done "$task" 'Both receipts point to the frozen candidate'
@@ -88,6 +118,15 @@ git -C "$wt" commit -m 'Add verification marker'
 git -C "$wt" commit --allow-empty -m 'Simulate candidate drift'
 ~/pi-swarm.sh approve-merge "$task" # must refuse before prompting
 ~/pi-swarm.sh state "$task" | jq '{status,candidate,handoffs,merge_approved}'
+```
+
+Leave the timer stopped during the disposable smoke test so a real queue
+job cannot compete for Basalt. After the smoke test, restore the timer if it
+was running before the upgrade:
+
+```bash
+systemctl --user start pi-supervisor.timer
+systemctl --user list-timers pi-supervisor.timer
 ```
 
 Structured jobs run headlessly without changing the interactive wall. Worker1 is
@@ -109,8 +148,11 @@ not be merged.
 Role ceilings, two consecutive tool failures, or a third identical tool call
 stop the stage and retain its acknowledged handoff. Inspect the log and working
 tree before `~/pi-swarm.sh job-revise "$task"`; this opens a new revision without
-reusing prior receipts. An interrupted stage is not replayed. Queue `done`
-is a build handoff only, not evidence that the candidate is ready for Brian.
+reusing prior receipts. This is also required for an unmerged v3 job with a
+review receipt from before the judge was introduced. An interrupted stage is
+not replayed. Queue `done` is a build handoff only, not evidence that the
+candidate is ready for Brian; queue builds in Herdr and headless fallback do
+not invoke the structured review gate.
 
 To resume an existing, unapproved v2 task after an upgrade, stop its old agents
 and shells first, then run `~/pi-swarm.sh job-revise "$task" migrate-legacy` in WSL.
@@ -121,6 +163,11 @@ needed changes into worker1's candidate before freezing it.
 Put redacted commands/outcomes, checkout SHA, profile, task/revision, full
 candidate SHA and receipt status in the Muse handoff. State lives in
 `~/code/.swarm/<task>.json` (mirrored under the repository's `.swarm/`), with
-stage logs under `~/pi-logs/<task>-<stage>-r<revision>.log`. Queue build
-handoffs are in `attempts[].handoff` in the supervisor result JSON. Do not attach
-raw prompts, transcripts, credentials or network addresses.
+stage logs under `~/pi-logs/<task>-<stage>-r<revision>.log`. The judge has a
+separate `<task>-review-r<revision>-judge.log`; reviewer and judge diagnostics
+are in their corresponding `.stderr.log` files. The private
+`improvement-backlog.jsonl` beside the task state records verdicts, whether
+the judge dissented, and the judge log path for inspection. No review receipt
+is issued if the private backlog cannot be written. Queue build handoffs are
+in `attempts[].handoff` in the supervisor result JSON. Do not attach raw
+prompts, transcripts, credentials or network addresses.

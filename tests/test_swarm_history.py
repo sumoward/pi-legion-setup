@@ -61,6 +61,20 @@ class T(unittest.TestCase):
         self.assertIn('curKey', server.PAGE)
         self.assertIn('keepKind', server.PAGE)
 
+    def test_history_payload_omits_private_judge_output_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            logs = root / 'pi-logs'; logs.mkdir()
+            (logs / 'job1-review-r12.log').write_text('ordinary review output\n')
+            for suffix, message in (('log', 'judge-only finding'), ('stderr.log', 'judge-only diagnostic')):
+                path = logs / f'job1-review-r12-judge.{suffix}'
+                path.touch(mode=0o600)
+                path.write_text(json.dumps({'type': 'message_end', 'message': {'role': 'assistant',
+                                            'content': [{'type': 'text', 'text': message}]}}) + '\n')
+            payload = history.data(root / 'sessions', root / 'queue', logs)
+            self.assertEqual([s['id'] for s in payload['sessions']], ['log:job1-review-r12.log'])
+            self.assertNotIn('judge-only', json.dumps(payload))
+
     def test_long_headless_log_keeps_early_history(self):
         with tempfile.TemporaryDirectory() as d:
             logs = Path(d); (logs / 'job-build.log').write_text('\n'.join(f'line {i}' for i in range(2505)))

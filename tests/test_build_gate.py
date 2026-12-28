@@ -189,7 +189,10 @@ else:
 if role == "worker2" and os.environ.get("ARENA_TEXT"):
     text = os.environ["ARENA_TEXT"]
 elif role == "worker2":
-    text = "Evidence: candidate.txt\nREVIEW: " + os.environ.get("VERDICT", "PASS")
+    text = ("Evidence: candidate.txt\nBlast radius: candidate.txt only\n"
+            "Rollback: revert candidate\nREVIEW: " + os.environ.get("VERDICT", "PASS"))
+elif role == "lead" and "--system-prompt-file" in args:
+    text = "VERDICT: ACCEPT"
 else:
     text = os.environ.get("DESIGN_TEXT", "no design stated")
 print(json.dumps(dict(type="message_end", message=dict(role="assistant", stopReason="stop",
@@ -369,6 +372,9 @@ sys.exit(int(os.environ.get("STOP", "0")))
         sha = self.git(self.wt, "rev-parse", "HEAD")
         self.ok("job-freeze", "job")
         self.ok("delegate", "worker2", "Review")
+        stages = self.state()["handoffs"]["1"]
+        self.assertEqual(stages["arena"]["verdict"]["winner"], "fast")
+        self.assertEqual(stages["review"]["receipt"]["gate"]["verdict"], "ACCEPT")
         test = ["python3", "-c", 'assert open("candidate.txt").read() == "expected\\n"']
         self.ok("delegate", "shell", json.dumps(test))
         self.assertIn(sha, self.ok("job-done", "job", "Ship the gated candidate"))

@@ -529,6 +529,12 @@ if mode == "--check":"""))
             ("Verdict: pass/fail", "missing"),
             ("Verdict: pass | fail", "missing"),
             ("| Verdict: pass", "missing"),
+            ("**Verdict**: pass or **Verdict**: fail", "missing"),
+            ("**Verdict:** pass / **Verdict:** fail", "missing"),
+            ("Check 1 output:\nVerdict: pass\nThe second acceptance check failed.", "unparseable"),
+            ("Verdict: pass\nThe commit is missing.", "unparseable"),
+            ("Verdict: pass\nThe second check failed.\nVerdict: pass", "pass"),
+            ("Verdict: pass (12 passed,\n0 failed)\n> \nbasalt/qwen4  14%", "pass"),
         ]
         for text, expected in cases:
             with self.subTest(text=text):
@@ -606,6 +612,16 @@ if mode == "--check":"""))
                 rows = [json.loads(line) for line in self.run_ledger.read_text().splitlines()]
                 self.assertEqual((rows[-1]["status"], rows[-1]["quality"], rows[-1]["reason"]),
                                  ("failed", "failed", "role_verdict_missing"))
+
+    def test_earlier_pass_does_not_hide_a_later_failure(self):
+        self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({
+            "tester": "Verdict: pass\nThe second acceptance check failed.",
+            "judge": "Verdict: pass",
+        })
+        self.submit("late-failure")
+        self.command("once")
+        result, _ = self.result_and_log("failed", "late-failure")
+        self.assertEqual(result["reason"], "role_verdict_missing")
 
     def test_verdict_failure_skips_post_herdr_verification(self):
         self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({

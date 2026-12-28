@@ -40,7 +40,13 @@ VERDICT_VALUE = re.compile(
     re.IGNORECASE,
 )
 VERDICT_ALTERNATIVE = re.compile(
-    r"^\s*(?:or|/|\|)\s*(?:[*_`]*)(?:verdict\s*:\s*)?(?:[*_`]*)(?:pass|fail)\b",
+    r"^\s*(?:or|/|\|)\s*(?:[*_`]*)(?:verdict(?:[*_`]*)\s*:\s*)?(?:[*_`]*)\s*(?:pass|fail)\b",
+    re.IGNORECASE,
+)
+
+# Problems reported after a pass, other than counts such as "0 failed" or "no errors".
+LATER_PROBLEM = re.compile(
+    r"(?<!\b0 )(?<!\bno )\b(?:fail(?:s|ed|ure|ures|ing)?|errors?|incomplete|missing|unmet|not met)\b",
     re.IGNORECASE,
 )
 
@@ -53,6 +59,9 @@ def parse_verdict(output):
     for raw_line in TERMINAL_CONTROL.sub("", output).splitlines():
         header = VERDICT_HEADER.match(raw_line)
         if not header:
+            # A quoted check can print a pass before the role reports a failure.
+            if verdict == "pass" and LATER_PROBLEM.search(raw_line):
+                verdict = "unparseable"
             continue
         rest = header.group(1).lstrip(" \t*_`")
         value = VERDICT_VALUE.match(rest)

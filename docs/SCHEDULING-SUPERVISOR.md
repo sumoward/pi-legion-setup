@@ -44,7 +44,7 @@
 
 ## 4. Queue Lifecycle & Morning Report
 - `~/pi-queue/queued/` — Incoming task JSONs (see `supervisor/task-example.json`).
-- `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. A missing lease file does not release the slot while the worker or runner is alive. A genuinely stale attempt is recorded as ambiguous, not replayed; a recorded Herdr pane must be closed or confirmed absent before refill.
+- `~/pi-queue/claimed/` — A slot is reserved under the queue lock before the worker starts. A missing lease file does not release the slot while the worker or runner is alive. A genuinely stale attempt is recorded as ambiguous, not replayed; every recorded Herdr pane must be closed or confirmed absent before refill.
 - `~/pi-queue/done/`, `failed/`, `cancelled/` — Receipts retain the reason, attempts, worktree and logs. Duplicate task IDs do not dispatch again; duplicate drop files are retained in `duplicates/`.
 - Each claimed attempt records one acknowledged build handoff in `attempts[].handoff`, keyed by task, stage and lease revision. Role stops are not retried; queue `done` does not request approval. See [structured candidate gates](QUEUE-GATES.md#7-muse-verify-structured-handoffs-on-the-legion) for review, tests and the human gate.
 - `~/pi-queue/rejected/` — Malformed drops are retained unchanged and linked from the daily report; they do not block a valid submission with the same ID.
@@ -52,19 +52,31 @@
 
 Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Headless pre-delivery transport failures and Basalt HTTP 429 overload share two retries (2s, then 4s), only with `"idempotent": true`. An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
 
-The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting. For a visible job it closes only that job's Herdr pane, never unrelated panes, worktrees or logs. Use `status` to see the admission mode and `report` for reasons.
+The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting. For a visible job it closes only that job's Herdr panes, never unrelated panes, worktrees or logs. Use `status` to see the admission mode and `report` for reasons.
 
 ### Follow a queue job in Herdr
 
 While a job runs, open the `pi-swarm` workspace and select the tab named after
-its queue ID. The `worker` pane runs interactive Pi in the existing local
-sandbox, using the same worktree and selected Basalt or Ollama profile.
-The supervisor snapshots recent pane output into the job log before closing
-the pane, including on timeout or cancellation. The receipt records
-`executionMode` and, for Herdr, the workspace, tab, pane and agent IDs.
-If Herdr cannot prepare the pane before sending the job prompt, the supervisor
-logs the reason and uses the existing headless runner. It never sends a
-headless prompt after attempting Herdr prompt delivery.
+its queue ID. The tab holds four panes, `job-lead`, `job-builder`,
+`job-tester` and `job-judge`, each running its own interactive Pi in the
+existing local sandbox on the same worktree and selected Basalt or Ollama
+profile. They take turns in that order, so only one asks the model at a time.
+The lead and judge see the worktree read-only; the builder and tester can
+write it (the tester is only told not to edit source). Each role gets up to
+the last 4000 characters of each earlier role's pane output.
+
+`timeoutSec` covers the whole job, including all four turns. The first role
+that fails or times out stops the job. The judge's verdict is in the log and
+does not change the queue result: `done` is still only a build handoff, and
+`verifyArgv` still runs after the judge.
+
+The supervisor snapshots each role's recent pane output into the job log and
+closes all four panes at the end, including on timeout or cancellation. The
+receipt records `executionMode` and, for Herdr, the workspace, tab, all pane
+IDs and the last active role's pane and agent. If Herdr cannot prepare all
+four panes before sending the first prompt, the supervisor logs the reason
+and uses the existing single-agent headless runner, without roles. It never
+sends a headless prompt after attempting Herdr prompt delivery.
 
 `PI_HERDR_ENABLED=0` opts out. `PI_HERDR_WORKSPACE` selects a different
 workspace label; `HERDR_BIN` overrides the CLI path (default

@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from supervisor.herdr_runner import HerdrClient
+from supervisor.herdr_runner import JOB_ROLES, HerdrClient, agent_label
 from supervisor.pi_supervisor import Queue
 
 if __package__:
@@ -41,23 +41,33 @@ if command == ["workspace", "list"]:
 elif command == ["tab", "create"]:
     result = {"tab": {"tab_id": "w3:t7"}, "root_pane": {"pane_id": "w3:p9"}}
 elif command == ["pane", "split"]:
-    result = {"pane": {"pane_id": "w3:p10"}}
+    splits = [json.loads(line) for line in open(os.environ["HERDR_TEST_CALLS"])]
+    count = sum(call[:2] == ["pane", "split"] for call in splits)
+    if mode == "split-error" and count == 3:
+        sys.exit(1)
+    result = {"pane": {"pane_id": f"w3:p{9 + count}"}}
 elif command == ["agent", "get"]:
     status = {"blocked": "blocked", "startup": "starting"}.get(mode, "idle")
     result = {"agent": {"agent": "pi", "agent_status": status}}
 elif command == ["agent", "prompt"]:
+    if mode == "judge-wait" and args[2].endswith("-judge"):
+        time.sleep(30)
+    if mode == "tester-error" and args[2].endswith("-tester"):
+        sys.exit(1)
     if mode == "wait":
         time.sleep(30)
-    if mode == "serial" and args[2] == "first-worker":
+    if mode == "serial" and args[2] == "first-lead":
         while not pathlib.Path(os.environ["TEST_ALLOW"]).exists():
             time.sleep(0.02)
     if mode == "prompt-error":
         print("agent went away", file=sys.stderr)
         sys.exit(1)
 elif command == ["agent", "read"]:
+    while mode == "hold-read" and not pathlib.Path(os.environ["TEST_ALLOW"]).exists():
+        time.sleep(0.02)
     if mode == "pane-output":
         sys.exit(1)
-    result = {"read": {"text": "visible agent transcript"}}
+    result = {"read": {"text": "visible agent transcript \x1b[31mfrom " + args[2]}}
 elif command == ["pane", "read"]:
     result = {"read": {"text": "visible pane transcript"}}
 elif command == ["pane", "close"]:
@@ -97,31 +107,105 @@ if mode == "--check":"""))
         self.submit(key, prompt="Show queue visibility.", verifyArgv=verify)
         self.command("once")
         result, log = self.result_and_log("done", key)
+        panes = {"lead": "w3:p9", "builder": "w3:p10", "tester": "w3:p11", "judge": "w3:p12"}
         self.assertEqual({k: result[k] for k in ("executionMode", "herdrWorkspace", "herdrTab", "herdrPane",
-                                                "herdrAgent", "provider", "model")},
+                                                "herdrAgent", "herdrPanes", "provider", "model")},
                          {"executionMode": "herdr", "herdrWorkspace": "w3", "herdrTab": "w3:t7",
-                          "herdrPane": "w3:p9", "herdrAgent": "visible-worker", "provider": "basalt",
-                          "model": "qwen4"})
+                          "herdrPane": "w3:p12", "herdrAgent": "visible-judge", "herdrPanes": panes,
+                          "provider": "basalt", "model": "qwen4"})
         self.assertIn("visible agent transcript", log)
         self.assertIn("sandbox verification fixture\nverification in worktree", log)
         calls = self.herdr_calls()
+        worktree = str(self.repo / key)
+
+        def env(role):
+            return ["--env", f"PI_TASK_ID={key}", "--env", "PI_LOCAL_PROFILE=basalt",
+                    "--env", f"PI_ROLE={role}", "--no-focus"]
+
         self.assertEqual(calls[0], ["workspace", "list"])
-        self.assertEqual(calls[1], ["tab", "create", "--workspace", "w3", "--cwd", str(self.repo / key),
-                                    "--label", key, "--env", f"PI_TASK_ID={key}", "--env",
-                                    "PI_LOCAL_PROFILE=basalt", "--env", "PI_ROLE=worker", "--no-focus"])
-        self.assertIn(["pane", "rename", "w3:p9", "worker"], calls)
-        launch = next(call for call in calls if call[:2] == ["pane", "run"])
-        self.assertEqual(launch[2], "w3:p9")
-        self.assertEqual(shlex.split(launch[3])[0:2], ["/usr/bin/env", "HERDR_AGENT=pi"])
-        self.assertEqual(shlex.split(launch[3])[-2:], [self.env["PI_LOCAL_RUNNER"], "basalt"])
-        self.assertIn(["agent", "rename", "w3:p9", "visible-worker"], calls)
-        prompt = next(call for call in calls if call[:2] == ["agent", "prompt"])
-        self.assertEqual(prompt[2], "visible-worker")
-        self.assertIn("Instructions: Show queue visibility.", prompt[3])
-        self.assertEqual(prompt[4:], ["--wait", "--until", "idle", "--until", "done"])
-        self.assertEqual(calls[-2:], [["agent", "read", "visible-worker", "--source", "recent"],
-                                     ["pane", "close", "w3:p9"]])
+        self.assertEqual([c for c in calls if c[:2] == ["tab", "create"]],
+                         [["tab", "create", "--workspace", "w3", "--cwd", worktree, "--label", key, *env("lead")]])
+        self.assertEqual([c for c in calls if c[:2] == ["pane", "split"]], [
+            ["pane", "split", "--pane", panes[anchor], "--direction", direction, "--cwd", worktree, *env(role)]
+            for role, anchor, direction in (("builder", "lead", "right"), ("tester", "lead", "down"),
+                                            ("judge", "builder", "down"))])
+        self.assertEqual([c[2:] for c in calls if c[:2] == ["pane", "rename"]],
+                         [[pane, f"job-{role}"] for role, pane in panes.items()])
+        runner = self.env["PI_LOCAL_RUNNER"]
+        launches = {c[2]: shlex.split(c[3]) for c in calls if c[:2] == ["pane", "run"]}
+        self.assertEqual({pane: argv[argv.index(runner) + 1:] for pane, argv in launches.items()},
+                         {"w3:p9": ["basalt", "--lead-strict"], "w3:p10": ["basalt"],
+                          "w3:p11": ["basalt"], "w3:p12": ["basalt", "--lead-strict"]})
+        self.assertTrue(all(argv[:2] == ["/usr/bin/env", "HERDR_AGENT=pi"] for argv in launches.values()))
+        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
+        self.assertEqual([c[2] for c in prompts], [f"visible-{role}" for role in panes])
+        for call, role in zip(prompts, panes):
+            self.assertTrue(call[3].startswith(f"You are the {role} "))
+            self.assertIn("Instructions: Show queue visibility.", call[3])
+            self.assertEqual(call[4:], ["--wait", "--until", "idle", "--until", "done"])
+        self.assertNotIn("Terminal output from", prompts[0][3])
+        for name in ("lead", "builder", "tester"):
+            self.assertIn(f"Terminal output from the {name} ", prompts[3][3])
+            self.assertIn(f"from visible-{name}", prompts[3][3])
+        self.assertNotIn("\x1b", prompts[3][3])
+        kinds = [c[:2] for c in calls]
+        last_start = max(i for i, kind in enumerate(kinds) if kind == ["agent", "rename"])
+        self.assertLess(last_start, kinds.index(["agent", "prompt"]))
+        self.assertEqual(calls[-4:], [["pane", "close", pane] for pane in panes.values()])
         self.assertEqual(self.event_list(), [])
+
+    def test_partial_tab_falls_back_and_closes_created_panes(self):
+        self.env["HERDR_TEST_MODE"] = "split-error"
+        self.submit("partial")
+        self.command("once")
+        result, _ = self.result_and_log("done", "partial")
+        self.assertEqual(result["executionMode"], "headless")
+        self.assertNotIn("herdrPanes", result)
+        calls = self.herdr_calls()
+        self.assertFalse(any(c[:2] == ["agent", "prompt"] for c in calls))
+        self.assertEqual([c[2] for c in calls if c[:2] == ["pane", "close"]], ["w3:p9", "w3:p10", "w3:p11"])
+
+    def test_failed_role_stops_the_job_and_closes_all_panes(self):
+        self.env["HERDR_TEST_MODE"] = "tester-error"
+        self.submit("stop")
+        self.command("once")
+        result, _ = self.result_and_log("failed", "stop")
+        self.assertEqual((result["reason"], result["herdrAgent"]), ("ambiguous_side_effect", "stop-tester"))
+        calls = self.herdr_calls()
+        self.assertEqual([c[2] for c in calls if c[:2] == ["agent", "prompt"]],
+                         ["stop-lead", "stop-builder", "stop-tester"])
+        self.assertEqual(len([c for c in calls if c[:2] == ["pane", "close"]]), 4)
+        self.assertEqual(self.event_list(), [])
+
+    def test_job_deadline_is_shared_by_all_roles(self):
+        self.env["HERDR_TEST_MODE"] = "judge-wait"
+        self.submit("slow-judge", timeoutSec=8)
+        started = time.monotonic()
+        self.command("once")
+        self.assertLess(time.monotonic() - started, 14)
+        result, _ = self.result_and_log("failed", "slow-judge")
+        self.assertEqual((result["reason"], result["exitCode"], result["herdrAgent"]),
+                         ("role_stopped", 124, "slow-judge-judge"))
+
+    def test_job_deadline_stops_pane_startup_without_fallback(self):
+        self.env["HERDR_TEST_MODE"] = "startup"
+        self.submit("slow-start", timeoutSec=2)
+        started = time.monotonic()
+        self.command("once")
+        self.assertLess(time.monotonic() - started, 30)
+        result, _ = self.result_and_log("failed", "slow-start")
+        self.assertEqual((result["reason"], result["exitCode"], result["model"]), ("role_stopped", 124, ""))
+        calls = self.herdr_calls()
+        self.assertEqual(len([c for c in calls if c[:2] == ["pane", "run"]]), 1)
+        self.assertFalse(any(c[:2] in (["pane", "split"], ["agent", "prompt"]) for c in calls))
+        self.assertEqual(calls[-1], ["pane", "close", "w3:p9"])
+
+    def test_long_task_ids_keep_distinct_valid_agent_labels(self):
+        labels = [agent_label(key, role[0]) for key in ("a" * 40, "a" * 39 + "b", "1-numeric")
+                  for role in JOB_ROLES]
+        self.assertEqual(len(set(labels)), len(labels))
+        for label in labels:
+            self.assertRegex(label, r"^[a-z][a-z0-9_-]{0,31}$")
 
     def test_unavailable_herdr_falls_back_without_prompting(self):
         for mode, reason in {
@@ -151,12 +235,13 @@ if mode == "--check":"""))
 
     def test_wait_timeout_fails_and_closes_only_job_pane(self):
         self.env["HERDR_TEST_MODE"] = "wait"
-        self.submit("deadline", timeoutSec=1)
+        self.submit("deadline", timeoutSec=4)
         self.command("once")
         result, _ = self.result_and_log("failed", "deadline")
         self.assertEqual((result["reason"], result["exitCode"]), ("role_stopped", 124))
         self.assertEqual(result["executionMode"], "herdr")
-        self.assertEqual(self.herdr_calls()[-1], ["pane", "close", "w3:p9"])
+        self.assertEqual([c[2] for c in self.herdr_calls() if c[:2] == ["pane", "close"]],
+                         ["w3:p9", "w3:p10", "w3:p11", "w3:p12"])
         self.assertEqual(self.event_list(), [])
 
     def test_cancel_during_prompt_wait_preserves_claim_evidence(self):
@@ -173,8 +258,23 @@ if mode == "--check":"""))
         row = json.loads(self.run_ledger.read_text())
         self.assertEqual((row["provider"], row["model"], row["costUsd"]),
                          ("basalt", "qwen4", 0.0))
-        self.assertEqual(self.herdr_calls()[-1], ["pane", "close", "w3:p9"])
+        self.assertEqual([c[2] for c in self.herdr_calls() if c[:2] == ["pane", "close"]],
+                         ["w3:p9", "w3:p10", "w3:p11", "w3:p12"])
         self.assertEqual(self.event_list(), [])
+
+    def test_cancel_between_roles_still_attributes_the_model(self):
+        self.env["HERDR_TEST_MODE"] = "hold-read"
+        self.submit("cancel-between")
+        child = self.poller()
+        self.wait_for(lambda: any(call[:2] == ["agent", "read"] for call in self.herdr_calls()))
+        self.command("cancel", "cancel-between", "fixture cancellation")
+        self.allow_slow.touch()
+        child.wait(timeout=5)
+        row = json.loads(self.run_ledger.read_text())
+        self.assertEqual((row["status"], row["provider"], row["model"]), ("cancelled", "basalt", "qwen4"))
+        calls = self.herdr_calls()
+        self.assertEqual([c[2] for c in calls if c[:2] == ["agent", "prompt"]], ["cancel-between-lead"])
+        self.assertEqual(len([c for c in calls if c[:2] == ["pane", "close"]]), 4)
 
     def test_cancel_during_startup_records_no_model_or_cost(self):
         self.env["HERDR_TEST_MODE"] = "startup"
@@ -203,7 +303,7 @@ if mode == "--check":"""))
         self.submit("first")
         self.submit("second")
         original = self.poller()
-        self.wait_for(lambda: any(call[:3] == ["agent", "prompt", "first-worker"] for call in self.herdr_calls()))
+        self.wait_for(lambda: any(call[:3] == ["agent", "prompt", "first-lead"] for call in self.herdr_calls()))
         claim = self.receipt("claimed", "first")["_claim"]
         self.assertEqual(claim["evidence"]["herdrPane"], "w3:p9")
         lease = self.queue / "claimed" / f"{claim['lease']}.lease"
@@ -218,18 +318,15 @@ if mode == "--check":"""))
             time.sleep(0.45)
             calls = self.herdr_calls()
             self.assertNotIn(["pane", "close", "w3:p9"], calls)
-            self.assertEqual([c[2] for c in calls if c[:2] == ["agent", "prompt"]], ["first-worker"])
+            self.assertEqual([c[2] for c in calls if c[:2] == ["agent", "prompt"]], ["first-lead"])
             self.assertTrue((self.queue / "queued" / "second.json").exists())
             self.assertEqual(self.receipt("claimed", "first")["_claim"]["lease"], claim["lease"])
             self.assertFalse(lease.exists())
         self.allow_slow.touch()
         self.assertEqual(refill.wait(timeout=5), 0, refill.stdout.read())
-        lifecycle = [c[:3] for c in self.herdr_calls()
+        lifecycle = [c[2].split("-")[0] if c[1] == "prompt" else "close" for c in self.herdr_calls()
                      if c[:2] in (["agent", "prompt"], ["pane", "close"])]
-        self.assertEqual(lifecycle, [
-            ["agent", "prompt", "first-worker"], ["pane", "close", "w3:p9"],
-            ["agent", "prompt", "second-worker"], ["pane", "close", "w3:p9"],
-        ])
+        self.assertEqual(lifecycle, (["first"] * 4 + ["close"] * 4)[:8] + ["second"] * 4 + ["close"] * 4)
         for key in ("first", "second"):
             self.assertEqual(self.receipt("done", key)["result"]["executionMode"], "herdr")
         self.assertEqual(self.event_list(), [])
@@ -246,7 +343,7 @@ if mode == "--check":"""))
         self.allow_slow.touch()
         self.assertEqual(refill.wait(timeout=5), 0, refill.stdout.read())
         result = self.receipt("failed", "first")["result"]
-        self.assertEqual((result["reason"], result["herdrPane"]), ("ambiguous_side_effect", "w3:p9"))
+        self.assertEqual((result["reason"], result["herdrPane"]), ("ambiguous_side_effect", "w3:p12"))
         self.assertEqual(self.receipt("done", "second")["result"]["executionMode"], "herdr")
 
     def test_status_does_not_close_stale_pane_and_reap_requires_confirmed_cleanup(self):
@@ -269,6 +366,16 @@ if mode == "--check":"""))
         self.assertEqual(self.herdr_calls(), [["pane", "close", "w3:p9"], ["pane", "close", "w3:p10"],
                                             ["pane", "list"]])
         self.assertEqual(self.event_list(), [])
+
+    def test_reaping_a_stale_job_closes_every_role_pane(self):
+        self.command("status")
+        panes = {"lead": "w3:p9", "builder": "w3:p10", "tester": "w3:p11", "judge": "w3:p12"}
+        path = self.queue / "claimed" / "stale-roles.json"
+        path.write_text(json.dumps({"id": "stale-roles", "_claim": {
+            "lease": "a" * 32, "at": "fixture", "evidence": {"herdrPane": "w3:p10", "herdrPanes": panes}}}))
+        self.command("once")
+        self.receipt("failed", "stale-roles")
+        self.assertEqual(self.herdr_calls(), [["pane", "close", pane] for pane in panes.values()])
 
     def test_verify_failure_and_pane_transcript_fallback(self):
         self.env["HERDR_TEST_MODE"] = "pane-output"

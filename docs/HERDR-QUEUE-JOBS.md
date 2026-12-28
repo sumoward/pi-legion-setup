@@ -126,7 +126,7 @@ replacement is needed.
    python3 - "$key" "$PWD" "$profile" <<'PY' | PI_QUEUE_DIR="$smoke_queue" ~/pi-supervisor.sh submit
    import json, sys
    key, repo, profile = sys.argv[1:]
-   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=180,
+   json.dump(dict(id=key, repo=repo, localProfile=profile, timeoutSec=900,
                   prompt="Run sleep 20 with the bash tool, then report HERDR_QUEUE_OK. Do not edit files."), sys.stdout)
    PY
    PI_MAX_PARALLEL=1 PI_QUEUE_DIR="$smoke_queue" PI_LOG_DIR="$stage/herdr-logs" \
@@ -134,11 +134,11 @@ replacement is needed.
    ```
 
    In the Herdr UI select `pi-swarm` and the tab named by `echo "$key"`.
-   Watch the `worker` pane show an interactive Pi turn; capture a redacted
-   screenshot while it is running. In WSL, check tab and pane identity with
+   Watch the `job-lead`, `job-builder`, `job-tester` and `job-judge` panes take
+   turns, one at a time; capture a redacted screenshot while it is running. In WSL, check tab and pane identity with
    `~/.local/bin/herdr tab list --workspace w3` and
    `~/.local/bin/herdr pane list --workspace w3` (substitute the actual ID
-   if different). The pane closes after the turn is recorded.
+   if different). The panes close after the judge's turn is recorded.
 3. After the smoke poller exits, inspect the receipt and log:
 
    ```bash

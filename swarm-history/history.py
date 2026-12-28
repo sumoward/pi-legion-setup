@@ -8,6 +8,7 @@ SECRET = re.compile(
     r'''(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|client[_-]?secret|authorization)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}\]]+)''')
 BEARER = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=!-]+')
 SENSITIVE = re.compile(r'(?i)api[_-]?key|access[_-]?token|refresh[_-]?token|^token$|password|passwd|secret|authorization')
+PRIVATE_JUDGE_LOG = re.compile(r'.+-review-r[0-9]+-judge(?:\.stderr)?\.log')
 
 def redact(s):
     return SECRET.sub(r'\1[redacted]', BEARER.sub('Bearer [redacted]', str(s or '')))
@@ -120,6 +121,8 @@ def load_headless_logs(root):
     if not root.is_dir():
         return out
     for p in sorted(root.glob('*.log')):
+        if PRIVATE_JUDGE_LOG.fullmatch(p.name):
+            continue
         try:
             lines = p.read_text(errors='replace').splitlines()
         except Exception:

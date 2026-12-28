@@ -42,7 +42,7 @@ new file instead of switching branches.
 cd ~/code/pi-legion-setup
 git remote -v                      # find the GitHub remote; assumed `github` below
 ls wsl/pi_ask.py                   # expect "No such file"; stop if it exists
-git fetch github <PR-branch>
+git fetch github devin/1798418428-dell-pi-swarm-routing
 git checkout FETCH_HEAD -- wsl/pi_ask.py
 
 herdr --version                    # tested with 0.9.5
@@ -81,7 +81,7 @@ Host gaming-1
 Install the extension:
 
 ```bash
-git clone -b <PR-branch> https://github.com/sumoward/pi-legion-setup.git ~/code/pi-route
+git clone -b devin/1798418428-dell-pi-swarm-routing https://github.com/sumoward/pi-legion-setup.git ~/code/pi-route
 mkdir -p ~/.pi/agent/extensions
 cp ~/code/pi-route/extensions/dell/pi-swarm-route.ts ~/.pi/agent/extensions/
 pi --version                       # tested with 1.12.0

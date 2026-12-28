@@ -3,6 +3,8 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
@@ -12,6 +14,42 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "swarm-history"))
 import live
 import server
+
+
+class LiveJobSelectionTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for browser script tests")
+    def test_choose_job(self):
+        cases = [
+            ("initial selection prefers running", ["done", "running"], "", False, "b", False),
+            ("both running", ["running", "running"], "a", False, "a", False),
+            ("active selection need not be first", ["running", "running"], "b", False, "b", False),
+            ("job finished and next started", ["done", "running"], "a", False, "b", False),
+            ("no active job yet", ["done", "queued"], "a", False, "a", False),
+            ("idle to running", ["done", "running"], "a", False, "b", False),
+            ("pin finished job", ["done", "running"], "a", True, "a", True),
+            ("unpin finished job", ["done", "running"], "a", False, "b", False),
+            ("pin disappeared", ["done", "running"], "missing", True, "b", False),
+            ("pin disappeared while idle", ["failed", "queued"], "missing", True, "a", False),
+            ("empty queue clears pin", [], "a", True, "", False),
+        ]
+        script = live.PAGE.split("<script>", 1)[1].split("</script>", 1)[0]
+        script = script[script.index("function chooseJob("):script.index("async function api(")]
+        assertions = """
+const assert = require('node:assert/strict');
+for (const [label, states, selected, pinned, id, keepPin] of cases) {
+  const jobs = states.map((state, index) => ({id: ['a', 'b'][index], state}));
+  assert.deepEqual(chooseJob(jobs, selected, pinned), {id, pinned: keepPin}, label);
+}
+"""
+        result = subprocess.run(
+            ["node"], input=script + "const cases = " + json.dumps(cases) + ";\n" + assertions,
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_follow_controls_are_present(self):
+        self.assertIn('<button id="follow-active" type="button">Following active</button>', live.PAGE)
+        self.assertIn('id="live-badge" class="badge" hidden>LIVE', live.PAGE)
+        self.assertIn('id="refresh-status" role="status"', live.PAGE)
 
 
 class LiveTerminalTests(unittest.TestCase):

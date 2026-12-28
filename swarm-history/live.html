@@ -24,6 +24,7 @@ button,select,label{cursor:pointer}
 :focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .controls label{display:flex;align-items:center;gap:.3rem;min-height:44px}
 .meta{color:var(--teal);font-size:.9rem;overflow-wrap:anywhere}
+.badge{background:var(--teal);color:var(--paper);font:bold .75rem Georgia,serif;padding:.15rem .4rem;border-radius:.25rem}
 main{display:grid;gap:1.25rem;align-items:start;grid-template-columns:minmax(0,1fr)}
 @media(min-width:52rem){main{grid-template-columns:minmax(14rem,22rem) minmax(0,1fr)}#viewer{grid-column:2;grid-row:1}#queue{grid-column:1;grid-row:1}}
 pre{margin:.4rem 0 0;padding:.8rem;min-height:12rem;height:52vh;max-height:44rem;overflow:auto;
@@ -45,12 +46,13 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
     <button id="refresh" type="button">Refresh now</button>
     <button id="theme" type="button">Dark mode</button>
   </div>
-  <p id="refresh-status" class="meta" role="status"></p>
+  <p class="meta"><span id="live-badge" class="badge" hidden>LIVE</span> <span id="refresh-status" role="status"></span></p>
 </div></header>
 <main class="frame">
   <section id="viewer" aria-labelledby="terminal-title">
     <h2 id="terminal-title">Terminal output</h2>
     <div class="controls">
+      <button id="follow-active" type="button">Following active</button>
       <label><input id="follow" type="checkbox" checked> Auto-scroll</label>
       <label><input id="wrap" type="checkbox" checked> Wrap lines</label>
     </div>
@@ -75,7 +77,16 @@ const BASE = location.pathname.replace(/\/+$/, '');
 const $ = id => document.getElementById(id);
 const states = {running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed'};
 let jobs = [], selected = '', selection = 0, paused = false, busy = false, again = false;
+let pinned = false, selectedState = '', lastText = '', lastChangedAt = '', lastCheckedAt = '', refreshFailed = false;
 let listKey = '';
+
+function chooseJob(jobs, selected, pinned) {
+  const current = jobs.find(job => job.id === selected);
+  const keepPin = pinned && Boolean(current);
+  const running = jobs.find(job => job.state === 'running');
+  const job = keepPin || current?.state === 'running' ? current : running || current || jobs[0];
+  return {id: job?.id || '', pinned: keepPin};
+}
 
 async function api(path) {
   const response = await fetch(BASE + '/api/' + path, {cache: 'no-store'});
@@ -123,9 +134,26 @@ function select(id) {
   if (id === selected) return;
   selected = id;
   selection++;
+  selectedState = lastText = lastChangedAt = lastCheckedAt = '';
   $('output').textContent = id ? 'Loading…' : 'No terminal output.';
   $('source').textContent = '';
   $('terminal-title').textContent = id ? 'Terminal · ' + id : 'Terminal output';
+}
+
+function followSelection() {
+  const choice = chooseJob(jobs, selected, pinned);
+  pinned = choice.pinned;
+  select(choice.id);
+  $('follow-active').textContent = pinned ? 'Pinned · Follow active' : 'Following active';
+}
+
+function renderRefreshStatus() {
+  $('live-badge').hidden = paused || document.hidden || refreshFailed || selectedState !== 'running';
+  const change = lastChangedAt ? 'Output changed ' + lastChangedAt : 'No output change yet';
+  const status = paused ? 'Auto-refresh paused'
+    : refreshFailed ? 'Could not refresh. Displayed output may be out of date.'
+    : lastCheckedAt ? change + ' · checked ' + lastCheckedAt : change;
+  if ($('refresh-status').textContent !== status) $('refresh-status').textContent = status;
 }
 
 function scrollBottom() {
@@ -142,12 +170,19 @@ async function refresh() {
     const shown = jobs.filter(job => job.state === 'done' || job.state === 'failed').length;
     const total = data.counts.done + data.counts.failed;
     $('recent').textContent = shown < total ? `Showing the latest ${shown} of ${total} finished jobs.` : '';
-    if (!jobs.some(job => job.id === selected)) select(jobs[0]?.id || '');
+    followSelection();
     renderQueue();
+    renderRefreshStatus();
     if (selected) {
       const version = selection;
       const result = await api('output?id=' + encodeURIComponent(selected));
       if (version === selection) {
+        selectedState = result.state;
+        lastCheckedAt = new Date().toLocaleTimeString();
+        if (result.text !== lastText) {
+          lastText = result.text;
+          lastChangedAt = lastCheckedAt;
+        }
         const source = {herdr: 'Live Herdr pane', log: 'Supervisor log'}[result.source];
         $('source').textContent = [states[result.state], source, result.truncated && 'Latest output only', result.note]
           .filter(Boolean).join(' · ');
@@ -159,11 +194,13 @@ async function refresh() {
       }
     } else {
       $('output').textContent = 'No jobs to watch.';
+      lastCheckedAt = new Date().toLocaleTimeString();
     }
-    $('refresh-status').textContent = paused ? 'Auto-refresh paused' : 'Updated ' + new Date().toLocaleTimeString();
+    refreshFailed = false;
   } catch {
-    $('refresh-status').textContent = 'Could not refresh. Displayed output may be out of date.';
+    refreshFailed = true;
   } finally {
+    renderRefreshStatus();
     busy = false;
     if (again) { again = false; refresh(); }
   }
@@ -182,25 +219,40 @@ $('theme').onclick = () => {
 $('pause').onclick = () => {
   paused = !paused;
   $('pause').textContent = paused ? 'Resume' : 'Pause';
-  if (paused) $('refresh-status').textContent = 'Auto-refresh paused';
-  else refresh();
+  renderRefreshStatus();
+  if (!paused) refresh();
 };
 $('refresh').onclick = refresh;
+$('follow-active').onclick = () => {
+  if (!pinned) return;
+  pinned = false;
+  followSelection();
+  renderQueue();
+  renderRefreshStatus();
+  refresh();
+};
 $('filter').onchange = renderQueue;
 $('follow').onchange = scrollBottom;
 $('wrap').onchange = () => { $('output').classList.toggle('wrap', $('wrap').checked); scrollBottom(); };
 $('jobs').onclick = event => {
   const button = event.target.closest('button[data-job]');
   if (button) {
+    pinned = true;
     select(button.dataset.job);
+    followSelection();
     renderQueue();
+    renderRefreshStatus();
     $('viewer').scrollIntoView({block: 'start'});
     refresh();
   }
 };
 themeLabel();
-refresh();
-setInterval(() => { if (!paused && !busy) refresh(); }, 2500);
+document.addEventListener('visibilitychange', () => {
+  renderRefreshStatus();
+  if (!document.hidden && !paused) refresh();
+});
+if (!document.hidden) refresh();
+setInterval(() => { if (!document.hidden && !paused && !busy) refresh(); }, 2500);
 </script>
 </body>
 </html>

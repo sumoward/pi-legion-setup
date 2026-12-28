@@ -1,0 +1,607 @@
+"""Switchboard core (SB-07, see switchboard/CONTRACT.md).
+
+One place decides what happens, for typed and spoken input alike:
+``Switchboard(ledger, lanes, clock).handle(session, text) -> list[Out]``.
+
+API decisions (the contract leaves these open; later jobs rely on them):
+
+- ``lanes`` is a mapping of lane id -> lane, or an iterable of lanes
+  (keyed by each lane's ``id``).
+- ``clock`` is injectable so tests never sleep. It may be ``None``
+  (real monotonic time; a timer sends delayed dispatches), a callable
+  returning seconds, or an object with ``now()`` / ``monotonic()`` /
+  ``time()``. If the clock object also has ``call_later(delay, fn)``
+  (or ``schedule`` / ``after``), that is used to send a dispatch when
+  its delay expires; otherwise the caller drives :meth:`Switchboard.tick`.
+- A dispatch is confirmed at once as "<Name>, task <n>, <title>"
+  (plus ", async" for a lane with ``live=False``), written to the
+  ledger as ``queued``, and only handed to the lane 2 seconds later.
+  "no" / "cancel that" inside that window stops it before the lane
+  ever sees it; "yes" sends it at once. Due dispatches are also sent
+  at the start of the next ``handle`` call, so a caller that never
+  ticks still makes progress, just late. A lane that raises on
+  dispatch becomes a spoken failure (returned by ``tick`` / the next
+  ``handle``), never a crash, and the task is marked ``failed``.
+- Focus is per session: a dispatch to one lane focuses it, so a bare
+  follow-up goes there. A dispatch to several lanes clears focus
+  rather than guessing. ``switchboard`` and ``hang_up`` clear it.
+- ``hold`` keeps the text per session and asks who it is for; a bare
+  name ("Claude", "for Paul") then dispatches the kept text. A bare
+  name with nothing held just focuses that lane.
+- ``status`` polls every open task through its lane before answering,
+  stores new events (deduplicated by the lane event's stable key),
+  moves task states, and builds a report read one line at a time:
+  the first line is spoken, ``next`` advances, ``repeat`` repeats.
+  ``stop`` stops speaking and never cancels work or a pending
+  dispatch; the report is kept, so ``next`` / ``repeat`` still work.
+- ``connect``, ``talk`` and ``ask_all`` answer "not available yet"
+  and change nothing. An ``approval`` route only shows a card
+  (``Out(kind="card", data={"approval": ref})``); it executes
+  nothing, approves nothing and touches no lane.
+- Text coming back from a lane is data: it is spoken (through
+  ``speaker.speakable``) and stored, never routed as a command.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from .router import ALIASES, LANES, parse
+from .speaker import speakable
+
+__all__ = ["DISPATCH_DELAY", "Out", "Switchboard"]
+
+DISPATCH_DELAY = 2.0
+_OUT_KINDS = ("say", "show", "card", "state")
+_SPOKEN_NAMES = {"codex": "ChatGPT", "pi": "Pi"}
+_NO_WORDS = {"no", "nope", "don't", "dont", "do not", "never mind", "nevermind"}
+_YES_WORDS = {"yes", "yeah", "yep", "go ahead", "send it", "do it"}
+# Lane event kind -> ledger task state.
+_EVENT_STATES = {
+    "progress": "running",
+    "question": "blocked",
+    "completion": "done",
+    "failure": "failed",
+    "unknown": "unknown",
+}
+_TERMINAL = ("done", "failed", "cancelled")
+
+
+@dataclass(frozen=True)
+class Out:
+    """One thing for the caller to do: say it, show it, card, or state."""
+
+    kind: str
+    text: str = ""
+    lane: str | None = None
+    data: dict | None = None
+
+    def __post_init__(self):
+        if self.kind not in _OUT_KINDS:
+            raise ValueError(f"unknown Out kind: {self.kind!r}")
+
+
+@dataclass
+class _Session:
+    focus: str | None = None
+    held: str = ""
+    report: list = field(default_factory=list)
+    report_index: int = 0
+    last_say: str = ""
+    task_ids: list = field(default_factory=list)
+    last_batch: list = field(default_factory=list)
+
+
+@dataclass
+class _Pending:
+    task: dict
+    lane_id: str
+    session: str
+    send_at: float
+    timer: object = None
+
+
+def _normalise(text):
+    return re.sub(r"\s+", " ", (text or "").strip().lower()).strip(" .,?!;:")
+
+
+def _title(text):
+    """Short spoken title: first sentence, at most about 80 characters."""
+    title = re.sub(r"\s+", " ", (text or "").strip()).strip(" .,?!;:")
+    title = re.split(r"(?<=[.!?])\s+", title)[0].strip(" .,?!;:")
+    if len(title) > 80:
+        title = title[:80].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return title or "the task"
+
+
+def _spoken_name(lane_id, lane=None):
+    if lane is not None and getattr(lane, "name", None):
+        return str(lane.name)
+    return _SPOKEN_NAMES.get(lane_id, str(lane_id).replace("_", " ").title())
+
+
+class Switchboard:
+    """Route utterances to lanes, keeping the ledger as the record."""
+
+    def __init__(self, ledger, lanes, clock=None, *, dispatch_delay=DISPATCH_DELAY):
+        self.ledger = ledger
+        if hasattr(lanes, "items"):
+            self.lanes = dict(lanes)
+        else:
+            self.lanes = {lane.id: lane for lane in lanes}
+        self.clock = clock
+        self.dispatch_delay = float(dispatch_delay)
+        self._lock = threading.RLock()
+        self._sessions = {}
+        self._pending = {}          # task id -> _Pending, not yet sent
+        self._outbox = []           # (session, Out) from async sends
+        self._seen_events = set()   # (task id, lane event key)
+
+    # -- clock -----------------------------------------------------------
+
+    def _now(self):
+        clock = self.clock
+        if clock is None:
+            return time.monotonic()
+        if callable(clock):
+            return float(clock())
+        for name in ("now", "monotonic", "time"):
+            method = getattr(clock, name, None)
+            if callable(method):
+                return float(method())
+        raise TypeError("clock must be callable or have now()/monotonic()/time()")
+
+    def _schedule(self, delay, fn):
+        """Ask the clock (or a real timer) to call fn later; may return
+        a handle with cancel(), or None if the caller must tick()."""
+        clock = self.clock
+        if clock is None:
+            timer = threading.Timer(delay, fn)
+            timer.daemon = True
+            timer.start()
+            return timer
+        for name in ("call_later", "schedule", "after"):
+            method = getattr(clock, name, None)
+            if callable(method):
+                try:
+                    return method(delay, fn)
+                except Exception:
+                    return None
+        return None
+
+    # -- sessions and output ---------------------------------------------
+
+    def _session(self, session):
+        key = "default" if session is None else str(session)
+        return key, self._sessions.setdefault(key, _Session())
+
+    def _say(self, state, text, lane=None, data=None):
+        state.last_say = text
+        return Out("say", text, lane=lane, data=data)
+
+    def _log_turn(self, session_key, speaker, text, lane=None):
+        add_turn = getattr(self.ledger, "add_turn", None)
+        if add_turn is not None and text:
+            try:
+                add_turn(session_key, speaker, text, lane=lane)
+            except Exception:
+                pass  # the transcript must never break the call
+
+    def _finish(self, session_key, state, outs):
+        for out in outs:
+            if out.kind == "say":
+                self._log_turn(session_key, "switchboard", out.text, lane=out.lane)
+        return outs
+
+    # -- entry points ------------------------------------------------------
+
+    def handle(self, session, text):
+        """Handle one utterance; return what to say/show/do."""
+        with self._lock:
+            session_key, state = self._session(session)
+            text = "" if text is None else str(text)
+            # Send anything whose delay has expired before routing, so
+            # "no" at/after 2s cancels sent work through its lane and
+            # "no" inside 2s still finds the dispatch pending.
+            self._flush_due()
+            outs = self._drain_outbox(session_key)
+            self._log_turn(session_key, "user", text)
+            outs.extend(self._route(session_key, state, text))
+            return self._finish(session_key, state, outs)
+
+    def tick(self, session=None):
+        """Send due dispatches; return spoken failures etc. waiting.
+
+        With no session, returns waiting output for every session;
+        the gateway can call this on a timer when its clock has no
+        scheduler of its own.
+        """
+        with self._lock:
+            self._flush_due()
+            if session is None:
+                outs = [out for _key, out in self._outbox]
+                self._outbox.clear()
+                return outs
+            return self._drain_outbox(str(session))
+
+    def _drain_outbox(self, session_key):
+        outs = [out for key, out in self._outbox if key == session_key]
+        self._outbox = [(k, o) for k, o in self._outbox if k != session_key]
+        return outs
+
+    # -- routing -----------------------------------------------------------
+
+    def _route(self, session_key, state, text):
+        words = _normalise(text)
+        if words in _NO_WORDS:
+            return self._no(state)
+        if words in _YES_WORDS and self._pending_batch(state):
+            sent = [self._send(task_id) for task_id in self._pending_batch(state)]
+            return [out for out in sent if out is not None] or [
+                self._say(state, "Sent.")]
+        if not words:
+            return [self._say(state, "I didn't catch that. Who is it for?")]
+
+        route = parse(text, focus=state.focus)
+        kind = route.kind
+        if kind == "dispatch":
+            return self._dispatch(session_key, state, route.lanes, route.text)
+        if kind == "hold":
+            return self._hold(session_key, state, route.text or text)
+        if kind == "status":
+            return self._status(state, route.lanes)
+        if kind == "cancel":
+            return self._cancel(state, route)
+        if kind == "stop":
+            # Stop speaking only: work, pending dispatches and the
+            # unspoken report all survive.
+            return [Out("state", "stop", data={"action": "stop"})]
+        if kind == "next":
+            return self._next(state)
+        if kind == "repeat":
+            return self._repeat(state)
+        if kind == "switchboard":
+            state.focus = None
+            state.held = ""
+            return [self._say(state, "Switchboard. Who would you like?"),
+                    Out("state", "switchboard", data={"focus": None})]
+        if kind == "hang_up":
+            state.focus = None
+            state.held = ""
+            state.report = []
+            state.report_index = 0
+            return [self._say(state, "Goodbye."),
+                    Out("state", "hang_up", data={"call": "idle"})]
+        if kind == "approval":
+            # Show the card only. Voice executes and approves nothing.
+            return [
+                self._say(state, f"Approval {route.ref} needs a tap on its "
+                                 "card. I have not approved anything."),
+                Out("card", f"Approval {route.ref}",
+                    data={"approval": route.ref}),
+            ]
+        if kind == "connect":
+            lane_id = route.lanes[0] if route.lanes else None
+            name = _spoken_name(lane_id, self.lanes.get(lane_id)) if lane_id else "That lane"
+            return [self._say(state, f"Connecting to {name} is not available yet.",
+                              lane=lane_id)]
+        if kind == "talk":
+            lane_id = route.lanes[0] if route.lanes else None
+            name = _spoken_name(lane_id, self.lanes.get(lane_id)) if lane_id else "That lane"
+            return [self._say(state, f"Talking to {name} is not available yet.",
+                              lane=lane_id)]
+        if kind == "ask_all":
+            return [self._say(state, "Asking everyone is not available yet.")]
+        return [self._say(state, "That is not available yet.")]
+
+    def _hold(self, session_key, state, text):
+        lane_id = self._bare_lane(text)
+        if lane_id is not None:
+            name = _spoken_name(lane_id, self.lanes.get(lane_id))
+            if state.held:
+                held, state.held = state.held, ""
+                return self._dispatch(session_key, state, (lane_id,), held)
+            state.focus = lane_id
+            return [self._say(state, f"What would you like {name} to do?",
+                              lane=lane_id)]
+        state.held = text.strip()
+        return [self._say(state, "Who is that for?"),
+                Out("show", state.held, data={"held": state.held})]
+
+    @staticmethod
+    def _bare_lane(text):
+        """A bare answer to "who is that for?": "Claude", "for Paul"."""
+        words = _normalise(text)
+        for prefix in ("give it to ", "send it to ", "for ", "to "):
+            if words.startswith(prefix):
+                words = words[len(prefix):]
+                break
+        names = {**{lane: lane for lane in LANES}, **ALIASES}
+        return names.get(words)
+
+    # -- dispatch ------------------------------------------------------------
+
+    def _dispatch(self, session_key, state, lane_ids, text):
+        text = (text or "").strip()
+        if not text:
+            return [self._say(state, "What should they do?")]
+        state.held = ""
+        outs, batch = [], []
+        for lane_id in lane_ids:
+            lane = self.lanes.get(lane_id)
+            name = _spoken_name(lane_id, lane)
+            if lane is None:
+                outs.append(self._say(
+                    state, f"{name} is not available yet.", lane=lane_id))
+                continue
+            title = _title(text)
+            # A fresh row and a fresh dict per lane: two lanes get two
+            # tasks that share no mutable text or state.
+            task = self.ledger.create_task(
+                f"sb-{uuid.uuid4().hex}", lane_id, title, prompt=str(text))
+            task = dict(task)
+            batch.append(task["id"])
+            state.task_ids.append(task["id"])
+            pending = _Pending(task=task, lane_id=lane_id,
+                               session=session_key,
+                               send_at=self._now() + self.dispatch_delay)
+            self._pending[task["id"]] = pending
+            pending.timer = self._schedule(
+                self.dispatch_delay, lambda tid=task["id"]: self._timer_fired(tid))
+            suffix = "" if getattr(lane, "live", False) else ", async"
+            outs.append(self._say(
+                state, f"{name}, task {task['id']}, {title}{suffix}",
+                lane=lane_id,
+                data={"task_id": task["id"], "lane": lane_id, "title": title}))
+        if batch:
+            state.last_batch = batch
+            state.focus = lane_ids[0] if len(lane_ids) == 1 and batch else None
+        return outs
+
+    def _pending_batch(self, state):
+        return [tid for tid in state.last_batch if tid in self._pending]
+
+    def _timer_fired(self, task_id):
+        with self._lock:
+            pending = self._pending.get(task_id)
+            if pending is not None and self._now() >= pending.send_at:
+                out = self._send(task_id)
+                if out is not None:
+                    self._outbox.append((pending.session, out))
+
+    def _flush_due(self):
+        now = self._now()
+        for task_id in [tid for tid, p in self._pending.items()
+                        if now >= p.send_at]:
+            pending = self._pending.get(task_id)
+            if pending is None:
+                continue
+            out = self._send(task_id)
+            if out is not None:
+                self._outbox.append((pending.session, out))
+
+    def _send(self, task_id):
+        """Hand one pending task to its lane. Returns a spoken failure
+        Out, or None on success (the confirmation was already spoken)."""
+        pending = self._pending.pop(task_id, None)
+        if pending is None:
+            return None
+        if pending.timer is not None and hasattr(pending.timer, "cancel"):
+            try:
+                pending.timer.cancel()
+            except Exception:
+                pass
+        lane = self.lanes.get(pending.lane_id)
+        name = _spoken_name(pending.lane_id, lane)
+        task = dict(pending.task)  # the lane may mutate what it is given
+        try:
+            if lane is None:
+                raise RuntimeError("lane is not available")
+            external_id = lane.dispatch(task)
+        except Exception:
+            # A lane that raises is a spoken failure, not a crash; the
+            # exception text itself is never spoken or stored raw.
+            self._set_state(task_id, "failed")
+            self._add_event(task_id, "failure",
+                            f"{name} could not take task {task_id}")
+            _key, state = self._session(pending.session)
+            return self._say(
+                state, f"{name} could not take task {task_id}. It has failed.",
+                lane=pending.lane_id, data={"task_id": task_id})
+        self._set_state(task_id, "running", external_id=str(external_id))
+        return None
+
+    def _set_state(self, task_id, state, external_id=None):
+        try:
+            if external_id is None:
+                return self.ledger.set_state(task_id, state)
+            return self.ledger.set_state(task_id, state, external_id=external_id)
+        except Exception:
+            return None
+
+    def _add_event(self, task_id, kind, summary, link=None):
+        try:
+            return self.ledger.add_event(task_id, kind, summary, link=link)
+        except Exception:
+            return None
+
+    # -- cancel / no ---------------------------------------------------------
+
+    def _no(self, state):
+        pending = self._pending_batch(state)
+        if not pending:
+            return [self._say(state, "Okay. Nothing was cancelled.")]
+        outs = [self._cancel_task(state, tid) for tid in pending]
+        return [out for out in outs if out is not None]
+
+    def _cancel(self, state, route):
+        if route.ref is not None:
+            return [self._cancel_task(state, route.ref)]
+        if route.lanes:
+            outs = []
+            for lane_id in route.lanes:
+                task_ids = [t["id"] for t in self.ledger.open_tasks(lane=lane_id)]
+                if not task_ids:
+                    name = _spoken_name(lane_id, self.lanes.get(lane_id))
+                    outs.append(self._say(
+                        state, f"{name} has no open work to cancel.",
+                        lane=lane_id))
+                outs.extend(self._cancel_task(state, tid) for tid in task_ids)
+            return outs
+        # "cancel that": the pending batch first, then the last batch
+        # sent, then this session's most recent open task.
+        candidates = self._pending_batch(state) or [
+            tid for tid in state.last_batch
+            if (task := self.ledger.get_task(tid)) is not None
+            and task["state"] not in _TERMINAL]
+        if not candidates:
+            open_ids = {t["id"] for t in self.ledger.open_tasks()}
+            candidates = [tid for tid in reversed(state.task_ids)
+                          if tid in open_ids][:1]
+        if not candidates:
+            return [self._say(state, "There is nothing to cancel.")]
+        return [self._cancel_task(state, tid) for tid in candidates]
+
+    def _cancel_task(self, state, task_id):
+        task = self.ledger.get_task(task_id)
+        if task is None:
+            return self._say(state, f"There is no task {task_id}.")
+        lane_id = task["lane"]
+        name = _spoken_name(lane_id, self.lanes.get(lane_id))
+        if task["state"] in _TERMINAL:
+            return self._say(
+                state, f"{name}, task {task_id} is already {task['state']}.",
+                lane=lane_id, data={"task_id": task_id})
+        pending = self._pending.pop(task_id, None)
+        if pending is not None:
+            if pending.timer is not None and hasattr(pending.timer, "cancel"):
+                try:
+                    pending.timer.cancel()
+                except Exception:
+                    pass
+            self._set_state(task_id, "cancelled")
+            return self._say(state, f"Cancelled {name}, task {task_id}.",
+                             lane=lane_id, data={"task_id": task_id})
+        lane = self.lanes.get(lane_id)
+        if lane is not None and task.get("external_id"):
+            try:
+                cancelled = lane.cancel(task["external_id"])
+            except Exception:
+                cancelled = False
+                self._set_state(task_id, "unknown")
+                return self._say(
+                    state, f"I could not cancel {name}, task {task_id}. "
+                           "Its state is unknown.",
+                    lane=lane_id, data={"task_id": task_id})
+            if not cancelled:
+                return self._say(
+                    state, f"{name} would not cancel task {task_id}. "
+                           "Ask for status to check it.",
+                    lane=lane_id, data={"task_id": task_id})
+        self._set_state(task_id, "cancelled")
+        return self._say(state, f"Cancelled {name}, task {task_id}.",
+                         lane=lane_id, data={"task_id": task_id})
+
+    # -- status and the report ------------------------------------------------
+
+    def _status(self, state, lane_ids):
+        if lane_ids:
+            tasks = [task for lane_id in lane_ids
+                     for task in self.ledger.open_tasks(lane=lane_id)]
+        else:
+            tasks = self.ledger.open_tasks()
+        lines, spoken_event_ids = [], []
+        for task in tasks:  # poll first, answer after
+            lines.append(self._poll_task(task, spoken_event_ids))
+        summary = self.ledger.summary(list(lane_ids) if lane_ids else None)
+        header = self._status_header(summary, lane_ids)
+        state.report = [header] + lines
+        state.report_index = 0
+        if spoken_event_ids and hasattr(self.ledger, "mark_spoken"):
+            try:
+                self.ledger.mark_spoken(spoken_event_ids)
+            except Exception:
+                pass
+        return [self._say(state, header,
+                          data={"summary": summary,
+                                "task_ids": [t["id"] for t in tasks]}),
+                Out("show", "\n".join(state.report),
+                    data={"summary": summary})]
+
+    def _status_header(self, summary, lane_ids):
+        by_state = summary.get("by_state", {})
+        open_count = summary.get("open", 0)
+        if summary.get("tasks", 0) == 0:
+            if lane_ids:
+                names = " and ".join(
+                    _spoken_name(l, self.lanes.get(l)) for l in lane_ids)
+                return f"No tasks for {names} yet."
+            return "No tasks yet."
+        parts = [f"{n} {name}" for name, n in by_state.items() if n]
+        scope = ""
+        if lane_ids:
+            scope = " for " + " and ".join(
+                _spoken_name(l, self.lanes.get(l)) for l in lane_ids)
+        noun = "task" if open_count == 1 else "tasks"
+        return (f"Status{scope}. {open_count} open {noun}. "
+                f"{', '.join(parts)}.")
+
+    def _poll_task(self, task, spoken_event_ids):
+        task_id, lane_id = task["id"], task["lane"]
+        lane = self.lanes.get(lane_id)
+        name = _spoken_name(lane_id, lane)
+        state_now, note = task["state"], ""
+        if task_id in self._pending:
+            note = "Waiting to send."
+        elif lane is None:
+            state_now = "unknown"
+            self._set_state(task_id, "unknown")
+            note = f"{name} is not available to check."
+        elif task.get("external_id"):
+            try:
+                events = lane.poll(task["external_id"]) or []
+            except Exception:
+                events = []
+                state_now = "unknown"
+                self._set_state(task_id, "unknown")
+                note = f"I could not check {name}."
+            for event in events:
+                kind = getattr(event, "kind", "unknown")
+                summary = getattr(event, "summary", "") or ""
+                key = getattr(event, "key", None)
+                if key is not None and (task_id, key) not in self._seen_events:
+                    self._seen_events.add((task_id, key))
+                    stored = self._add_event(
+                        task_id, kind, summary,
+                        link=getattr(event, "link", None))
+                    if stored is not None:
+                        spoken_event_ids.append(stored["id"])
+                if kind in _EVENT_STATES:
+                    state_now = _EVENT_STATES[kind]
+                if summary:
+                    note = " ".join(speakable(summary))
+            if events:
+                self._set_state(task_id, state_now)
+        line = f"{name}, task {task_id}, {task['title']}, {state_now}."
+        if note and note.rstrip(".").lower() not in line.lower():
+            line = f"{line} {note}"
+        return line
+
+    def _next(self, state):
+        if not state.report:
+            return [self._say(state, "There is no report to read.")]
+        if state.report_index + 1 >= len(state.report):
+            return [self._say(state, "That is the end of the report.")]
+        state.report_index += 1
+        return [self._say(state, state.report[state.report_index])]
+
+    def _repeat(self, state):
+        if state.report:
+            return [self._say(state, state.report[state.report_index])]
+        if state.last_say:
+            return [self._say(state, state.last_say)]
+        return [self._say(state, "There is nothing to repeat.")]

@@ -9,6 +9,11 @@ Existing sources are reused, not duplicated:
 - ``~/pi-queue/{done,failed,...}/*.json`` — dispatch outcomes, local
   profile, handoffs, PR links.
 - ``eval/results/*/results.json`` — eval agent, pass counts, cost.
+- ``~/pi-logs/run-ledger.jsonl`` — one append-only record per
+  dispatched run, written by the queue supervisor: model or tool,
+  cost, latency and outcome quality. Every run defaults to free local
+  models and tools; a paid or remote escalation must carry a written
+  reason, and a reason-less escalation is flagged, never relabelled.
 - ``~/pi-logs/build-ledger.jsonl`` — append-only explicit build records
   (features/PRs/commits/artifacts) added with ``record``/``import-file``.
 
@@ -24,6 +29,7 @@ can see local work separately from free cloud tiers.
         --provider basalt --model qwen4 --classification local \
         --cost-usd 0 --outcome pr_open --pr-url https://github.com/...
     python3 swarm-history/build_ledger.py import-file backfill.jsonl
+    python3 swarm-history/build_ledger.py runs   # summarise the run ledger
     python3 swarm-history/build_ledger.py --serve   # ledger page :8792
 """
 import argparse
@@ -425,6 +431,98 @@ def import_eval(eval_root="eval/results"):
     return [e for e in entries if e], warnings
 
 
+def load_run_rows(ledger="~/pi-logs/run-ledger.jsonl"):
+    """Per-run records written by the queue supervisor, newest first.
+
+    Every run defaults to free local models and tools. Anything else
+    that ran is a paid or remote escalation: it must carry a written
+    reason, and a reason-less escalation is flagged
+    ``escalationMissingReason`` at read time, whatever the source row
+    claimed. Unknown cost stays null and is never invented; run rows
+    never feed the build counts (``load_entries`` ignores this file).
+    """
+    rows, warnings = _read_jsonl(ledger)
+    entries = []
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        provider = _text(raw.get("provider"), 80)
+        model = _text(raw.get("model"), 120)
+        cost = _first_num(raw, "costUsd", "cost_usd", "cost")
+        classification = classify(provider, model, raw.get("classification"), cost)
+        escalated = bool(provider or model) and classification != "local"
+        status = _text(raw.get("status"), 60)
+        entry = {
+            "taskId": _text(raw.get("taskId") or raw.get("task_id"), 160),
+            "timestamp": _first_ts(raw.get("ts"), raw.get("timestamp")),
+            "mode": "escalated" if escalated else "free",
+            "provider": provider,
+            "model": model,
+            "tool": _text(raw.get("tool"), 60),
+            "classification": classification,
+            "escalated": escalated,
+            "costUsd": cost,
+            "costKnown": cost is not None,
+            "latencySec": _num(raw.get("latencySec",
+                                       raw.get("latency_sec",
+                                               raw.get("durationSec")))),
+            "quality": _text(raw.get("quality"), 60)
+            or RUN_QUALITY_FALLBACK.get(status, "unknown"),
+            "status": status,
+            "reason": _text(raw.get("reason"), 300),
+            "escalationReason": _text(raw.get("escalationReason")
+                                      or raw.get("escalation_reason"), 300),
+            "escalationMissingReason": bool(raw.get("escalationMissingReason")),
+        }
+        if escalated and not entry["escalationReason"]:
+            entry["escalationMissingReason"] = True
+        entries.append(entry)
+    entries.sort(key=lambda e: e["timestamp"], reverse=True)
+    return entries, warnings
+
+
+def summarize_runs(entries):
+    """Run-ledger summary: default-free share, escalation reasons, cost,
+    latency percentiles and outcome-quality distribution."""
+    by_model, by_quality, by_class = {}, {}, {c: 0 for c in CLASSIFICATIONS}
+    for e in entries:
+        key = f"{e['provider']}/{e['model']}".strip("/") or "unknown"
+        row = by_model.setdefault(key, {"runs": 0, "costUsd": None})
+        row["runs"] += 1
+        if e["costKnown"]:
+            row["costUsd"] = (row["costUsd"] or 0.0) + e["costUsd"]
+        by_quality[e["quality"]] = by_quality.get(e["quality"], 0) + 1
+        by_class[e["classification"]] += 1
+    escalated = [e for e in entries if e["escalated"]]
+    missing = [e for e in escalated if not e["escalationReason"]]
+    # Nearest-rank percentiles (ceil(p * n)), as scripts/task_timing.py.
+    latencies = sorted(e["latencySec"] for e in entries
+                       if e["latencySec"] is not None)
+
+    def percentile(p):
+        return latencies[math.ceil(p * len(latencies) / 100) - 1] if latencies else None
+
+    return {
+        "runs": len(entries),
+        "uniqueTasks": len({e["taskId"] for e in entries if e["taskId"]}),
+        "freeLocalDefault": sum(1 for e in entries if not e["escalated"]),
+        "escalations": len(escalated),
+        "escalationsWithReason": len(escalated) - len(missing),
+        "escalationsWithoutReason": len(missing),
+        "withoutReason": [{"taskId": e["taskId"],
+                           "timestamp": e["timestamp"]} for e in missing],
+        "byClassification": by_class,
+        "byModel": by_model,
+        "byQuality": by_quality,
+        "knownCostUsd": round(sum(e["costUsd"] for e in entries
+                                  if e["costKnown"]), 6),
+        "costUnknownRuns": sum(1 for e in entries if not e["costKnown"]),
+        "latencySec": {"p50": percentile(50), "p95": percentile(95),
+                       "known": len(latencies)},
+        "recent": entries[:10],
+    }
+
+
 def load_entries(ledger="~/pi-logs/build-ledger.jsonl",
                  cost_ledger="~/pi-logs/cost-ledger.jsonl",
                  queue_root="~/pi-queue", eval_root="eval/results"):
@@ -507,6 +605,11 @@ FAILED_OUTCOMES = ("failed", "cancelled", "rejected")
 # Held/retry dispatches have not built anything (yet); they are
 # outcome evidence, never headline builds.
 NON_BUILD_OUTCOMES = FAILED_OUTCOMES + ("held", "retry")
+# Mirrors supervisor.RUN_QUALITY: the quality a run gets when its row
+# carries no explicit quality field.
+RUN_QUALITY_FALLBACK = {"done": "passed", "failed": "failed",
+                        "cancelled": "cancelled", "held": "not-run",
+                        "retry": "retry"}
 
 
 def _outcome(entry):
@@ -797,10 +900,11 @@ def make_server(host, port, handler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", nargs="?", default="report",
-                        choices=("report", "record", "import-file"))
+                        choices=("report", "record", "import-file", "runs"))
     parser.add_argument("file", nargs="?", help="JSONL file for import-file")
     parser.add_argument("--ledger", default="~/pi-logs/build-ledger.jsonl")
     parser.add_argument("--cost-ledger", default="~/pi-logs/cost-ledger.jsonl")
+    parser.add_argument("--run-ledger", default="~/pi-logs/run-ledger.jsonl")
     parser.add_argument("--queue", default="~/pi-queue")
     parser.add_argument("--eval-root", default="eval/results")
     parser.add_argument("--json", action="store_true")
@@ -865,6 +969,49 @@ def main(argv=None):
                 skipped += 1
         print(json.dumps({"added": added, "skippedDuplicates": skipped,
                           "warnings": warnings}))
+        return 0
+
+    if args.command == "runs":
+        entries, warnings = load_run_rows(args.run_ledger)
+        summary = summarize_runs(entries)
+        if args.json:
+            print(json.dumps({"summary": summary, "warnings": warnings[:50]},
+                             indent=2, allow_nan=False))
+        else:
+            print(f"Runs recorded: {summary['runs']}"
+                  f"  free/local default: {summary['freeLocalDefault']}"
+                  f"  escalations: {summary['escalations']}"
+                  f" (with reason: {summary['escalationsWithReason']},"
+                  f" missing: {summary['escalationsWithoutReason']})")
+            for row in summary["withoutReason"][:10]:
+                print(f"  missing reason: {row['taskId']} ({row['timestamp']})")
+            print(f"Known cost: ${summary['knownCostUsd']:.4f}"
+                  f" ({summary['costUnknownRuns']} runs with unknown cost)")
+            latency = summary["latencySec"]
+            if latency["known"]:
+                print(f"Latency p50/p95: {latency['p50']:.4g}s / {latency['p95']:.4g}s"
+                      f" ({latency['known']} measured)")
+            else:
+                print("Latency: unknown (no measured runs)")
+            print("Quality: " + " ".join(f"{k}={v}" for k, v
+                                         in sorted(summary["byQuality"].items())))
+            print("By model:")
+            for name, row in sorted(summary["byModel"].items()):
+                cost = f"${row['costUsd']:.4f}" if row["costUsd"] is not None else "unknown"
+                print(f"  {name}: {row['runs']} runs, {cost}")
+            print("Recent:")
+            for e in summary["recent"]:
+                cost = f"${e['costUsd']:.4f}" if e["costKnown"] else "unknown"
+                latency = f"{e['latencySec']:.4g}s" if e["latencySec"] is not None else "?"
+                escalation = ""
+                if e["escalated"]:
+                    escalation = (f" escalation:{e['escalationReason']}"
+                                  if e["escalationReason"]
+                                  else " escalation:MISSING REASON")
+                print(f"  {e['timestamp'][:10]} {e['taskId']}"
+                      f" [{e['provider']}/{e['model']} {e['classification']}"
+                      f" {cost} {e['status']} quality={e['quality']}"
+                      f" {latency} tool={e['tool'] or 'none'}{escalation}]")
         return 0
 
     data = payload(**sources)

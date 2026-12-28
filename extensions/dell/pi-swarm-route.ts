@@ -47,7 +47,8 @@ export default function (pi: any) {
     if (event.images?.length) {
       const note = "[not handled: images cannot be sent to the Legion; remove them and resend]";
       if (ctx.hasUI) ctx.ui.notify(note, "error");
-      else await print(note);
+      else if (ctx.mode === "print") await print(note);
+      else pi.sendMessage({ customType: "pi-swarm", content: note, display: true });
       return { action: "handled" };
     }
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", "asking the Legion swarm…");
@@ -56,7 +57,7 @@ export default function (pi: any) {
     ctx.sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
     pi.sendMessage({ customType: "pi-swarm", content: `> ${text}\n\n${answer}`, display: true });
     if (ctx.hasUI) ctx.ui.setStatus("pi-swarm", undefined);
-    else await print(answer);
+    else if (ctx.mode === "print") await print(answer);
     return { action: "handled" };
   });
 }

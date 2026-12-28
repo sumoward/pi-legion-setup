@@ -27,7 +27,7 @@ function fakeSsh(body: string) {
   chmodSync(ssh, 0o755);
 }
 
-async function load(hasUI = true) {
+async function load(mode = "tui") {
   process.env.PI_SSH_BIN = ssh;
   const sent: string[] = [];
   const saved: any[] = [];
@@ -38,7 +38,7 @@ async function load(hasUI = true) {
     sendMessage: (message: any) => sent.push(message.content),
   });
   const sessionManager = { appendMessage: (message: any) => saved.push(message) };
-  const ctx = { hasUI, ui: { setStatus() {}, notify() {} }, sessionManager };
+  const ctx = { hasUI: mode === "tui", mode, ui: { setStatus() {}, notify() {} }, sessionManager };
   return { sent, saved, input: (text: string, extra = {}) => onInput({ text, source: "interactive", ...extra }, ctx) };
 }
 
@@ -64,7 +64,7 @@ describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", (
 
   it("writes the answer to stdout in print mode", async () => {
     fakeSsh("echo '[handled by: x]'; echo hi");
-    const { sent, input } = await load(false);
+    const { sent, input } = await load("print");
     await input("x");
     expect(stdout.text).toBe("[handled by: x]\nhi\n");
     expect(sent).toEqual(["> x\n\n[handled by: x]\nhi"]);
@@ -72,13 +72,23 @@ describe.skipIf(process.platform === "win32")("Dell pi-swarm-route extension", (
 
   it("keeps the prompt handled when stdout is full or closed", async () => {
     fakeSsh("echo '[handled by: x]'; echo hi");
-    const { input } = await load(false);
+    const { input } = await load("print");
     stdout.text = "";
     stdout.errors = ["EAGAIN"];
     expect(await input("x")).toEqual({ action: "handled" });
     expect(stdout.text).toBe("[handled by: x]\nhi\n");
     stdout.errors = ["EPIPE"];
     expect(await input("x")).toEqual({ action: "handled" });
+  });
+
+  it("sends answers and refusals as events, not raw stdout, in json mode", async () => {
+    fakeSsh("echo '[handled by: x]'");
+    const { sent, input } = await load("json");
+    stdout.text = "";
+    await input("x");
+    await input("y", { images: [{}] });
+    expect(stdout.text).toBe("");
+    expect(sent).toEqual(["> x\n\n[handled by: x]", expect.stringContaining("images cannot be sent")]);
   });
 
   it("shows a labelled fallback answer even when the remote exits non-zero", async () => {

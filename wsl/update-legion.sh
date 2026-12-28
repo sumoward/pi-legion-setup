@@ -151,7 +151,7 @@ if ((Get-Item $latest).LastWriteTime -lt $started) { throw 'the start-up rehears
 Get-Content $latest
 PS
 )"
-  windows="$(printf '%s' "${windows//@NEWEST@/$newest}" | iconv -t UTF-16LE | base64 -w0)"
+  windows="$(printf '%s' "${windows//@NEWEST@/"$newest"}" | iconv -t UTF-16LE | base64 -w0)"
   (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$windows" </dev/null 2>/dev/null) \
     | tr -d '\r' || echo "WARN: the Windows step failed. The queue is not affected."
 fi

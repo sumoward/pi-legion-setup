@@ -17,6 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError, worker_label
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import target as local_target
 
@@ -455,6 +456,46 @@ class Queue:
                 child.communicate()
                 return None if cancelled else 124
 
+    def save_evidence(self, key, token, evidence):
+        with self.locked():
+            path, task = self.owned_task(key, token)
+            task["_claim"]["evidence"] = evidence
+            write(path, task)
+            return bool(task.get("cancel"))
+
+    def run_herdr(self, runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence):
+        client = HerdrClient()
+        tab = client.create_job_tab(client.find_workspace(), key, worktree,
+                                    {"PI_TASK_ID": key, "PI_LOCAL_PROFILE": profile, "PI_ROLE": "worker"})
+        pane = tab.panes["worker"]
+        label = worker_label(key)
+
+        def cancelled():
+            with self.locked():
+                _, task = self.owned_task(key, token)
+                return bool(task.get("cancel"))
+
+        try:
+            client.rename_pane(pane, "worker")
+            if cancelled() or not client.start_agent(label, pane, runner, cancelled):
+                return None
+            tab.agents["worker"] = label
+            evidence.update(executionMode="herdr", herdrWorkspace=tab.workspace_id,
+                            herdrTab=tab.tab_id, herdrPane=pane, herdrAgent=label)
+            if self.save_evidence(key, token, evidence):
+                return None
+            try:
+                return self.run_child(client.prompt_argv(label, prompt), key, token, fd, log,
+                                      cwd=worktree, timeout=timeout)
+            finally:
+                output = client.read_agent_output(label, pane)
+                log.write((output + "\n" if output else "Herdr returned no pane output\n").encode())
+        finally:
+            try:
+                client.close_pane(pane)
+            except HerdrUnavailableError as exc:
+                log.write(f"Could not close Herdr pane {pane}: {exc}\n".encode())
+
     def execute(self, task, key, token, fd, log, evidence):
         profile = task.get("localProfile")
         if profile is None:
@@ -496,10 +537,7 @@ class Queue:
             return "failed", "worktree_error", "could not prepare worktree; see log", rc
         worktree = data.splitlines()[-1]
         evidence.update(worktree=worktree, branch=f"pi/{key}")
-        with self.locked():
-            path, current = self.owned_task(key, token)
-            current["_claim"]["evidence"] = evidence
-            write(path, current)
+        self.save_evidence(key, token, evidence)
         criteria = task.get("acceptanceCriteria") or []
         if not isinstance(criteria, list):
             return "failed", "invalid_payload", "acceptanceCriteria must be an array", 1
@@ -523,11 +561,19 @@ class Queue:
         # ollama -> qwen3.5:9b). Claim evidence is updated first so a
         # stale-lease finish preserves the attribution too.
         evidence.update(provider=profile, model=local_target(profile)[1])
-        with self.locked():
-            path, current = self.owned_task(key, token)
-            current["_claim"]["evidence"] = evidence
-            write(path, current)
-        rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
+        try:
+            rc = self.run_herdr(runner, key, token, fd, log, worktree, timeout, profile, prompt, evidence)
+        except HerdrUnavailableError as exc:
+            log.write(f"Herdr unavailable ({exc}); falling back to headless runner\n".encode())
+            evidence["executionMode"] = "headless"
+            self.save_evidence(key, token, evidence)
+            rc = self.run_child(args, key, token, fd, log, cwd=worktree, timeout=timeout, prompt=prompt)
+        else:
+            if rc == 0 and verify is not None:
+                rc = self.run_child(runner + ["--test-only", json.dumps(verify)], key, token, fd, log,
+                                    cwd=worktree, timeout=timeout)
+                if rc not in {None, 0, ROLE_STOPPED, 124}:
+                    rc = VERIFY_FAILED
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:

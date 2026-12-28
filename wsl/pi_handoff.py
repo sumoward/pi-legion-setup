@@ -312,12 +312,17 @@ class Job:
                     tree = state["worktrees"]["worker1"]
                     if state.get("buildGate"):
                         gate = stages.get("architect", {}).get("design") or {}
-                        winner = (stages.get("arena", {}).get("verdict") or {}).get("winner", "")
+                        arena = stages.get("arena", {})
+                        winner = (arena.get("verdict") or {}).get("winner", "")
+                        winner_summary = next((approach["summary"] for approach in arena.get("approaches") or []
+                                               if approach["name"] == winner), "")
                         instructions += (
                             f"\n\nArchitect boundaries: {'; '.join(gate.get('boundaries', []))}"
                             f"\nArchitect interfaces: {'; '.join(gate.get('interfaces', []))}"
                             f"\nFailure modes to guard: {'; '.join(gate.get('failureModes', []))}"
                             f"\nArena winner to implement: {winner}")
+                        if winner_summary:
+                            instructions += f" ({winner_summary})"
                     prompt = ("Implement and test in /workspace only. Leave changes for the operator to commit. "
                               f"Never access secrets, push, merge or publish.\n{instructions}")
                     rc = self.run(runner, profile, stage, tree, out, prompt, lease=lease)
@@ -383,6 +388,7 @@ class Job:
                     record["design"] = design
                 if rc == 0 and stage == "arena":
                     record["verdict"] = verdict
+                    record["approaches"] = approaches
                 if pinned and rc == 0:
                     record["receipt"] = dict(candidate=pinned["sha"], owner=owner,
                                              logFile=str(log), exitCode=0)

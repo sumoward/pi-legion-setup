@@ -305,7 +305,18 @@ sys.exit(int(os.environ.get("STOP", "0")))
         self.ok("delegate", "worker1", "Build", PROMPT_DUMP=str(build_dump))
         build_prompt = build_dump.read_text()
         self.assertIn("Arena winner to implement: fast", build_prompt)
+        self.assertIn("Arena winner to implement: fast (quick)", build_prompt)
+        self.assertNotIn("tested", build_prompt)
         self.assertIn("one writer per task", build_prompt)
+
+    def test_build_prompt_omits_an_empty_winner_summary(self):
+        self.init(gated=True)
+        self.plan()
+        self.architect()
+        self.arena(approaches=[{"name": "fast"}, {"name": "careful", "summary": "tested"}])
+        build_dump = self.home / "build-prompt.txt"
+        self.ok("delegate", "worker1", "Build", PROMPT_DUMP=str(build_dump))
+        self.assertIn("Arena winner to implement: fast", build_dump.read_text().splitlines())
 
     def test_unverifiable_arena_verdicts_never_record_a_winner(self):
         self.init(gated=True)

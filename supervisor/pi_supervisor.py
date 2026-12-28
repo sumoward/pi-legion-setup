@@ -902,6 +902,8 @@ class Queue:
                         rc = VERIFY_FAILED
                     if rc in {0, VERIFY_FAILED}:
                         evidence["verification"] = "passed" if rc == 0 else "failed"
+                    elif rc in {ROLE_STOPPED, 124}:
+                        evidence["verification"] = "timed out"
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:

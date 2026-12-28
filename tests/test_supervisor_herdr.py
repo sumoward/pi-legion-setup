@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from supervisor.herdr_runner import JOB_ROLES, HerdrClient, agent_label
-from supervisor.pi_supervisor import Queue
+from supervisor.pi_supervisor import ROLE_STOPPED, Queue
 
 if __package__:
     from .test_supervisor import SupervisorFixture
@@ -424,6 +424,31 @@ if mode == "--check":"""))
                     self.assertEqual(child.call_count, 3)
                     self.assertEqual(child.call_args.args[0][-2:], ["--test-only", json.dumps(verify)])
                     self.assertEqual(child.call_args.kwargs["timeout"], 3)
+
+    def test_verification_past_its_deadline_is_recorded_as_timed_out(self):
+        with patch.dict("os.environ", self.env):
+            queue = Queue()
+        task = dict(repo=str(self.repo), localProfile="basalt", timeoutSec=10,
+                    verifyArgv=[sys.executable, "-c", "pass"])
+
+        # The supervisor deadline returns 124; the runner's own test ceiling returns ROLE_STOPPED.
+        for code in (124, ROLE_STOPPED):
+            def run_child(args, *rest, stdout=None, **kwargs):
+                if stdout is not None:
+                    stdout.write(f"{self.repo}\n".encode())
+                return code if "--test-only" in args else 0
+
+            evidence = {}
+            with (
+                self.subTest(code=code),
+                patch.object(queue, "run_child", side_effect=run_child),
+                patch.object(queue, "run_herdr", return_value=0),
+                patch.object(queue, "save_evidence"),
+            ):
+                state, reason, _, rc = queue.execute(task, "visible", "token", 0, BytesIO(), evidence)
+                self.assertEqual((state, reason, rc), ("failed", "role_stopped", code))
+                self.assertEqual(evidence["verification"], "timed out")
+                self.assertEqual(evidence["commands"][-1]["exit"], code)
 
     def test_split_role_pane_in_same_job_tab(self):
         with patch.dict("os.environ", self.env):

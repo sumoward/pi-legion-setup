@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { structuredSwarmCommands } from "./server.ts";
+import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
 const build = readFileSync(new URL("../build.ts", import.meta.url), "utf8");
 const client = readFileSync(new URL("./client.ts", import.meta.url), "utf8");
 describe("voice UI honesty + save feedback", () => {
@@ -215,4 +217,26 @@ describe("refusal while permission stays prompt (behavioral)", () => {
     expect(h.voiceBlocked()).toBe(false);
     expect(h.elements.get("voiceBtn").innerHTML).toContain("Push to Talk");
   });
+});
+
+describe("swarm preview", () => {
+  function preview(repo: string, spec: string) {
+    const elements: Record<string, any> = { dispatchInput: { value: spec }, swarmRepoInput: { value: repo } };
+    const $ = (id: string) => (elements[id] ??= { value: "", textContent: "", innerHTML: "", style: {} });
+    const code = new (globalThis as any).Bun.Transpiler({ loader: "ts" })
+      .transformSync(sliceBetween("function updateParserPreview", "const parsed = parseNatural(input") + "}");
+    new Function("$", "consoleMode", "snap", "escapeHtml", "hasDestructiveVerb", "sanitizeSlug",
+      "deriveRepoSlugFromSpec", `${code}; updateParserPreview();`)(
+      $, "swarm", null, (s: string) => s, () => null, sanitizeSlug, deriveRepoSlugFromSpec);
+    return { html: $("parserPreview").innerHTML as string, tmux: $("fbTmuxPreview").textContent as string };
+  }
+
+  test.each([["", "Build a markdown word counter"], ["My App!", "Add tests"], ["x".repeat(45), "Add tests"]])(
+    "names the same plan file and task as dispatch for repo %p", (repo, spec) => {
+      const slug = repo ? sanitizeSlug(repo) : deriveRepoSlugFromSpec(spec);
+      const { html, tmux } = preview(repo, spec);
+      const { init, taskId } = structuredSwarmCommands(slug, spec);
+      expect(html).toContain(`~/code/${slug}.plan.json`);
+      expect(tmux).toContain(init.slice(0, init.indexOf(" free 0")).replace(`'${taskId}'`, `"${taskId}"`));
+    });
 });

@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { preserveMetadataPreview } from "./metadata-preview.ts";
 import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
+import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
 
 type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
 type ConnectionMode = "local-wsl" | "ssh-tailscale";
@@ -392,17 +393,21 @@ function updateParserPreview(): void {
   const preview = $("parserPreview");
 
   if (consoleMode === "swarm") {
-    const repoInput = (($("swarmRepoInput") as HTMLInputElement)?.value || "").trim() || "<auto-slug>";
+    const typedRepo = (($("swarmRepoInput") as HTMLInputElement)?.value || "").trim();
+    const repoSlug = typedRepo
+      ? sanitizeSlug(typedRepo)
+      : input.trim() ? deriveRepoSlugFromSpec(input.trim()) : "<auto-slug>";
+    const taskSlug = typedRepo || input.trim() ? sanitizeSlug(repoSlug.slice(0, 31)) : repoSlug;
 
     if (!input.trim()) {
-      preview.innerHTML = `<span class="muted">Initializes a local job in <code>~/code/${escapeHtml(repoInput)}</code>. Write <code>~/code/${escapeHtml(repoInput)}.plan.json</code> first; start planning from WSL.</span>`;
+      preview.innerHTML = `<span class="muted">Initializes a local job in <code>~/code/${escapeHtml(repoSlug)}</code>. Write <code>~/code/${escapeHtml(repoSlug)}.plan.json</code> first; start planning from WSL.</span>`;
       $("destructiveGuard").style.display = "none";
       pendingDestructiveConfirm = false;
     } else {
       preview.innerHTML = `
         <span class="pill pill-role-lead">SWARM</span>
         <span class="badge badge-ok">LOCAL $0.00</span>
-        <span class="muted">Initialize only &rarr; <code>~/code/${escapeHtml(repoInput)}</code> with plan <code>~/code/${escapeHtml(repoInput)}.plan.json</code></span>
+        <span class="muted">Initialize only &rarr; <code>~/code/${escapeHtml(repoSlug)}</code> with plan <code>~/code/${escapeHtml(repoSlug)}.plan.json</code></span>
         <span class="preview-task">${escapeHtml(input.slice(0, 140))}</span>
       `;
       const destructive = hasDestructiveVerb(input);
@@ -418,7 +423,7 @@ function updateParserPreview(): void {
     const s = snap?.settings;
     const distro = s?.wslDistro || "Ubuntu";
     const safeSpec = `'${(input.trim() || "<spec>").replace(/'/g, "'\\''")}'`;
-    const tmux = `~/pi-swarm.sh job-init --plan "$HOME/code/${repoInput}.plan.json" "$HOME/code/${repoInput}" "${repoInput}" free 0 ${safeSpec}`;
+    const tmux = `~/pi-swarm.sh job-init --plan "$HOME/code/${repoSlug}.plan.json" "$HOME/code/${repoSlug}" "${taskSlug}" free 0 ${safeSpec}`;
     const ps =
       s?.mode === "ssh-tailscale"
         ? `ssh ${s.wslUser}@${s.sshHost} 'bash -lc ${tmux.replace(/'/g, "''")}'`

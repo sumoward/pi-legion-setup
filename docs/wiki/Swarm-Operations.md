@@ -8,7 +8,8 @@ By default the wall has a lead, three workers, and a plain shell; `ops` is a sep
 
 ### Structured Swarm Jobs
 
-`dispatch <repo> <task-id> "<purpose>"` is shorthand for `job-init <repo> <task-id> free 0 "<purpose>"`.
+`dispatch --plan <plan-json> <repo> <task-id> "<purpose>"` is shorthand for `job-init --plan <plan-json> <repo> <task-id> free 0 "<purpose>"`.
+Both require a [plan](https://github.com/sumoward/pi-legion-setup/blob/main/docs/QUEUE-GATES.md#plan-gate), as do queue jobs.
 Jobs write v3 state, run in bounded local stages, and do not respawn the interactive wall. Worker1 is the
 only writer; the operator commits its changes and freezes the SHA with `job-freeze`.
 Worker2 and shell review and test detached snapshots of that SHA. `job-done` requires both

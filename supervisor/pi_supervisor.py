@@ -21,6 +21,7 @@ from supervisor.herdr_runner import (JOB_ROLES, HerdrClient, HerdrUnavailableErr
                                      role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
+from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
 
 
 HOME = Path.home()
@@ -337,6 +338,9 @@ class Queue:
         key = task_id(task.get("id")) if isinstance(task, dict) else ""
         if not key:
             raise ValueError("submission requires a valid id")
+        errors = plan_gate_errors(task.get("plan"))
+        if errors:
+            raise ValueError(gate_message(errors))
         task = submission_payload(task)
         with self.locked():
             if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
@@ -558,6 +562,20 @@ class Queue:
                 continue
             claim_path = self.path("claimed", key)
             if key in seen or claim_path.exists() or claim_path.is_symlink():
+                continue
+            # Planless copies leave before comparison so they cannot hold a corrected one.
+            gated = []
+            for path, task in entries:
+                errors = plan_gate_errors(task.get("plan"))
+                if not errors or task.get("cancel"):
+                    gated.append((path, task))
+                    continue
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(key, "rejected",
+                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
+            entries = gated
+            if not entries:
                 continue
             path, task = max(entries, key=lambda entry: len(entry[1].get("attempts", [])))
             payload = submission_payload(task) | {"id": key}
@@ -812,6 +830,7 @@ class Queue:
         body = task.get("prompt") or task.get("purpose") or task.get("title") or "Queued task"
         prompt = f"Task ID: {key}\nInstructions: {body}\n"
         prompt += "".join(f"- {item}\n" for item in criteria)
+        prompt += format_plan(task.get("plan"))
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
                    "secrets. Report changes and test receipts for the operator to commit and review.\n")
         args = runner + ["--headless"]

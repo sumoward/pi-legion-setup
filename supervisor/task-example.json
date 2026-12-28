@@ -8,6 +8,15 @@
   "priority": "normal",
   "repo": "~/code/example-project",
   "localProfile": "basalt",
+  "plan": {
+    "why": "The health-check endpoint has no test for its degraded state",
+    "how": "Read the handler and existing tests, then add cases beside them",
+    "successCriteria": ["New tests cover 200 and 503 and the full suite passes"],
+    "nonGoals": ["Changing endpoint behaviour"],
+    "inputs": ["The endpoint handler and the existing test suite"],
+    "stopConditions": ["The endpoint does not exist", "The suite already fails before any change"],
+    "assumptions": ["The suite runs offline"]
+  },
   "idempotent": false,
   "budgetCapUsd": 0.0,
   "timeoutSec": 1800,

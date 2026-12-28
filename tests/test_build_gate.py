@@ -223,7 +223,7 @@ sys.exit(int(os.environ.get("STOP", "0")))
         return json.loads((self.code / ".swarm" / f"{task}.json").read_text())
 
     def init(self, *, gated, task="job"):
-        args = ["job-init"]
+        args = ["job-init", "--plan", str(ROOT / "supervisor" / "plan-example.json")]
         if gated:
             args.append("--build-gate")
         self.ok(*args, str(self.repo), task, "free", "0", "Fixture")

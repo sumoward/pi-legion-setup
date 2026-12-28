@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MASTER = ROOT / "wsl/pi_master.py"
 TASK = "master-demo"
 TEST_ARGV = ["python3", "-c", 'assert open("candidate.txt").read() == "expected\\n"']
+PLAN = str(ROOT / "supervisor" / "plan-example.json")
 
 
 class MasterFixture(unittest.TestCase):
@@ -96,7 +97,7 @@ sys.exit(0)
         args = argv or [str(repo or self.repo), task, "--purpose", "Deliver the fixture change",
                         "--criterion", "candidate.txt contains expected",
                         "--criterion", "existing tests still pass",
-                        "--test-argv", json.dumps(TEST_ARGV), *extra]
+                        "--test-argv", json.dumps(TEST_ARGV), "--plan", PLAN, *extra]
         return subprocess.run([sys.executable, str(MASTER), *args], env=self.env | (env or {}),
                               capture_output=True, text=True, timeout=30)
 
@@ -211,6 +212,20 @@ class MasterRefusalTest(MasterFixture):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assert_no_job_state()
 
+    def test_missing_or_incomplete_plan_is_refused_before_any_state_is_written(self):
+        incomplete = self.home / "incomplete.json"
+        incomplete.write_text(json.dumps({"why": "only why"}))
+        base = [str(self.repo), TASK, "--purpose", "Do it", "--criterion", "ok",
+                "--test-argv", json.dumps(TEST_ARGV)]
+        for extra, message in (([], "requires --plan"),
+                               (["--plan", str(self.home / "absent.json")], "cannot read plan file"),
+                               (["--plan", str(incomplete)], "plan gate rejected job")):
+            with self.subTest(message):
+                result = self.master(argv=base + extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assert_no_job_state()
+
     def test_worker_role_and_unsafe_task_ids_are_refused(self):
         result = self.master(env={"PI_ROLE": "worker1"})
         self.assertNotEqual(result.returncode, 0)
@@ -234,7 +249,7 @@ class MasterRefusalTest(MasterFixture):
                 self.assertFalse(self.ledger.exists())
 
     def test_existing_task_is_refused_without_a_side_channel(self):
-        subprocess.run(["bash", ROOT / "wsl/pi-swarm.sh", "job-init", str(self.repo), TASK,
+        subprocess.run(["bash", ROOT / "wsl/pi-swarm.sh", "job-init", "--plan", PLAN, str(self.repo), TASK,
                         "free", "0", "Pre-existing job"],
                        env=self.env, capture_output=True, text=True, timeout=15, check=True)
         before = self.state()
@@ -271,7 +286,7 @@ class MasterGateTest(MasterFixture):
 
         with patch.dict(os.environ, self.env), patch.object(subprocess, "run", side_effect=fail_status):
             rc = pi_master.main([str(self.repo), TASK, "--purpose", "Deliver", "--criterion", "ok",
-                                 "--test-argv", json.dumps(TEST_ARGV)])
+                                 "--test-argv", json.dumps(TEST_ARGV), "--plan", PLAN])
         self.assertEqual(rc, 128)
         self.assertIsNone(self.state()["candidate"])
         commit = self.ledger_rows()[-1]
@@ -323,7 +338,7 @@ class MasterGateTest(MasterFixture):
 
     def test_failing_test_command_mints_no_receipt(self):
         result = self.master(argv=[str(self.repo), TASK, "--purpose", "Deliver",
-                                    "--criterion", "ok",
+                                    "--criterion", "ok", "--plan", PLAN,
                                     "--test-argv", json.dumps(["python3", "-c", "raise SystemExit(7)"])])
         self.assertNotEqual(result.returncode, 0)
         stages = self.state()["handoffs"]["1"]

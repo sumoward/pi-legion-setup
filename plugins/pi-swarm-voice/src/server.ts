@@ -12,6 +12,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { RefreshCache } from "./refresh-cache.ts";
 import { parseVoiceCommand } from "./voice.ts";
+import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
 export { parseVoiceCommand, postAudioToTranscription } from "./voice.ts";
 
 const APP_URI = "ui://pi-swarm-voice/app.html";
@@ -617,60 +618,7 @@ const paneChangeTracker = new Map<
   { hash: string; lastChangeAt: string; busySince: number | null }
 >();
 
-export function sanitizeSlug(raw: string, fallback = "swarm-job"): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40)
-    .replace(/-+$/, "");
-  return cleaned || fallback;
-}
-
-export function deriveRepoSlugFromSpec(spec: string): string {
-  const words = spec
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]+/g, " ")
-    .split(/\s+/)
-    .filter(
-      (w) =>
-        w.length >= 3 &&
-        ![
-          "lead",
-          "worker",
-          "worker1",
-          "worker2",
-          "one",
-          "two",
-          "shell",
-          "plan",
-          "build",
-          "create",
-          "make",
-          "write",
-          "tiny",
-          "small",
-          "the",
-          "and",
-          "with",
-          "for",
-          "that",
-          "this",
-          "from",
-          "into",
-          "only",
-          "python",
-          "stdlib",
-          "tests",
-          "review",
-          "diff",
-          "readme",
-        ].includes(w)
-    )
-    .slice(0, 3);
-  const base = words.length > 0 ? `swarm-${words.join("-")}` : `swarm-${new Date().toISOString().slice(5, 10)}`;
-  return sanitizeSlug(base);
-}
+export { deriveRepoSlugFromSpec, sanitizeSlug };
 
 export interface ParsedSwarmClauses {
   hasMultiRole: boolean;
@@ -1517,7 +1465,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "dispatch_swarm_task",
       title: "Initialize Structured Swarm Task",
       description:
-        "Initialize a local $0 structured Swarm task. The operator starts planning from WSL using the returned command. Does not change panes, merge, or push.",
+        "Initialize a local $0 structured Swarm task. Requires a plan file at ~/code/<repo>.plan.json (plan gate). The operator starts planning from WSL using the returned command. Does not change panes, merge, or push.",
       inputSchema: {
         type: "object",
         required: ["spec"],
@@ -1688,7 +1636,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 export function structuredSwarmCommands(repoSlug: string, spec: string) {
   const taskId = sanitizeSlug(repoSlug.slice(0, 31));
-  const init = `~/pi-swarm.sh job-init "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} free 0 ${bashSingleQuote(spec)}`;
+  const init = `~/pi-swarm.sh job-init --plan "$HOME/code/${repoSlug}.plan.json" "$HOME/code/${repoSlug}" ${bashSingleQuote(taskId)} free 0 ${bashSingleQuote(spec)}`;
   const lead = parseSwarmClauses(spec).lead || "Plan implementation and tests";
   const next = `~/pi-swarm.sh delegate lead ${bashSingleQuote(lead)} ${bashSingleQuote(taskId)}`;
   return { taskId, init, next };

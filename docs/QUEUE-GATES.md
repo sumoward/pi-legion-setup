@@ -62,6 +62,18 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 - Next item picked up when previous gate exits
 - Blocker items remain blocked until fix approved
 
+## Plan gate
+
+`job-init`, `dispatch` and the queue (`submit` and dropped files) refuse work
+without a plan: `why`, `how` (nonempty strings) and `successCriteria`,
+`nonGoals`, `inputs`, `stopConditions`, `assumptions` (nonempty string
+arrays). See [`supervisor/plan-example.json`](../supervisor/plan-example.json);
+queue jobs carry the same object as `"plan"`. The plan is added to the model's
+prompt. Before writing it, sharpen: what would a top professional do here, what
+is the rawest material, and what outside check shows the result is right? The
+gate checks that the fields are stated, not that they are good. Ad-hoc
+`send`/`delegate` and the GitHub Actions dispatch are not gated.
+
 ## 7. Muse: verify structured handoffs on the Legion
 
 Repo tests use local fixtures; the Legion and installed Pi remain unverified here.
@@ -101,7 +113,7 @@ printf '# Handoff fixture\n' > "$repo/README.md"
 git -C "$repo" add README.md
 git -C "$repo" commit -m 'Fixture base'
 task="handoff-$(date +%s)"
-PI_LOCAL_PROFILE=basalt ~/pi-swarm.sh job-init "$repo" "$task" free 0 'Add marker.txt containing legion-ok'
+PI_LOCAL_PROFILE=basalt ~/pi-swarm.sh job-init --plan ~/code/pi-legion-setup/supervisor/plan-example.json "$repo" "$task" free 0 'Add marker.txt containing legion-ok'
 ~/pi-swarm.sh delegate lead 'Plan the marker change and its test' "$task"
 ~/pi-swarm.sh delegate worker1 'Create marker.txt containing only legion-ok and a newline' "$task"
 wt="$(~/pi-swarm.sh state "$task" | jq -r .worktrees.worker1)"

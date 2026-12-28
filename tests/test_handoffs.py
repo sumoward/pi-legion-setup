@@ -11,6 +11,11 @@ from unittest.mock import patch
 
 from wsl.pi_handoff import CheckedMerge, Job, TaskState, complete, git, handoff, publish_merge
 
+if __package__:
+    from .test_supervisor import COMPLETE_PLAN
+else:
+    from test_supervisor import COMPLETE_PLAN
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,7 +99,9 @@ sys.exit(int(os.environ.get("STOP", "0")))
 """)
         self.git(self.repo, "init", "-b", "main")
         self.git(self.repo, "commit", "--allow-empty", "-m", "base")
-        self.ok("job-init", str(self.repo), "job", "free", "0", "Fixture")
+        self.plan_file = self.home / "plan.json"
+        self.plan_file.write_text(json.dumps(COMPLETE_PLAN))
+        self.ok("job-init", "--plan", str(self.plan_file), str(self.repo), "job", "free", "0", "Fixture")
         self.wt = Path(self.state()["worktrees"]["worker1"])
 
     def git(self, repo, *args):
@@ -234,7 +241,8 @@ sys.exit(int(os.environ.get("STOP", "0")))
             state.pop(key)
         state.update(version=2, status="done", merge_recommendation="legacy approval request")
         self.state_path.write_text(json.dumps(state))
-        self.refused("job-init", str(self.repo), "job", contains="Task already exists")
+        self.refused("job-init", "--plan", str(self.plan_file), str(self.repo), "job",
+                     contains="Task already exists")
         self.refused("job-done", "job", contains="migrate-legacy")
         self.ok("job-revise", "job", "migrate-legacy")
         migrated = self.state()

@@ -11,6 +11,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = ROOT / "supervisor/pi-supervisor.sh"
 
+# The plan gate requires every dispatched job to state a complete plan.
+COMPLETE_PLAN = {
+    "why": "fixture jobs exist to exercise the queue",
+    "how": "run the fixture runner in an isolated worktree",
+    "successCriteria": ["fixture events recorded in the test log"],
+    "nonGoals": ["merge, push or publish"],
+    "inputs": ["fixture git repository"],
+    "stopConditions": ["runner exits nonzero"],
+    "assumptions": ["the fixture runner is installed"],
+}
+
 
 class SupervisorFixture:
     def setUp(self):
@@ -77,7 +88,7 @@ emit("end")
         return child
 
     def submit(self, key, **kwargs):
-        payload = dict(id=key, repo=str(self.repo), localProfile="basalt") | kwargs
+        payload = dict(id=key, repo=str(self.repo), localProfile="basalt", plan=COMPLETE_PLAN) | kwargs
         return self.command("submit", payload=json.dumps(payload))
 
     def event_list(self):
@@ -103,7 +114,7 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         (done / "completed.json").rename(done / "renamed.json")
         self.assertIn("Duplicate submission ignored", self.submit("completed").stdout)
         (self.queue / "queued" / "another-drop.json").write_text(
-            json.dumps(dict(id="completed", repo=str(self.repo), localProfile="basalt")))
+            json.dumps(dict(id="completed", repo=str(self.repo), localProfile="basalt", plan=COMPLETE_PLAN)))
         self.command("once")
         self.assertEqual(self.event_list().count(["completed", "start", "basalt"]), 1)
         self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
@@ -158,7 +169,8 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.submit("target", prompt="original target")
         queued = self.queue / "queued"
         (queued / "00-copy.json").write_text(json.dumps(
-            dict(id="target", repo=str(self.repo), localProfile="basalt", prompt="different target")))
+            dict(id="target", repo=str(self.repo), localProfile="basalt", prompt="different target",
+                 plan=COMPLETE_PLAN)))
         self.command("once")
         self.assertEqual(self.event_list(), [])
         for name, prompt in (("target", "original target"), ("00-copy", "different target")):
@@ -180,9 +192,9 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         queued = self.queue / "queued"
         for key, metadata in (("a-attempts", {"attempts": None}), ("b-result", {"result": None})):
             (queued / f"{key}.json").write_text(json.dumps(
-                dict(id=key, repo=str(self.repo), localProfile="basalt") | metadata))
+                dict(id=key, repo=str(self.repo), localProfile="basalt", plan=COMPLETE_PLAN) | metadata))
         (queued / "b-result-copy.json").write_text(json.dumps(
-            dict(id="b-result", repo=str(self.repo), localProfile="basalt")))
+            dict(id="b-result", repo=str(self.repo), localProfile="basalt", plan=COMPLETE_PLAN)))
         self.command("once")
         self.assertCountEqual(self.event_list(), [
             [key, event, "basalt"] for key in ("b-result", "z-valid") for event in ("start", "end")

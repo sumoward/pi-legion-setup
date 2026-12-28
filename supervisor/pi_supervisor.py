@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError, worker_label
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
+from wsl.pi_plan_gate import gate_message, plan_gate_errors
 
 
 HOME = Path.home()
@@ -336,6 +337,9 @@ class Queue:
         key = task_id(task.get("id")) if isinstance(task, dict) else ""
         if not key:
             raise ValueError("submission requires a valid id")
+        errors = plan_gate_errors(task.get("plan"))
+        if errors:
+            raise ValueError(gate_message(errors))
         task = submission_payload(task)
         with self.locked():
             if any(next(self.matching_paths(state, key), None) for state in STATES[:5]):
@@ -546,6 +550,13 @@ class Queue:
                 path.rename(rejected)
                 self.report(path.stem, "rejected",
                             f"invalid_payload: malformed pending entry preserved as {rejected.name} ({type(error).__name__})")
+                continue
+            errors = plan_gate_errors(task.get("plan"))
+            if errors:
+                rejected = self.path("rejected", f"invalid-{uuid.uuid4().hex}")
+                path.rename(rejected)
+                self.report(path.stem, "rejected",
+                            f"plan_gate: job preserved as {rejected.name}: {'; '.join(errors)}")
                 continue
             pending.setdefault(key, []).append((path, task))
         for key, entries in pending.items():

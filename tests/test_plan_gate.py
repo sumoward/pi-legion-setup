@@ -1,0 +1,229 @@
+"""Plan gate: no job is dispatched without why, how, success, stops and assumptions."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from wsl.pi_plan_gate import PLAN_FIELDS, plan_gate_errors
+
+if __package__:
+    from .test_supervisor import COMPLETE_PLAN, SupervisorFixture
+else:
+    from test_supervisor import COMPLETE_PLAN, SupervisorFixture
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE = ROOT / "wsl" / "pi_plan_gate.py"
+SUPERVISOR = ROOT / "supervisor" / "pi-supervisor.sh"
+
+
+class PlanGateUnitTest(unittest.TestCase):
+    def test_complete_plan_passes(self):
+        self.assertEqual(plan_gate_errors(COMPLETE_PLAN), [])
+
+    def test_missing_plan_names_every_required_field(self):
+        for plan in (None, [], "why", 7):
+            with self.subTest(plan=plan):
+                errors = plan_gate_errors(plan)
+                self.assertEqual(len(errors), 1)
+                for name in PLAN_FIELDS:
+                    self.assertIn(name, errors[0])
+
+    def test_empty_plan_object_names_every_field(self):
+        errors = plan_gate_errors({})
+        self.assertEqual(len(errors), len(PLAN_FIELDS))
+        joined = " ".join(errors)
+        for name in PLAN_FIELDS:
+            self.assertIn(f"plan.{name}", joined)
+
+    def test_each_missing_field_is_named(self):
+        for missing in PLAN_FIELDS:
+            with self.subTest(missing=missing):
+                plan = {name: value for name, value in COMPLETE_PLAN.items() if name != missing}
+                errors = plan_gate_errors(plan)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"plan.{missing}", errors[0])
+
+    def test_empty_and_malformed_values_are_rejected(self):
+        mutations = (
+            {"why": "   "}, {"why": 7}, {"how": ""}, {"how": ["list"]},
+            {"successCriteria": []}, {"successCriteria": "pass"}, {"successCriteria": ["ok", "  "]},
+            {"nonGoals": [None]}, {"inputs": {}}, {"stopConditions": ["ok", ""]}, {"assumptions": ["a", 3]},
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                field = next(iter(mutation))
+                plan = dict(COMPLETE_PLAN)
+                plan.update(mutation)
+                errors = plan_gate_errors(plan)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"plan.{field}", errors[0])
+
+    def test_cli_accepts_a_complete_plan_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan_file = Path(directory) / "plan.json"
+            plan_file.write_text(json.dumps(COMPLETE_PLAN))
+            result = subprocess.run([sys.executable, GATE, str(plan_file)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cli_rejects_an_incomplete_plan_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan_file = Path(directory) / "plan.json"
+            plan = {name: value for name, value in COMPLETE_PLAN.items() if name not in ("why", "nonGoals")}
+            plan_file.write_text(json.dumps(plan))
+            result = subprocess.run([sys.executable, GATE, str(plan_file)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("plan gate", result.stderr)
+        self.assertIn("plan.why", result.stderr)
+        self.assertIn("plan.nonGoals", result.stderr)
+
+    def test_cli_rejects_an_unreadable_plan_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "absent.json"
+            result = subprocess.run([sys.executable, GATE, str(missing)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot read plan file", result.stderr)
+            broken = Path(directory) / "broken.json"
+            broken.write_text("{not json")
+            result = subprocess.run([sys.executable, GATE, str(broken)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot read plan file", result.stderr)
+
+
+class SupervisorPlanGateTest(SupervisorFixture, unittest.TestCase):
+    def submit_raw(self, payload):
+        return subprocess.run([SUPERVISOR, "submit"], input=json.dumps(payload), text=True,
+                              capture_output=True, env=self.env, timeout=15)
+
+    def test_submit_without_a_plan_is_rejected_with_a_clear_message(self):
+        self.command("status")
+        result = self.submit_raw(dict(id="g-no-plan", repo=str(self.repo), localProfile="basalt"))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("plan gate", result.stderr)
+        for name in PLAN_FIELDS:
+            self.assertIn(name, result.stderr)
+        self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
+
+    def test_submit_names_each_missing_plan_field(self):
+        self.command("status")
+        for missing in PLAN_FIELDS:
+            with self.subTest(missing=missing):
+                plan = {name: value for name, value in COMPLETE_PLAN.items() if name != missing}
+                result = self.submit_raw(dict(id="g-partial", repo=str(self.repo), localProfile="basalt",
+                                              plan=plan))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f"plan.{missing}", result.stderr)
+        self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
+
+    def test_submit_with_a_complete_plan_queues_the_job(self):
+        self.command("status")
+        result = self.submit_raw(dict(id="g-ok", repo=str(self.repo), localProfile="basalt",
+                                      plan=COMPLETE_PLAN))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Queued: g-ok", result.stdout)
+        self.assertTrue((self.queue / "queued" / "g-ok.json").is_file())
+
+    def test_dropped_job_without_a_plan_is_rejected_before_dispatch(self):
+        self.command("status")
+        (self.queue / "queued" / "drop.json").write_text(json.dumps(
+            dict(id="drop", repo=str(self.repo), localProfile="basalt")))
+        self.command("once")
+        self.assertEqual(list((self.queue / "queued").glob("*.json")), [])
+        rejected = list((self.queue / "rejected").glob("*.json"))
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(json.loads(rejected[0].read_text())["id"], "drop")
+        report = next((self.root / "reports").glob("*.md")).read_text()
+        self.assertIn("plan_gate", report)
+        self.assertIn("why", report)
+        self.assertEqual(self.event_list(), [])
+
+    def test_dropped_job_with_a_complete_plan_is_dispatched(self):
+        self.command("status")
+        (self.queue / "queued" / "drop.json").write_text(json.dumps(
+            dict(id="drop", repo=str(self.repo), localProfile="basalt", plan=COMPLETE_PLAN)))
+        self.command("once")
+        self.assertEqual(self.event_list(), [["drop", "start", "basalt"], ["drop", "end", "basalt"]])
+        self.assertEqual(self.receipt("done", "drop")["plan"], COMPLETE_PLAN)
+
+
+class WallPlanGateTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.code = self.home / "code"
+        self.repo = self.code / "example"
+        self.repo.mkdir(parents=True)
+        worktree = self.home / "pi-worktree.sh"
+        shutil.copyfile(ROOT / "wsl" / "pi-worktree.sh", worktree)
+        worktree.chmod(0o700)
+        self.runner = self.home / "fake-runner.py"
+        self.runner.write_text("import sys\nsys.exit(0)\n")
+        self.plan_file = self.home / "plan.json"
+        self.plan_file.write_text(json.dumps(COMPLETE_PLAN))
+        self.env = dict(os.environ, HOME=str(self.home), PI_ROLE="",
+                        PI_CODE_DIR=str(self.code), PI_LOG_DIR=str(self.home / "pi-logs"),
+                        PI_LOCAL_PROFILE="basalt", PI_LOCAL_RUNNER=str(self.runner),
+                        PI_WORKTREE_HELPER=str(worktree),
+                        GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                        GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        self.git("init", "-b", "main")
+        self.git("commit", "--allow-empty", "-m", "base")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True,
+                                       env=self.env, stderr=subprocess.DEVNULL)
+
+    def run_swarm(self, *args):
+        return subprocess.run(["bash", ROOT / "wsl" / "pi-swarm.sh", *args], capture_output=True,
+                              text=True, env=self.env, timeout=30)
+
+    def state(self, task):
+        return json.loads((self.code / ".swarm" / f"{task}.json").read_text())
+
+    def test_job_init_without_a_plan_is_rejected(self):
+        result = self.run_swarm("job-init", str(self.repo), "gated", "free", "0", "Fixture")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plan gate", result.stderr)
+        for name in PLAN_FIELDS:
+            self.assertIn(name, result.stderr)
+        self.assertFalse((self.code / ".swarm" / "gated.json").exists())
+
+    def test_job_init_with_an_incomplete_plan_names_the_missing_fields(self):
+        plan = {name: value for name, value in COMPLETE_PLAN.items() if name not in ("why", "stopConditions")}
+        self.plan_file.write_text(json.dumps(plan))
+        result = self.run_swarm("job-init", "--plan", str(self.plan_file), str(self.repo), "gated",
+                                "free", "0", "Fixture")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plan.why", result.stderr)
+        self.assertIn("plan.stopConditions", result.stderr)
+        self.assertFalse((self.code / ".swarm" / "gated.json").exists())
+
+    def test_job_init_with_a_missing_plan_file_is_rejected(self):
+        result = self.run_swarm("job-init", "--plan", str(self.home / "absent.json"), str(self.repo),
+                                "gated", "free", "0", "Fixture")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read plan file", result.stderr)
+
+    def test_job_init_with_a_complete_plan_records_the_plan(self):
+        result = self.run_swarm("job-init", "--plan", str(self.plan_file), str(self.repo), "planned",
+                                "free", "0", "Fixture")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state("planned")["plan"], COMPLETE_PLAN)
+
+    def test_dispatch_requires_and_forwards_the_plan(self):
+        refused = self.run_swarm("dispatch", str(self.repo), "dispatched")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("plan gate", refused.stderr)
+        result = self.run_swarm("dispatch", "--plan", str(self.plan_file), str(self.repo), "dispatched")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.state("dispatched")["plan"], COMPLETE_PLAN)
+
+
+if __name__ == "__main__":
+    unittest.main()

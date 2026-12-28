@@ -3,8 +3,9 @@
 #
 #   cd ~/code/pi-legion-setup && git fetch github main && git show github/main:wsl/update-legion.sh > /tmp/u.sh && bash /tmp/u.sh
 #
-# Stops at the first problem and leaves the queue timer off. Never touches systemd units,
-# Windows tasks, the model backend, or anything on GitHub. --no-test skips the disposable job.
+# Stops at the first problem and leaves the queue timer off. Never changes Windows tasks or
+# anything on GitHub. Last, it updates the Windows checkout and runs the PiLegionAutostart task once,
+# which starts what a boot would start. --no-test skips the disposable job.
 set -euo pipefail
 
 repo="${PI_REPO:-$HOME/code/pi-legion-setup}"
@@ -85,10 +86,10 @@ key, work = sys.argv[1:]
 plan = json.load(open("supervisor/plan-example.json"))
 print(json.dumps({
     "id": key, "title": "Queue check", "purpose": "Check that the role verdicts decide the job",
-    "prompt": "Create marker.txt containing legion-ok followed by a newline, and commit it. Change nothing else.",
+    "prompt": "Create marker.txt containing legion-ok followed by a newline. Change nothing else.",
     "createdBy": "update-legion.sh", "repo": work, "localProfile": "basalt", "plan": plan,
     "idempotent": False, "budgetCapUsd": 0.0, "timeoutSec": 1200,
-    "acceptanceCriteria": ["marker.txt is committed and contains legion-ok"],
+    "acceptanceCriteria": ["marker.txt contains exactly legion-ok followed by a newline"],
     "humanApprovalRequired": ["merge", "publish", "send", "spend"]}))
 PY
   proved=1
@@ -102,6 +103,7 @@ if not found:
 state, result = found[0].parent.name, json.loads(found[0].read_text()).get("result", {})
 verdicts = result.get("roleVerdicts") or {}
 print("State:", state, "| Reason:", result.get("reason"), "| Verdicts:", verdicts)
+print("Log:", result.get("logFile"))
 both = len(verdicts) == 2 and all(v == "pass" for v in verdicts.values())
 if state == "done" and not both:
     sys.exit("WRONG: recorded as done without two passing verdicts.")
@@ -117,4 +119,41 @@ fi
 
 step "7. Restart the queue"
 if [[ $timer = 1 ]]; then systemctl --user start pi-supervisor.timer; echo "Timer on"; else echo "Timer was off before, left off"; fi
+step "8. Windows copy and a start-up rehearsal"
+if ! command -v powershell.exe >/dev/null; then
+  echo "Windows is not reachable from here, skipped"
+else
+  # The newest test log goes beside the autostart logs, where Windows tools can read it.
+  newest="$(ls -t "$HOME"/pi-logs/sup-canary-*.log 2>/dev/null | head -1 || true)"
+  [[ -z "$newest" ]] || newest="$(wslpath -w "$newest")"
+  windows="$(cat <<'PS'
+trap { "Windows step stopped: $($_.Exception.Message)"; exit 1 }
+$ErrorActionPreference = 'Stop'
+$task = Get-ScheduledTask PiLegionAutostart
+if ($task.Actions[0].Arguments -notmatch '-File "([^"]+)\\scripts\\legion-autostart\.ps1"') { throw 'autostart task has no checkout path' }
+$copy = $Matches[1]
+"Windows copy: $copy"
+$ErrorActionPreference = 'Continue'
+git -C $copy checkout -q -- '*.pyc' 2>$null
+if ((git -C $copy branch --show-current) -ne 'main') { throw 'the Windows copy is not on main' }
+if (git -C $copy status --porcelain --untracked-files=no) { throw 'the Windows copy has uncommitted changes' }
+git -C $copy fetch -q origin main 2>$null
+git -C $copy merge -q --ff-only origin/main 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'the Windows copy could not be fast-forwarded' }
+"Now at $(git -C $copy rev-parse --short HEAD)"
+$logs = Join-Path $copy 'logs'
+if ('@NEWEST@') { Copy-Item '@NEWEST@' $logs }
+$latest = Join-Path $logs 'autostart-latest.log'
+$started = Get-Date
+Start-ScheduledTask PiLegionAutostart -ErrorAction Stop
+do { Start-Sleep 5 } while (((Get-ScheduledTask PiLegionAutostart).State -eq 'Running') -and ((Get-Date) - $started).TotalMinutes -lt 10)
+if ((Get-Item $latest).LastWriteTime -lt $started) { throw 'the start-up rehearsal wrote no log' }
+Get-Content $latest
+PS
+)"
+  windows="$(printf '%s' "${windows//@NEWEST@/$newest}" | iconv -t UTF-16LE | base64 -w0)"
+  (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$windows" </dev/null 2>/dev/null) \
+    | tr -d '\r' || echo "WARN: the Windows step failed. The queue is not affected."
+fi
+
 printf '\nFINISHED at %s. Log: %s\n' "$(git rev-parse --short HEAD)" "$log"

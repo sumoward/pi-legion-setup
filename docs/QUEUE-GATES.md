@@ -78,6 +78,12 @@ arena likewise compares written approaches; it does not build them. Ad-hoc
 
 ## 7. Muse: verify structured handoffs on the Legion
 
+To update the Legion, run this in Ubuntu. It does the update steps below and stops at the first problem:
+
+```bash
+cd ~/code/pi-legion-setup && git fetch github main && git show github/main:wsl/update-legion.sh > /tmp/u.sh && bash /tmp/u.sh
+```
+
 Repo tests use local fixtures; the Legion and installed Pi remain unverified here.
 In Legion Ubuntu WSL as `sumow`, stop the queue timer and let any current
 supervisor job and structured stages finish. Do not start another poller by

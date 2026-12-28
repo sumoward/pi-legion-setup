@@ -25,7 +25,8 @@ The first line of every answer is one of:
   one-shot and remember nothing.
 - A lead that is working, blocked, or already serving a Dell request counts as
   unavailable, so the request falls back.
-- A lead on any provider other than `basalt` or `ollama` is never prompted.
+- A lead on any provider other than `basalt` or `ollama`, or whose model cannot
+  be verified, is never prompted.
 - Slash commands and `!` commands stay on the Dell. Images are refused.
   Esc does not cancel a request already sent.
 - The wait limit is 900 s (`PI_ASK_TIMEOUT` on the Legion).
@@ -35,15 +36,17 @@ The first line of every answer is one of:
 
 ## Install: Legion (WSL, user `sumow`)
 
-The Legion checkout has commits that are not on GitHub, so take only the one
-new file instead of switching branches.
+The Legion checkout has commits that are not on GitHub, so take only the two
+new files instead of switching branches.
 
 ```bash
 cd ~/code/pi-legion-setup
 git remote -v                      # find the GitHub remote; assumed `github` below
-ls wsl/pi_ask.py                   # expect "No such file"; stop if it exists
+ls wsl/pi_ask.py extensions/legion/pi-swarm-model.ts  # expect "No such file"; stop if either exists
 git fetch github devin/1798418428-dell-pi-swarm-routing
-git checkout FETCH_HEAD -- wsl/pi_ask.py
+git checkout FETCH_HEAD -- wsl/pi_ask.py extensions/legion/pi-swarm-model.ts
+mkdir -p ~/.pi/agent/extensions
+cp extensions/legion/pi-swarm-model.ts ~/.pi/agent/extensions/   # records each agent's live model
 
 herdr --version                    # tested with 0.9.5
 herdr integration install pi       # lets the script find the lead's session file
@@ -112,5 +115,6 @@ PI_LEGION_SSH=sumow@no-such-host pi -p 'Reply OK'
 
 ```bash
 rm ~/.pi/agent/extensions/pi-swarm-route.ts                     # Dell
-git -C ~/code/pi-legion-setup rm -f --quiet wsl/pi_ask.py       # Legion
+rm ~/.pi/agent/extensions/pi-swarm-model.ts                     # Legion
+git -C ~/code/pi-legion-setup rm -f --quiet wsl/pi_ask.py extensions/legion/pi-swarm-model.ts
 ```

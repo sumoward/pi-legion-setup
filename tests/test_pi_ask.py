@@ -82,7 +82,10 @@ class PiAskTest(unittest.TestCase):
     def ask(self, request="do the thing", **changes):
         state = {"log": str(self.home / "log"), "session": str(self.home / "session.jsonl"),
                  "panes": ["lead", "worker1"], "status": "idle", "accept": True,
-                 "reply": "swarm answer", "prompt_error": 0, "ollama_fails": False, **changes}
+                 "reply": "swarm answer", "prompt_error": 0, "ollama_fails": False, "provider": "basalt",
+                 **changes}
+        if state["provider"]:
+            (self.home / "session.jsonl.provider").write_text(state["provider"])
         (self.home / "state.json").write_text(json.dumps(state))
         env = {**os.environ, "HOME": str(self.home), "FAKE_STATE": str(self.home / "state.json"),
                "HERDR_BIN": str(self.home / "herdr"), "PI_BIN": str(self.home / "pi"),
@@ -135,15 +138,11 @@ class PiAskTest(unittest.TestCase):
         self.assert_fallback(self.ask(accept=False, prompt_error=1), "did not start the request")
 
     def test_non_local_lead_model_is_never_prompted(self):
-        (self.home / "session.jsonl").write_text(
-            json.dumps({"type": "model_change", "provider": "moonshot"}) + "\n")
-        self.assert_fallback(self.ask(), "non-local provider moonshot")
+        self.assert_fallback(self.ask(provider="moonshot"), "non-local provider moonshot")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
-    def test_new_lead_session_with_non_local_default_is_never_prompted(self):
-        (self.home / ".pi/agent").mkdir(parents=True)
-        (self.home / ".pi/agent/settings.json").write_text(json.dumps({"defaultProvider": "moonshot"}))
-        self.assert_fallback(self.ask(), "non-local provider moonshot")
+    def test_unverifiable_lead_model_is_never_prompted(self):
+        self.assert_fallback(self.ask(provider=None), "cannot verify the lead's model")
         self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
     def test_accepted_request_is_not_rerun_when_lead_gives_no_answer(self):

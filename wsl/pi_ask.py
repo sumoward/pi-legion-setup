@@ -61,13 +61,6 @@ def herdr(*args, timeout=30):
         raise RuntimeError(f"{type(exc).__name__}: {exc}"[:300]) from exc
 
 
-def default_provider():
-    try:
-        return json.loads((HOME / ".pi/agent/settings.json").read_text()).get("defaultProvider")
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
 def find_lead():
     """Return (lead pane id, worker labels) once the lead can accept a prompt."""
     try:
@@ -87,9 +80,12 @@ def find_lead():
         session = agent.get("agent_session") or {}
         if session.get("kind") != "path":
             raise RuntimeError("lead has no Pi session file; run `herdr integration install pi` and restart it")
-        provider = current_provider(session["value"]) or default_provider()
-        if provider and provider not in LOCAL_PROVIDERS:
-            raise RuntimeError(f"lead is on non-local provider {provider}")
+        try:
+            provider = Path(session["value"] + ".provider").read_text().strip()
+        except OSError:
+            raise RuntimeError("cannot verify the lead's model; install pi-swarm-model.ts and restart the lead")
+        if provider not in LOCAL_PROVIDERS:
+            raise RuntimeError(f"lead is on non-local provider {provider or 'unknown'}")
     except (RuntimeError, KeyError, TypeError) as exc:
         raise Unavailable(f"swarm dispatcher check failed ({exc})") from exc
     return panes["lead"], sorted(label for label in panes if label.startswith("worker"))
@@ -114,16 +110,6 @@ def entries(session):
             continue
         if isinstance(entry, dict):
             yield entry
-
-
-def current_provider(session):
-    provider = None
-    for entry in entries(session):
-        if entry.get("type") == "model_change":
-            provider = entry.get("provider")
-        elif (entry.get("message") or {}).get("role") == "assistant":
-            provider = entry["message"].get("provider", provider)
-    return provider
 
 
 def lead_turn(session, marker):

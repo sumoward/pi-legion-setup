@@ -179,13 +179,19 @@ def ask_swarm(request):
 
 
 def work_dir():
-    """The lead's checkout, so relative paths mean the same on both paths."""
+    """The lead's checkout, so relative paths mean the same on both paths.
+
+    A resumed session keeps its own directory, whatever the pane's is.
+    """
+    session_dir = pane_dir = None
     try:
         pane = swarm_panes()["lead"]
-        path = pane.get("foreground_cwd") or pane.get("cwd")
+        pane_dir = pane.get("foreground_cwd") or pane.get("cwd")
+        session = herdr("agent", "get", pane["pane_id"])["agent"]["agent_session"]["value"]
+        session_dir = next((e.get("cwd") for e in entries(session) if e.get("type") == "session"), None)
     except (RuntimeError, KeyError, TypeError):
-        path = None
-    return next((d for d in (path, REPO) if d and os.path.isdir(d)), HOME)
+        pass
+    return next((d for d in (session_dir, pane_dir, REPO) if d and os.path.isdir(d)), HOME)
 
 
 def ask_ollama(request):

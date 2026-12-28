@@ -134,7 +134,7 @@ class PiAskTest(unittest.TestCase):
     def test_basalt_unreachable_falls_back_without_touching_the_swarm(self):
         self.url = "http://127.0.0.1:1"
         self.assert_fallback(self.ask(), "Basalt health check failed")
-        self.assertEqual(self.ran("herdr", "agent"), [])
+        self.assertEqual(self.ran("herdr", "agent", "prompt"), [])
 
     def test_basalt_not_loaded_falls_back(self):
         Basalt.loaded = False
@@ -177,6 +177,14 @@ class PiAskTest(unittest.TestCase):
         checkout = self.home.resolve() / "checkout"
         checkout.mkdir()
         self.assert_fallback(self.ask(status="working", cwd=str(checkout)), "lead is working")
+        self.assertEqual((self.home / "log.cwd").read_text(), str(checkout))
+
+    def test_fallback_follows_the_resumed_session_directory(self):
+        checkout = self.home.resolve() / "other-project"
+        checkout.mkdir()
+        (self.home / "session.jsonl").write_text(
+            json.dumps({"type": "session", "cwd": str(checkout)}) + "\n")
+        self.assert_fallback(self.ask(status="working", cwd=str(self.home)), "lead is working")
         self.assertEqual((self.home / "log.cwd").read_text(), str(checkout))
 
     def test_fallback_without_herdr_works_in_the_repo(self):

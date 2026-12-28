@@ -288,8 +288,13 @@ class Queue:
                      "rootCause": root_cause.strip(), "fix": fix.strip(),
                      "guard": {"kind": guard_kind, "description": guard.strip()}}
             self.corrections.parent.mkdir(parents=True, exist_ok=True)
-            with self.corrections.open("a", encoding="utf-8") as ledger:
-                ledger.write(json.dumps(entry) + "\n")
+            with self.corrections.open("a+b") as ledger:
+                prefix = b""
+                if ledger.tell():
+                    ledger.seek(-1, os.SEEK_END)
+                    if ledger.read(1) != b"\n":
+                        prefix = b"\n"
+                ledger.write(prefix + json.dumps(entry).encode("utf-8") + b"\n")
                 ledger.flush()
                 os.fsync(ledger.fileno())
             self.report(key, "corrected", f"{guard_kind} guard: {guard.strip()}")

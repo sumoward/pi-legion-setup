@@ -74,6 +74,21 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(load_ledger(self.ledger)[0]["taskId"], "job-one")
 
+    def test_correct_appends_after_record_without_trailing_newline(self):
+        self.fail_job()
+        original = {"taskId": "earlier", "rootCause": "missing input", "fix": "validate input",
+                    "guard": {"kind": "check", "description": "reject missing input"}}
+        self.ledger.write_text(json.dumps(original), encoding="utf-8")
+
+        result = self.correct()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listed = self.run_supervisor("guards")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        entries = load_ledger(self.ledger)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0], original)
+        self.assertEqual(entries[1]["taskId"], "uncertain")
+
     def test_correct_without_a_failed_entry_records_no_failure_snapshot(self):
         result = self.correct("already-cleaned")
         self.assertEqual(result.returncode, 0, result.stderr)

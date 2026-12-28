@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import os
 
 # Written by execute() into claim evidence, so they survive stale-lease recovery.
 STEP_KEYS = ("decisions", "commands", "verification")
@@ -56,8 +57,12 @@ def append(path, key, task, attempt):
         "outcome": {name: attempt.get(name) for name in ("status", "reason", "detail", "exitCode")},
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as out:
-        out.write(json.dumps(record) + "\n")
+    with path.open("a+b") as out:
+        if out.tell():
+            out.seek(-1, os.SEEK_END)
+            if out.read(1) != b"\n":
+                out.write(b"\n")  # keep a partial write from swallowing this record
+        out.write((json.dumps(record) + "\n").encode())
 
 
 def latest(path, limit):

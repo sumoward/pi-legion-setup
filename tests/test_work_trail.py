@@ -100,6 +100,17 @@ class WorkTrailTest(SupervisorFixture, unittest.TestCase):
         with self.assertRaises(ValueError):
             work_trail.latest(path, 0)
 
+    def test_record_after_a_partial_write_is_kept(self):
+        path = self.root / "logs/work-trail.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"trunc')
+        for key in ("first", "second"):
+            self.submit(key)
+            self.command("once")
+        self.assertEqual([record["taskId"] for record, _ in work_trail.latest(path, 5)], ["first", "second"])
+        lines = path.read_text().split("\n")
+        self.assertEqual((lines[0], lines[-1], len(lines)), ('{"trunc', "", 4))
+
     def test_installer_file_list_is_enough_to_start_the_supervisor(self):
         launcher = (ROOT / "scripts/04-tmux-launcher.ps1").read_text(encoding="utf-8-sig")
         block = re.search(r"\$localFiles = @\((.*?)\)", launcher, re.S).group(1)

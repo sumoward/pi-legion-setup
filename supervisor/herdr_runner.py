@@ -142,6 +142,8 @@ class HerdrClient:
 
     def read_agent_output(self, label, pane):
         for argv in (("agent", "read", label), ("pane", "read", pane)):
+            if not argv[-1]:
+                continue
             try:
                 stdout = self._call(*argv, "--source", "recent")
             except HerdrUnavailableError:

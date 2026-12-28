@@ -21,7 +21,8 @@ def out(result): print(json.dumps({"result": result}))
 if args[:2] == ["workspace", "list"]:
     out({"workspaces": [{"workspace_id": "w1", "label": "pi-swarm"}]})
 elif args[:2] == ["pane", "list"]:
-    out({"panes": [{"workspace_id": "w1", "pane_id": "w1:" + l, "label": l} for l in state["panes"]]})
+    out({"panes": [{"workspace_id": "w1", "pane_id": "w1:" + l, "label": l, "cwd": state["cwd"]}
+                   for l in state["panes"]]})
 elif args[:2] == ["agent", "get"]:
     out({"agent": {"agent": "pi", "agent_status": state["status"],
                    "agent_session": {"kind": "path", "value": state["session"]}}})
@@ -49,6 +50,8 @@ import json, os, sys
 state = json.load(open(os.environ["FAKE_STATE"]))
 with open(state["log"], "a") as log:
     log.write(json.dumps(["pi", *sys.argv[1:], sys.stdin.read()]) + "\\n")
+with open(state["log"] + ".cwd", "w") as cwd:
+    cwd.write(os.getcwd())
 if state["ollama_fails"]:
     sys.exit("ollama down")
 print("ollama answer")
@@ -91,7 +94,7 @@ class PiAskTest(unittest.TestCase):
         state = {"log": str(self.home / "log"), "session": str(self.home / "session.jsonl"),
                  "panes": ["lead", "worker1"], "status": "idle", "accept": True,
                  "reply": "swarm answer", "prompt_error": 0, "ollama_fails": False, "provider": "basalt",
-                 "tool_call": False, "basalt_dies": False, **changes}
+                 "tool_call": False, "basalt_dies": False, "cwd": None, **changes}
         if state["basalt_dies"]:
             state["basalt_dies"] = f"{self.url}/die"
         if state["provider"]:
@@ -99,7 +102,7 @@ class PiAskTest(unittest.TestCase):
         (self.home / "state.json").write_text(json.dumps(state))
         env = {**os.environ, "HOME": str(self.home), "FAKE_STATE": str(self.home / "state.json"),
                "HERDR_BIN": str(self.home / "herdr"), "PI_BIN": str(self.home / "pi"),
-               "PI_BASALT_URL": self.url}
+               "PI_BASALT_URL": self.url, "PI_REPO": str(self.home / "repo")}
         proc = subprocess.run([sys.executable, str(SCRIPT)], input=request, env=env,
                               capture_output=True, text=True, timeout=30)
         log = self.home / "log"
@@ -131,7 +134,7 @@ class PiAskTest(unittest.TestCase):
     def test_basalt_unreachable_falls_back_without_touching_the_swarm(self):
         self.url = "http://127.0.0.1:1"
         self.assert_fallback(self.ask(), "Basalt health check failed")
-        self.assertEqual(self.ran("herdr"), [])
+        self.assertEqual(self.ran("herdr", "agent"), [])
 
     def test_basalt_not_loaded_falls_back(self):
         Basalt.loaded = False
@@ -169,6 +172,19 @@ class PiAskTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("NO ANSWER", out)
         self.assertEqual(self.ran("pi"), [])
+
+    def test_fallback_works_in_the_lead_checkout(self):
+        checkout = self.home.resolve() / "checkout"
+        checkout.mkdir()
+        self.assert_fallback(self.ask(status="working", cwd=str(checkout)), "lead is working")
+        self.assertEqual((self.home / "log.cwd").read_text(), str(checkout))
+
+    def test_fallback_without_herdr_works_in_the_repo(self):
+        repo = self.home.resolve() / "repo"
+        repo.mkdir()
+        self.url = "http://127.0.0.1:1"
+        self.assert_fallback(self.ask(panes=[]), "Basalt health check failed")
+        self.assertEqual((self.home / "log.cwd").read_text(), str(repo))
 
     def test_both_paths_failing_is_reported(self):
         code, out = self.ask(panes=[], ollama_fails=True)

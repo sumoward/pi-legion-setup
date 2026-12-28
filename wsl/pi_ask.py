@@ -19,6 +19,7 @@ import uuid
 HOME = Path.home()
 BASALT_URL = os.environ.get("PI_BASALT_URL", "http://127.0.0.1:8080")
 WORKSPACE = os.environ.get("PI_HERDR_WORKSPACE", "pi-swarm")
+REPO = os.environ.get("PI_REPO", str(HOME / "code/pi-legion-setup"))
 TIMEOUT = int(os.environ.get("PI_ASK_TIMEOUT", "900"))
 FALLBACK = ("ollama", "qwen3.5:9b")
 LOCAL_PROVIDERS = ("basalt", "ollama")
@@ -61,15 +62,20 @@ def herdr(*args, timeout=30):
         raise RuntimeError(f"{type(exc).__name__}: {exc}"[:300]) from exc
 
 
+def swarm_panes():
+    """Labelled panes of the swarm workspace."""
+    spaces = [w for w in herdr("workspace", "list")["workspaces"] if w.get("label") == WORKSPACE]
+    if not spaces:
+        raise RuntimeError(f"no {WORKSPACE} workspace")
+    space = max(spaces, key=lambda w: bool(w.get("focused")))["workspace_id"]
+    return {p["label"]: p for p in herdr("pane", "list")["panes"]
+            if p.get("workspace_id") == space and p.get("label")}
+
+
 def find_lead():
     """Return (lead pane id, worker labels, session file) once the lead can accept a prompt."""
     try:
-        spaces = [w for w in herdr("workspace", "list")["workspaces"] if w.get("label") == WORKSPACE]
-        if not spaces:
-            raise RuntimeError(f"no {WORKSPACE} workspace")
-        space = max(spaces, key=lambda w: bool(w.get("focused")))["workspace_id"]
-        panes = {p["label"]: p["pane_id"] for p in herdr("pane", "list")["panes"]
-                 if p.get("workspace_id") == space and p.get("label")}
+        panes = {label: pane["pane_id"] for label, pane in swarm_panes().items()}
         if "lead" not in panes:
             raise RuntimeError("no lead pane")
         agent = herdr("agent", "get", panes["lead"])["agent"]
@@ -172,13 +178,23 @@ def ask_swarm(request):
     raise Failed(f"the lead returned no answer ({detail})")
 
 
+def work_dir():
+    """The lead's checkout, so relative paths mean the same on both paths."""
+    try:
+        pane = swarm_panes()["lead"]
+        path = pane.get("foreground_cwd") or pane.get("cwd")
+    except (RuntimeError, KeyError, TypeError):
+        path = None
+    return next((d for d in (path, REPO) if d and os.path.isdir(d)), HOME)
+
+
 def ask_ollama(request):
     provider, model = FALLBACK
     try:
         proc = subprocess.run(
             [os.environ.get("PI_BIN", "pi"), "--print", "--no-session",
              "--provider", provider, "--model", model],
-            input=request, capture_output=True, text=True, timeout=TIMEOUT, cwd=HOME)
+            input=request, capture_output=True, text=True, timeout=TIMEOUT, cwd=work_dir())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Failed(f"{type(exc).__name__}: {exc}"[:300]) from exc
     if proc.returncode or not proc.stdout.strip():

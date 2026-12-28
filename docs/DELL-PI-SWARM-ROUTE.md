@@ -20,7 +20,9 @@ The first line of every answer is one of:
 
 ## Behaviour to know
 
-- Tools (files, shell) run **on the Legion**, not on the Dell.
+- Tools (files, shell) run **on the Legion**, not on the Dell. The fallback
+  starts in the lead's directory, or `~/code/pi-legion-setup` (`PI_REPO`) if
+  Herdr cannot say.
 - The lead keeps its conversation between requests. Fallback answers are
   one-shot and remember nothing.
 - A lead that is working, blocked, or already serving a Dell request counts as

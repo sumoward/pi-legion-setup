@@ -18,8 +18,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from supervisor import work_trail
-from supervisor.herdr_runner import (JOB_ROLES, HerdrClient, HerdrUnavailableError, agent_label,
-                                     role_prompt)
+from supervisor.herdr_runner import (JOB_ROLES, VERDICT_ROLES, HerdrClient, HerdrUnavailableError,
+                                     agent_label, parse_verdict, role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
 from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
 from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
@@ -28,7 +28,7 @@ from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
 HOME = Path.home()
 PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
-HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
+HELD, VERIFY_FAILED, VERDICT_FAILED, VERDICT_MISSING, TRANSIENT, ROLE_STOPPED = 69, 65, 66, 67, 75, 76
 HERDR_PROMPT_CANCELLED = object()
 MAX_ATTEMPTS = 3
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
@@ -794,6 +794,13 @@ class Queue:
                     return cancelled_result if rc is None else rc
                 cancelled_result = HERDR_PROMPT_CANCELLED
                 reports[role] = output
+            verdicts = {role: parse_verdict(reports.get(role, "")) for role in VERDICT_ROLES}
+            evidence["roleVerdicts"] = verdicts
+            self.save_evidence(key, token, evidence)
+            if "fail" in verdicts.values():
+                return VERDICT_FAILED
+            if any(verdict != "pass" for verdict in verdicts.values()):
+                return VERDICT_MISSING
             return 0
         finally:
             try:
@@ -914,7 +921,22 @@ class Queue:
         if rc is None:
             return "cancelled", "cancelled", "", None
         if rc == 0:
+            verdicts = evidence.get("roleVerdicts")
+            if isinstance(verdicts, dict) and all(verdicts.get(role) == "pass" for role in VERDICT_ROLES):
+                return "done", "success", "tester and judge passed", 0
             return "done", "success", "build handoff only; independent review and tests still required", 0
+        if rc == VERDICT_FAILED and evidence.get("executionMode") == "herdr":
+            verdicts = evidence.get("roleVerdicts", {})
+            summary = ", ".join(f"{role}={verdicts.get(role, 'missing')}" for role in VERDICT_ROLES)
+            work_trail.decided(evidence, "failing the job", "marking it done",
+                               f"role verdicts did not pass ({summary})")
+            return "failed", "role_verdict_failed", f"role verdict failed ({summary}); see log", rc
+        if rc == VERDICT_MISSING and evidence.get("executionMode") == "herdr":
+            verdicts = evidence.get("roleVerdicts", {})
+            summary = ", ".join(f"{role}={verdicts.get(role, 'missing')}" for role in VERDICT_ROLES)
+            work_trail.decided(evidence, "failing the job", "marking it done",
+                               f"missing or unparseable role verdict ({summary})")
+            return "failed", "role_verdict_missing", f"missing or unparseable role verdict ({summary}); see log", rc
         if rc == BACKEND_OVERLOADED:
             tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:

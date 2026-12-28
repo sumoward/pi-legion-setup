@@ -741,22 +741,29 @@ class Queue:
             evidence.update(provider="", model="")  # no model has been prompted yet
             return True
 
+        def stop_startup(rc):
+            evidence.update(pane_evidence(list(tab.panes)[-1]))
+            cause = "the job was cancelled" if rc is None else "the job deadline passed"
+            work_trail.decided(evidence, "visible Herdr panes", "the headless runner",
+                               f"Herdr was available; {cause} during pane startup, before any prompt")
+            return rc
+
         try:
             # Every agent is ready before the first prompt, so a Herdr failure can still fall back.
             for role, anchor, direction, read_only, _ in JOB_ROLES:
                 # "job-" keeps these apart from the interactive wall's "lead" and "worker*" labels.
                 if out_of_time():
-                    return 124
+                    return stop_startup(124)
                 if anchor:
                     tab.add_role_pane(client, role, worktree, pane_env(role), anchor, direction, f"job-{role}")
                 if self.save_evidence(key, token, evidence | pane_evidence(role)):
-                    return None
+                    return stop_startup(None)
                 if not anchor:
                     client.rename_pane(tab.panes[role], f"job-{role}")
                 argv = runner + ["--lead-strict"] if read_only else runner
                 label = agent_label(key, role)
                 if cancelled() or not client.start_agent(label, tab.panes[role], argv, cancelled, deadline):
-                    return None if cancelled() or not out_of_time() else 124
+                    return stop_startup(None if cancelled() or not out_of_time() else 124)
                 tab.agents[role] = label
 
             reports = {}

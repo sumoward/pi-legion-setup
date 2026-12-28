@@ -207,6 +207,10 @@ if mode == "--check":"""))
         self.assertEqual(len([c for c in calls if c[:2] == ["pane", "run"]]), 1)
         self.assertFalse(any(c[:2] in (["pane", "split"], ["agent", "prompt"]) for c in calls))
         self.assertEqual(calls[-1], ["pane", "close", "w3:p9"])
+        self.assertEqual((result["executionMode"], result["herdrPane"]), ("herdr", "w3:p9"))
+        morning = self.command("morning").stdout
+        self.assertIn("chose visible Herdr panes, not the headless runner: Herdr was available; "
+                      "the job deadline passed during pane startup, before any prompt", morning)
 
     def test_long_task_ids_keep_distinct_valid_agent_labels(self):
         labels = [agent_label(key, role[0]) for key in ("a" * 40, "a" * 39 + "b", "1-numeric")
@@ -297,6 +301,9 @@ if mode == "--check":"""))
         row = json.loads(self.run_ledger.read_text())
         self.assertEqual((row["status"], row["provider"], row["model"], row["costUsd"]),
                          ("cancelled", "", "", None))
+        record = json.loads((self.root / "logs/work-trail.jsonl").read_text())
+        self.assertEqual(record["evidence"]["herdrPanes"], {"lead": "w3:p9"})
+        self.assertIn("cancelled during pane startup", record["decisions"][-1]["why"])
         self.assertFalse(any(call[:2] == ["agent", "prompt"] for call in self.herdr_calls()))
 
     def test_prompt_failure_never_replays_headless(self):

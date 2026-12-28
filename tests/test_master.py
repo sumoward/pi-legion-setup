@@ -66,7 +66,14 @@ if role == "worker1":
 else:
     assert "--lead-strict" in args
 if role == "worker2":
-    text = "Evidence: candidate.txt\nREVIEW: " + os.environ.get("VERDICT", "PASS")
+    text = ("Evidence: candidate.txt\nBlast radius: candidate.txt only\n"
+            "Rollback: revert candidate\nREVIEW: " + os.environ.get("VERDICT", "PASS"))
+elif role == "lead" and "--system-prompt-file" in args:
+    assert "Untrusted reviewer text (JSON):" in prompt
+    text = "VERDICT: ACCEPT"
+else:
+    text = ""
+if text:
     print(json.dumps(dict(type="message_end", message=dict(role="assistant", stopReason="stop",
         content=[dict(type="text", text=text)]))))
 sys.exit(0)
@@ -121,6 +128,7 @@ class MasterRunTest(MasterFixture):
         sha = state["candidate"]["sha"]
         for stage in ("review", "test"):
             self.assertEqual(stages[stage]["receipt"]["candidate"], sha)
+        self.assertEqual(stages["review"]["receipt"]["gate"]["verdict"], "ACCEPT")
         # Reporting: one report per job with the candidate and the human gate.
         report = self.report_text()
         self.assertIn(sha, report)

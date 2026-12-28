@@ -75,6 +75,7 @@ systemctl --user stop pi-supervisor.timer
 systemctl --user is-active pi-supervisor.service  # wait for inactive before continuing
 git fetch github main && git merge --ff-only github/main
 git rev-parse HEAD  # confirm the approved merge is present
+install -Dm 0644 wsl/pi_build_gate.py ~/.local/share/pi-swarm/wsl/pi_build_gate.py
 install -Dm 0644 wsl/pi_handoff.py ~/.local/share/pi-swarm/wsl/pi_handoff.py
 if [[ ! -L ~/pi-swarm.sh ]]; then
   install -m 0755 wsl/pi-swarm.sh ~/pi-swarm.sh

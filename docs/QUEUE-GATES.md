@@ -5,8 +5,13 @@
 ### (a) Simplicity Gate
 Every artifact must pass "could this be simpler?" with 10-line AGENTS.md style rules: simple, delete over add.
 
-### (b) Cross-Lab Gate
-Worker2 (independent pane) reviews the diff, quotes evidence, reports pass/fail before merging.
+### (b) Cross-Lab Gate (review gate after build)
+Worker2 (independent pane) reviews the frozen candidate after build. The review must
+cite `EVIDENCE:` lines, state a `BLAST-RADIUS:` and a `ROLLBACK:`, and end with
+`REVIEW: PASS`. An independent adversarial judge (separate lead-role invocation)
+then challenges the review and ends with `VERDICT: ACCEPT` or `VERDICT: REJECT`;
+only ACCEPT mints the review receipt. Every verdict and any dissent appends to
+`improvement-backlog.jsonl` beside the job state file (`wsl/pi_handoff.py`).
 
 ### (c) Test Gate
 Shell pane runs real test command; exit code 0 required; output must be pasted in commit message or PR.
@@ -19,7 +24,7 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 | Gate     | Writes                          | Verifies                      | Evidence to Unblock          |
 |----------|---------------------------------|-------------------------------|------------------------------|
 | Simplicity   | Author writes artifact          | Self-check + AGENTS.md rules  | Diff shows minimal changes   |
-| Cross-lab    | Worker2 reviews diff            | Quotes evidence, pass/fail    | Review comment with quote    |
+| Cross-lab    | Worker2 reviews diff            | Evidence, blast radius, rollback; judge verdict | Review gate receipt + backlog entry |
 | Test         | Shell runs test command         | Exit code 0, output captured  | Terminal paste in PR body    |
 | Human        | Workers prepare merge request   | Brian signs off               | Approval note in thread      |
 

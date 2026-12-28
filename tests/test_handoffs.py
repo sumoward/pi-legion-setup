@@ -45,6 +45,9 @@ if mode == "--test-only":
 role = args[1]
 prompt = sys.stdin.read()
 assert "Task specification:\nFixture\n\nStage assignment:\n" in prompt
+def message(text):
+    print(json.dumps(dict(type="message_end", message=dict(role="assistant", stopReason="stop",
+        content=[dict(type="text", text=text)]))))
 if role == "worker1":
     assert "--lead-strict" not in args
     pathlib.Path("candidate.txt").write_text("expected\n")
@@ -54,9 +57,15 @@ if role == "worker2":
     assert pathlib.Path("candidate.txt").read_text() == "expected\n"
     while os.environ.get("WAIT") and not pathlib.Path(os.environ["WAIT"]).exists():
         time.sleep(.02)
-    text = "Evidence: candidate.txt\nREVIEW: " + os.environ.get("VERDICT", "PASS")
-    print(json.dumps(dict(type="message_end", message=dict(role="assistant", stopReason="stop",
-        content=[dict(type="text", text=text)]))))
+    fields = os.environ.get("REVIEW_FIELDS", "full")
+    text = "" if fields == "bare" else "Evidence: candidate.txt"
+    if fields == "full":
+        text += "\nBlast radius: candidate.txt only\nRollback: git revert"
+    message(text + "\nREVIEW: " + os.environ.get("VERDICT", "PASS"))
+elif role == "lead" and "Adversarial review interrogation" in prompt:
+    text = "DISSENT: evidence was not independently re-run\n" if os.environ.get("JUDGE_DISSENT") else ""
+    verdict = os.environ.get("JUDGE_VERDICT", "ACCEPT")
+    message(text + ("" if verdict == "none" else "VERDICT: " + verdict))
 sys.exit(int(os.environ.get("STOP", "0")))
 """)
         self.git(self.repo, "init", "-b", "main")
@@ -85,6 +94,10 @@ sys.exit(int(os.environ.get("STOP", "0")))
 
     def state(self):
         return json.loads(self.state_path.read_text())
+
+    def backlog(self):
+        path = self.code / ".swarm" / "improvement-backlog.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def freeze(self):
         self.ok("delegate", "lead", "Plan")
@@ -119,6 +132,58 @@ sys.exit(int(os.environ.get("STOP", "0")))
         self.assertTrue(all("invalidatedAt" in records[s]["receipt"] for s in ("review", "test")))
         self.ok("job-revise", "job")
         self.assertEqual(self.state()["revision"], 2)
+
+    def test_review_gate_requires_evidence_blast_radius_and_rollback(self):
+        self.freeze()
+        self.refused("delegate", "worker2", "Review", REVIEW_FIELDS="partial", contains="review gate")
+        record = self.state()["handoffs"]["1"]["review"]
+        self.assertEqual(record["status"], "stopped")
+        self.assertNotIn("receipt", record)
+        self.assertEqual(self.state()["status"], "blocked")
+        self.ok("job-revise", "job")
+        self.ok("delegate", "lead", "Plan")
+        self.ok("delegate", "worker1", "Build")
+        self.git(self.wt, "commit", "--allow-empty", "-m", "candidate revision 2")
+        self.ok("job-freeze", "job")
+        self.refused("delegate", "worker2", "Review", REVIEW_FIELDS="bare", contains="review gate")
+        entries = self.backlog()
+        self.assertEqual(len(entries), 2)
+        entry = entries[-1]
+        self.assertEqual((entry["revision"], entry["review"], entry["verdict"]), (2, "stopped", None))
+        self.assertEqual((entry["evidence"], entry["blastRadius"], entry["rollback"]), ([], "", ""))
+        self.assertEqual(entry["reason"], "independent review did not pass the review gate")
+
+    def test_adversarial_interrogation_reject_blocks_receipt_and_records_dissent(self):
+        self.freeze()
+        self.refused("delegate", "worker2", "Review", JUDGE_VERDICT="REJECT", JUDGE_DISSENT="1",
+                     contains="adversarial interrogation returned REJECT")
+        record = self.state()["handoffs"]["1"]["review"]
+        self.assertEqual(record["status"], "stopped")
+        self.assertNotIn("receipt", record)
+        entry = self.backlog()[-1]
+        self.assertEqual((entry["review"], entry["verdict"]), ("stopped", "REJECT"))
+        self.assertEqual(entry["dissent"], ["evidence was not independently re-run"])
+        self.assertEqual(entry["reason"], "adversarial interrogation returned REJECT")
+
+    def test_judge_without_verdict_fails_the_gate(self):
+        self.freeze()
+        self.refused("delegate", "worker2", "Review", JUDGE_VERDICT="none", contains="no verdict")
+        self.assertNotIn("receipt", self.state()["handoffs"]["1"]["review"])
+        self.assertIsNone(self.backlog()[-1]["verdict"])
+
+    def test_passing_review_records_gate_receipt_and_backlog_verdict(self):
+        sha = self.freeze()
+        self.ok("delegate", "worker2", "Review", JUDGE_DISSENT="1")
+        gate = self.state()["handoffs"]["1"]["review"]["receipt"]["gate"]
+        self.assertEqual(gate, {"evidence": ["candidate.txt"], "blastRadius": "candidate.txt only",
+                                "rollback": "git revert", "verdict": "ACCEPT",
+                                "dissent": ["evidence was not independently re-run"]})
+        entry = self.backlog()[-1]
+        self.assertEqual((entry["task"], entry["revision"], entry["candidate"]), ("job", 1, sha))
+        self.assertEqual((entry["review"], entry["verdict"]), ("passed", "ACCEPT"))
+        self.assertEqual(entry["evidence"], ["candidate.txt"])
+        self.assertEqual((entry["blastRadius"], entry["rollback"]), ("candidate.txt only", "git revert"))
+        self.assertEqual(entry["dissent"], ["evidence was not independently re-run"])
 
     def test_failed_real_test_and_role_stop_never_mint_receipts(self):
         self.refused("delegate", "lead", "Plan", STOP="76", contains="hand off")

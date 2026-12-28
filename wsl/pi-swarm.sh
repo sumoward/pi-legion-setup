@@ -168,6 +168,9 @@ Usage:
 
   ~/pi-swarm.sh delegate <lead|worker1|worker2|worker3|shell> "<subtask or JSON test argv>" [task-id]
       Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
+      Review gate: worker2 must cite EVIDENCE, BLAST-RADIUS and ROLLBACK and pass;
+      an adversarial judge (lead) then returns VERDICT: ACCEPT/REJECT. Verdicts and
+      dissent append to improvement-backlog.jsonl beside the job state file.
 
   ~/pi-swarm.sh job-freeze [task-id]
       Pin worker1's committed candidate and its base before review and tests.

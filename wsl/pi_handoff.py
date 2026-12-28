@@ -17,6 +17,12 @@ import tempfile
 
 OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell"}
 REVIEW_PASS = "REVIEW: PASS"
+# The review gate: worker2 reviews the frozen candidate, then an independent
+# judge (a separate lead-role invocation) interrogates that review adversarially.
+JUDGE_ROLE = "lead"
+VERDICT_PASS, VERDICT_FAIL = "ACCEPT", "REJECT"
+# Review verdicts and dissent are appended here, next to the job state file.
+BACKLOG = "improvement-backlog.jsonl"
 
 
 class TaskState(str, Enum):
@@ -280,7 +286,7 @@ class Job:
             state["status"] = "running"
             state["workers"][owner].update(status="busy", updated_at=now())
             self.save(state)
-        rc, reason = 1, "stage error; inspect log"
+        rc, reason, gate = 1, "stage error; inspect log", None
         try:
             with log.open("x") as out:
                 if stage == "build":
@@ -299,18 +305,32 @@ class Job:
                         try:
                             prompt = f"Plan only. Give a concise implementation and test handoff.\n{instructions}"
                             if stage == "review":
-                                prompt = (f"Independently review {pinned['base']}..{sha}. Cite findings and evidence. "
-                                          f"End with {REVIEW_PASS} on its own line only if acceptable; otherwise "
-                                          f"end with REVIEW: FAIL.\n{instructions}")
+                                prompt = (f"Independently review {pinned['base']}..{sha}. Cite findings and "
+                                          f"evidence. End your final message with one EVIDENCE: line per cited "
+                                          f"artifact or command, a BLAST-RADIUS: line, a ROLLBACK: line, then "
+                                          f"{REVIEW_PASS} on its own line only if acceptable; otherwise end "
+                                          f"with REVIEW: FAIL.\n{instructions}")
                             rc = self.run(runner, profile, stage, tree, out, prompt, test_argv, lease=lease)
+                            if stage == "review" and rc == 0:
+                                gate = review_gate(log)
+                                if gate is None:
+                                    rc, reason = 1, "independent review did not pass the review gate"
+                                else:
+                                    rc = self.run(runner, profile, stage, tree, out,
+                                                  judge_prompt(instructions, sha, final_message(log)),
+                                                  None, lease=lease, role=JUDGE_ROLE)
+                                    verdict, dissent = judge_verdict(log)
+                                    gate.update(verdict=verdict, dissent=dissent)
+                                    if rc == 0 and verdict != VERDICT_PASS:
+                                        rc = 1
+                                        reason = (f"adversarial interrogation returned {verdict}"
+                                                  if verdict else "adversarial interrogation returned no verdict")
                             if stage == "test" and (git(tree, "rev-parse", "HEAD") != sha or
                                                    git(tree, "status", "--porcelain", "-uno")):
                                 rc, reason = 1, "test modified the candidate"
                         finally:
                             git(self.repo, "worktree", "remove", "--force", str(tree))
-            if stage == "review" and rc == 0 and not review_passed(log):
-                rc, reason = 1, "independent review did not pass"
-            elif rc == 76:
+            if rc == 76:
                 reason = "role limit or no progress; hand off to operator"
             elif stage == "test" and rc == 65:
                 reason = "test command failed"
@@ -335,8 +355,12 @@ class Job:
                 if pinned and rc == 0:
                     record["receipt"] = dict(candidate=pinned["sha"], owner=owner,
                                              logFile=str(log), exitCode=0)
+                    if stage == "review":
+                        record["receipt"]["gate"] = gate
                     if stage == "test":
                         record["receipt"]["argv"] = test_argv
+                if stage == "review":
+                    self.backlog(current, record, pinned, gate, reason)
                 if rc:
                     current["status"] = "blocked"
                 current["workers"][owner].update(status=record["status"], updated_at=now())
@@ -344,13 +368,25 @@ class Job:
         print(f"{stage}: {reason}; log: {log}")
         return rc
 
+    def backlog(self, state, record, pinned, gate, reason):
+        """Append the review verdict and any dissent to the improvement backlog."""
+        gate = gate or {}
+        entry = {"ts": now(), "task": state["id"], "revision": state["revision"],
+                 "candidate": pinned["sha"] if pinned else None,
+                 "review": record["status"], "verdict": gate.get("verdict"),
+                 "dissent": gate.get("dissent", []), "evidence": gate.get("evidence", []),
+                 "blastRadius": gate.get("blastRadius", ""), "rollback": gate.get("rollback", ""),
+                 "reason": reason}
+        with (self.path.parent / BACKLOG).open("a", encoding="utf-8") as out:
+            out.write(json.dumps(entry) + "\n")
+
     @staticmethod
-    def run(runner, profile, stage, tree, out, prompt, test_argv=None, *, lease):
+    def run(runner, profile, stage, tree, out, prompt, test_argv=None, *, lease, role=None):
         argv = [sys.executable, runner, profile.removeprefix("local/")]
         if stage == "test":
             argv += ["--test-only", json.dumps(test_argv)]
         else:
-            argv += ["--headless", "--role-limit", OWNERS[stage]]
+            argv += ["--headless", "--role-limit", role or OWNERS[stage]]
             if stage != "build":
                 argv += ["--lead-strict"]
         with subprocess.Popen(argv, cwd=tree, stdin=subprocess.PIPE, stdout=out, stderr=out,
@@ -416,7 +452,8 @@ class Job:
         print(f"Merged approved candidate {sha} as {merged}.")
 
 
-def review_passed(log):
+def final_message(log):
+    """The last assistant message in a stage log, or "" if none passed."""
     last = ""
     for line in log.read_text(errors="replace").splitlines():
         try:
@@ -431,7 +468,50 @@ def review_passed(log):
             last = "\n".join(item["text"] for item in content if isinstance(item, dict)
                              and item.get("type") == "text" and isinstance(item.get("text"), str)).strip() \
                 if isinstance(content, list) else ""
-    return bool(last and last.splitlines()[-1] == REVIEW_PASS)
+    return last
+
+
+def review_gate(log):
+    """Evidence, blast radius and rollback from the reviewer's final message, or None."""
+    last = final_message(log)
+    if not last or last.splitlines()[-1].strip() != REVIEW_PASS:
+        return None
+    evidence, blast, rollback = [], "", ""
+    for line in last.splitlines():
+        key, _, value = line.strip().partition(":")
+        value = value.strip()
+        if key.lower() == "evidence" and value:
+            evidence.append(value)
+        elif key.lower() in ("blast-radius", "blast radius") and value:
+            blast = value
+        elif key.lower() == "rollback" and value:
+            rollback = value
+    if not (evidence and blast and rollback):
+        return None
+    return {"evidence": evidence, "blastRadius": blast, "rollback": rollback}
+
+
+def judge_prompt(instructions, sha, review):
+    return (f"Adversarial review interrogation. Challenge the review; do not trust it. "
+            f"List disagreements as lines starting with DISSENT:. End with VERDICT: {VERDICT_PASS} "
+            f"on its own line only if the review is evidence-backed, otherwise end with "
+            f"VERDICT: {VERDICT_FAIL}.\n{instructions}\nCandidate: {sha}\nReviewer findings:\n{review}\n")
+
+
+def judge_verdict(log):
+    """The interrogator's verdict and dissent lines from the stage log."""
+    last = final_message(log)
+    verdict, dissent = None, []
+    for line in last.splitlines():
+        line = line.strip()
+        if line.lower().startswith("dissent:"):
+            dissent.append(line.partition(":")[2].strip())
+    if last:
+        final = last.splitlines()[-1].strip()
+        for value in (VERDICT_PASS, VERDICT_FAIL):
+            if final == f"VERDICT: {value}":
+                verdict = value
+    return verdict, dissent
 
 
 def main():

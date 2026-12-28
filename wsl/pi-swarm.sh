@@ -163,11 +163,12 @@ Usage:
   ~/pi-swarm.sh start [repo-path] [task-id]
       Start (or attach to) the 'pi' tmux session (lead + 3 workers + shell wall + ops) if absent.
 
-  ~/pi-swarm.sh job-init [--fresh] <repo-path> <task-id> free 0 "<purpose>"
+  ~/pi-swarm.sh job-init [--fresh] [--build-gate] <repo-path> <task-id> free 0 "<purpose>"
       Initialize structured local work with one writer (worker1).
 
-  ~/pi-swarm.sh delegate <lead|worker1|worker2|worker3|shell> "<subtask or JSON test argv>" [task-id]
+  ~/pi-swarm.sh delegate <lead|architect|arena|worker1|worker2|shell> "<subtask or JSON payload>" [task-id]
       Run a bounded stage. Lead plans, worker1 builds, worker2 reviews, shell tests.
+      With --build-gate, run architect and arena (JSON approaches) before worker1.
 
   ~/pi-swarm.sh job-freeze [task-id]
       Pin worker1's committed candidate and its base before review and tests.
@@ -327,6 +328,7 @@ write_state_json() {
   local m_lead="${13:-$LEAD_MODEL}"
   local m_w1="${14:-$WORKER1_MODEL}"
   local m_w2="${15:-$WORKER2_MODEL}"
+  local build_gate="${16:-}"
   local now
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -352,6 +354,7 @@ write_state_json() {
     --argjson cost "$cost" \
     --arg purpose "$purpose" \
     --arg now "$now" \
+    --arg build_gate "$build_gate" \
     '{
       version: 3,
       id: $id,
@@ -386,7 +389,7 @@ write_state_json() {
       failover_log: [],
       created_at: $now,
       updated_at: $now
-    }' > "$tmp_file"
+    } + (if $build_gate == "1" then {buildGate: true} else {} end)' > "$tmp_file"
   mv "$tmp_file" "$state_file"
   chmod 644 "$state_file"
   printf '%s\n' "$task_id" > "$SWARM_DIR/ACTIVE"
@@ -738,11 +741,16 @@ case "$cmd" in
     [[ -z "${PI_ROLE:-}" ]] || { echo "Job initialization is operator-only." >&2; exit 4; }
     shift
     fresh_flag=""
+    build_gate=""
     positional=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --fresh)
           fresh_flag="--fresh"
+          shift
+          ;;
+        --build-gate)
+          build_gate="1"
           shift
           ;;
         *)
@@ -813,7 +821,7 @@ case "$cmd" in
     echo "[WORKTREE] worker1=$wt1 (pi/${task_id}-worker1)"
 
     # 3. Write revisioned task state and ACTIVE pointer
-    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "" "$wt1" "" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2"
+    write_state_json "$task_id" "$repo" "pi/${task_id}-worker1" "" "$wt1" "" "$ckpt" "planning" "0" "$purpose" "$mode" "$budget" "$local_lead" "$local_w1" "$local_w2" "$build_gate"
     echo "[STATE] $SWARM_DIR/${task_id}.json"
     ;;
 
@@ -824,6 +832,8 @@ case "$cmd" in
   delegate)
     case "${2:-}" in
       lead) stage=plan ;;
+      architect) stage=architect ;;
+      arena) stage=arena ;;
       worker1) stage=build ;;
       worker2) stage=review ;;
       shell) stage=test ;;

@@ -14,9 +14,22 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from .pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
+                                final_assistant_text, validate_approaches)
+else:
+    from pi_build_gate import (arena_prompt, arena_verdict, architect_prompt, design_from_log,
+                               final_assistant_text, validate_approaches)
 
-OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell"}
+
+OWNERS = {"plan": "lead", "build": "worker1", "review": "worker2", "test": "shell",
+          "architect": "lead", "arena": "worker2"}
 REVIEW_PASS = "REVIEW: PASS"
+# Stage prerequisites; a build-gated job additionally gates build behind the arena.
+ORDER = {"architect": "plan", "arena": "architect", "build": "plan",
+         "review": "build", "test": "build"}
+GATED_ORDER = {"architect": "plan", "arena": "architect", "build": "arena",
+               "review": "build", "test": "build"}
 
 
 class TaskState(str, Enum):
@@ -254,17 +267,29 @@ class Job:
         self.save(state)
         print("Legacy job migrated; run planning, build, review and tests under the new revision.")
 
-    def stage(self, stage, summary, runner, logs, test_argv, lease):
+    def stage(self, stage, summary, runner, logs, test_argv, lease, payload=None):
         if os.environ.get("PI_ROLE"):
             raise ValueError("stage dispatch is operator-only")
         owner = OWNERS[stage]
+        approaches = design = verdict = None
         with self.locked() as state:
             stages = self.current(state)
             if state["status"] in ("blocked", "done", "merged") or stage in stages:
                 raise ValueError("blocked or duplicate stage; inspect the handoff and revise if needed")
-            previous = {"build": "plan", "review": "build", "test": "build"}.get(stage)
-            if previous and stages.get(previous, {}).get("status") != "passed":
-                raise ValueError(f"{previous} must complete first")
+            order = GATED_ORDER if state.get("buildGate") else ORDER
+            prerequisites = []
+            previous = order.get(stage)
+            while previous:
+                prerequisites.append(previous)
+                previous = order.get(previous)
+            for prerequisite in reversed(prerequisites):
+                if stages.get(prerequisite, {}).get("status") != "passed":
+                    raise ValueError(f"{prerequisite} must complete first")
+            if stage == "arena":
+                approaches = validate_approaches(payload)
+                design = stages.get("architect", {}).get("design")
+                if not design:
+                    raise ValueError("arena requires a stated architect design")
             pinned = self.candidate(state) if stage in ("review", "test") else None
             revision = state["revision"]
             profile = state["roles"][owner if stage != "test" else "worker1"]
@@ -285,6 +310,19 @@ class Job:
             with log.open("x") as out:
                 if stage == "build":
                     tree = state["worktrees"]["worker1"]
+                    if state.get("buildGate"):
+                        gate = stages.get("architect", {}).get("design") or {}
+                        arena = stages.get("arena", {})
+                        winner = (arena.get("verdict") or {}).get("winner", "")
+                        winner_summary = next((approach["summary"] for approach in arena.get("approaches") or []
+                                               if approach["name"] == winner), "")
+                        instructions += (
+                            f"\n\nArchitect boundaries: {'; '.join(gate.get('boundaries', []))}"
+                            f"\nArchitect interfaces: {'; '.join(gate.get('interfaces', []))}"
+                            f"\nFailure modes to guard: {'; '.join(gate.get('failureModes', []))}"
+                            f"\nArena winner to implement: {winner}")
+                        if winner_summary:
+                            instructions += f" ({winner_summary})"
                     prompt = ("Implement and test in /workspace only. Leave changes for the operator to commit. "
                               f"Never access secrets, push, merge or publish.\n{instructions}")
                     rc = self.run(runner, profile, stage, tree, out, prompt, lease=lease)
@@ -302,19 +340,33 @@ class Job:
                                 prompt = (f"Independently review {pinned['base']}..{sha}. Cite findings and evidence. "
                                           f"End with {REVIEW_PASS} on its own line only if acceptable; otherwise "
                                           f"end with REVIEW: FAIL.\n{instructions}")
+                            elif stage == "architect":
+                                prompt = architect_prompt(instructions)
+                            elif stage == "arena":
+                                prompt = arena_prompt(instructions, design, approaches)
                             rc = self.run(runner, profile, stage, tree, out, prompt, test_argv, lease=lease)
                             if stage == "test" and (git(tree, "rev-parse", "HEAD") != sha or
                                                    git(tree, "status", "--porcelain", "-uno")):
                                 rc, reason = 1, "test modified the candidate"
                         finally:
                             git(self.repo, "worktree", "remove", "--force", str(tree))
-            if stage == "review" and rc == 0 and not review_passed(log):
+            if stage == "architect" and rc == 0:
+                design = design_from_log(log)
+                if design is None:
+                    rc, reason = 1, "architect did not state a valid single-line design"
+            elif stage == "arena" and rc == 0:
+                try:
+                    verdict = arena_verdict(final_assistant_text(log),
+                                            [approach["name"] for approach in approaches])
+                except ValueError as exc:
+                    rc, reason = 1, f"arena verdict invalid: {exc}"
+            elif stage == "review" and rc == 0 and not review_passed(log):
                 rc, reason = 1, "independent review did not pass"
             elif rc == 76:
                 reason = "role limit or no progress; hand off to operator"
             elif stage == "test" and rc == 65:
                 reason = "test command failed"
-            elif rc == 0:
+            if rc == 0:
                 reason = "completed"
         except BaseException:
             rc, reason = 1, "stage interrupted or failed before validation; inspect log"
@@ -332,6 +384,11 @@ class Job:
                         rc, reason = 1, str(exc)
                 complete(record, revision, owner, "passed" if rc == 0 else "stopped",
                          reason=reason, exitCode=rc)
+                if rc == 0 and stage == "architect":
+                    record["design"] = design
+                if rc == 0 and stage == "arena":
+                    record["verdict"] = verdict
+                    record["approaches"] = approaches
                 if pinned and rc == 0:
                     record["receipt"] = dict(candidate=pinned["sha"], owner=owner,
                                              logFile=str(log), exitCode=0)
@@ -417,20 +474,7 @@ class Job:
 
 
 def review_passed(log):
-    last = ""
-    for line in log.read_text(errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or event.get("type") != "message_end":
-            continue
-        message = event.get("message", {})
-        if isinstance(message, dict) and message.get("role") == "assistant" and message.get("stopReason") == "stop":
-            content = message.get("content")
-            last = "\n".join(item["text"] for item in content if isinstance(item, dict)
-                             and item.get("type") == "text" and isinstance(item.get("text"), str)).strip() \
-                if isinstance(content, list) else ""
+    last = final_assistant_text(log)
     return bool(last and last.splitlines()[-1] == REVIEW_PASS)
 
 
@@ -447,14 +491,20 @@ def main():
     try:
         job = Job(args.state)
         if args.action in OWNERS:
-            test_argv = json.loads(args.value) if args.action == "test" else None
-            if args.action == "test" and (not isinstance(test_argv, list) or not test_argv or
-                                          not all(isinstance(arg, str) and arg for arg in test_argv)):
-                raise ValueError("test requires a nonempty JSON string array")
+            test_argv = payload = None
+            summary = args.value
+            if args.action == "test":
+                test_argv = json.loads(args.value)
+                if (not isinstance(test_argv, list) or not test_argv or
+                        not all(isinstance(arg, str) and arg for arg in test_argv)):
+                    raise ValueError("test requires a nonempty JSON string array")
+                summary = "Run operator-specified tests"
+            elif args.action == "arena":
+                payload = json.loads(args.value)
+                summary = "Run competing approaches against the shared criteria"
             try:
                 with job.stage_lock(args.action) as lease:
-                    return job.stage(args.action, "Run operator-specified tests" if test_argv else args.value,
-                                     args.runner, args.logs, test_argv, lease)
+                    return job.stage(args.action, summary, args.runner, args.logs, test_argv, lease, payload)
             except BlockingIOError as exc:
                 raise ValueError("this stage is already running") from exc
         if os.environ.get("PI_ROLE"):

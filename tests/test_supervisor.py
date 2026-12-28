@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = ROOT / "supervisor/pi-supervisor.sh"
 
 
-class SupervisorTest(unittest.TestCase):
+class SupervisorFixture:
     def setUp(self):
         base = tempfile.TemporaryDirectory()
         self.addCleanup(base.cleanup)
@@ -54,6 +54,7 @@ emit("end")
         self.env = {**os.environ, "PI_QUEUE_DIR": str(self.queue), "PI_REPORT_DIR": str(self.root / "reports"),
                     "PI_LOG_DIR": str(self.root / "logs"), "PI_LOCAL_RUNNER": str(runner),
                     "PI_WORKTREE_HELPER": str(helper), "PI_MAX_PARALLEL": "2",
+                    "PI_HERDR_ENABLED": "0",
                     "PI_COST_LEDGER_PATH": str(self.root / "logs/ledger.jsonl"),
                     "TEST_EVENTS": str(self.events), "TEST_ALLOW": str(self.allow_slow)}
 
@@ -87,6 +88,8 @@ emit("end")
     def receipt(self, state, key):
         return json.loads((self.queue / state / f"{key}.json").read_text())
 
+
+class SupervisorTest(SupervisorFixture, unittest.TestCase):
     def test_renamed_completion_blocks_submission_and_file_drop(self):
         self.submit("completed")
         self.command("once")
@@ -449,4 +452,3 @@ emit("end")
         self.assertEqual(len(failed_files), 1)
         receipt = json.loads(failed_files[0].read_text())
         self.assertTrue(Path(receipt["result"]["quarantinedFile"]).exists())
-

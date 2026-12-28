@@ -52,7 +52,25 @@
 
 Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/task-example.json`) or from Windows with `scripts/swarm.ps1 queue -LocalProfile basalt ...`. `once` refills on each worker completion. A missing profile stays queued with `profile_unavailable`, without switching backends. Only a trusted pre-delivery transport failure can retry, only with `"idempotent": true`, and only twice (2s, then 4s). An optional `verifyArgv` array, e.g. `["python3", "-m", "unittest"]`, runs inside the sandbox after Pi; a failing verification never retries. Timeouts and uncertain failures go to the lead with evidence.
 
-The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting; it never signals a tmux/Herdr pane and never deletes a worktree or log. Use `status` to see the admission mode and `report` for reasons.
+The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting. For a visible job it closes only that job's Herdr pane, never unrelated panes, worktrees or logs. Use `status` to see the admission mode and `report` for reasons.
+
+### Follow a queue job in Herdr
+
+While a job runs, open the `pi-swarm` workspace and select the tab named after
+its queue ID. The `worker` pane runs interactive Pi in the existing local
+sandbox, using the same worktree and selected Basalt or Ollama profile.
+The supervisor snapshots recent pane output into the job log before closing
+the pane, including on timeout or cancellation. The receipt records
+`executionMode` and, for Herdr, the workspace, tab, pane and agent IDs.
+If Herdr cannot prepare the pane before sending the job prompt, the supervisor
+logs the reason and uses the existing headless runner. It never sends a
+headless prompt after attempting Herdr prompt delivery.
+
+`PI_HERDR_ENABLED=0` opts out. `PI_HERDR_WORKSPACE` selects a different
+workspace label; `HERDR_BIN` overrides the CLI path (default
+`~/.local/bin/herdr`, then `PATH`). The user service must be able to reach
+the same Herdr socket as the interactive CLI. See
+[Legion install and live verification](HERDR-QUEUE-JOBS.md).
 
 ## 5. Non-Negotiable Guardrails
 - Keep `PI_MAX_PARALLEL=2` unchanged. Supervisor jobs are counted by owned leases, not by idle tmux windows; this setting is not a GPU slot count.

@@ -1,0 +1,166 @@
+"""CLI adapter for isolated interactive queue jobs in Herdr."""
+
+from dataclasses import dataclass, field
+from hashlib import sha256
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import time
+
+
+class HerdrUnavailableError(RuntimeError):
+    """Herdr could not prepare a pane before a queue prompt was sent."""
+
+
+@dataclass
+class JobTab:
+    workspace_id: str
+    tab_id: str
+    panes: dict[str, str]
+    agents: dict[str, str] = field(default_factory=dict)
+
+    def add_role_pane(self, client, role, cwd, env=None, anchor_role="worker"):
+        self.panes[role] = client.split_role_pane(self.panes[anchor_role], role, cwd, env)
+        return self.panes[role]
+
+
+def env_args(env):
+    return [arg for key, value in (env or {}).items() for arg in ("--env", f"{key}={value}")]
+
+
+def pane_id(result):
+    for key in ("root_pane", "pane", "tab", "panes"):
+        item = result.get(key)
+        if isinstance(item, list):
+            item = item[0] if item else None
+        if isinstance(item, dict) and item.get("pane_id"):
+            return item["pane_id"]
+    return result.get("pane_id")
+
+
+def worker_label(key):
+    label = f"{key}-worker"
+    if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label):
+        return label
+    return f"job-{sha256(key.encode()).hexdigest()[:21]}-worker"
+
+
+class HerdrClient:
+    def __init__(self):
+        if os.environ.get("PI_HERDR_ENABLED", "1").strip().lower() in {"0", "false", "no"}:
+            raise HerdrUnavailableError("disabled by PI_HERDR_ENABLED")
+        override = os.environ.get("HERDR_BIN")
+        default = os.path.expanduser("~/.local/bin/herdr")
+        binary = os.path.expanduser(override) if override is not None else (
+            default if os.access(default, os.X_OK) else "herdr")
+        self.binary = shutil.which(binary)
+        if not self.binary:
+            raise HerdrUnavailableError(f"Herdr executable not found: {binary}")
+        self.workspace = os.environ.get("PI_HERDR_WORKSPACE", "pi-swarm")
+
+    def _call(self, *args):
+        operation = " ".join(args[:2])
+        try:
+            child = subprocess.run([self.binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HerdrUnavailableError(f"{operation}: {exc}") from exc
+        if child.returncode:
+            raise HerdrUnavailableError(f"{operation} exited {child.returncode}")
+        return child.stdout
+
+    def _result(self, *args):
+        try:
+            data = json.loads(self._call(*args))
+        except ValueError as exc:
+            raise HerdrUnavailableError(f"invalid response from {' '.join(args[:2])}") from exc
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, dict):
+            raise HerdrUnavailableError(f"missing result from {' '.join(args[:2])}")
+        return result
+
+    def find_workspace(self, label=None):
+        label = self.workspace if label is None else label
+        workspaces = self._result("workspace", "list").get("workspaces")
+        if isinstance(workspaces, list):
+            for item in workspaces:
+                if isinstance(item, dict) and item.get("label") == label and item.get("workspace_id"):
+                    return item["workspace_id"]
+        raise HerdrUnavailableError(f"workspace {label!r} not found")
+
+    def create_job_tab(self, workspace_id, job_id, cwd, env):
+        result = self._result("tab", "create", "--workspace", workspace_id, "--cwd", cwd,
+                              "--label", job_id, *env_args(env), "--no-focus")
+        tab = result.get("tab")
+        tab_id = tab.get("tab_id") if isinstance(tab, dict) else result.get("tab_id")
+        pane = pane_id(result)
+        if not tab_id or not pane:
+            raise HerdrUnavailableError("tab create did not return a tab and pane ID")
+        return JobTab(workspace_id, tab_id, {"worker": pane})
+
+    def rename_pane(self, pane, label):
+        self._call("pane", "rename", pane, label)
+
+    def split_role_pane(self, anchor_pane_id, role, cwd, env=None, direction="down"):
+        result = self._result("pane", "split", "--pane", anchor_pane_id, "--direction", direction,
+                              "--cwd", cwd, *env_args(env), "--no-focus")
+        pane = pane_id(result)
+        if not pane:
+            raise HerdrUnavailableError("pane split did not return a pane ID")
+        self.rename_pane(pane, role)
+        return pane
+
+    def start_agent(self, label, pane, runner, cancelled):
+        # Herdr's agent start would run the bare Pi binary, outside our sandbox.
+        command = shlex.join(["/usr/bin/env", "HERDR_AGENT=pi", *runner])
+        self._call("pane", "run", pane, command)
+        deadline = time.monotonic() + 60
+        while not cancelled() and time.monotonic() < deadline:
+            try:
+                agent = self._result("agent", "get", pane).get("agent", {})
+            except HerdrUnavailableError:
+                agent = {}
+            if not isinstance(agent, dict) or agent.get("agent") != "pi":
+                time.sleep(0.2)
+                continue
+            if agent.get("agent_status") == "idle":
+                self._call("agent", "rename", pane, label)
+                return True
+            if agent.get("agent_status") == "blocked":
+                break
+            time.sleep(0.2)
+        if cancelled():
+            return False
+        raise HerdrUnavailableError("sandboxed Pi did not become ready")
+
+    def prompt_argv(self, label, prompt):
+        # A separate wait could see the initial idle state before Pi starts working.
+        return [self.binary, "agent", "prompt", label, prompt, "--wait", "--until", "idle", "--until", "done"]
+
+    def read_agent_output(self, label, pane):
+        for argv in (("agent", "read", label), ("pane", "read", pane)):
+            try:
+                stdout = self._call(*argv, "--source", "recent")
+            except HerdrUnavailableError:
+                continue
+            try:
+                data = json.loads(stdout)
+            except ValueError:
+                if stdout:
+                    return stdout
+                continue
+            result = data.get("result", {}) if isinstance(data, dict) else {}
+            if isinstance(result, dict):
+                snapshot = result.get("read", result)
+                if isinstance(snapshot, dict):
+                    for key in ("text", "output", "content"):
+                        value = snapshot.get(key)
+                        if isinstance(value, str) and value:
+                            return value
+        return ""
+
+    def close_pane(self, pane):
+        self._call("pane", "close", pane)

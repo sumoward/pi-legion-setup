@@ -5,14 +5,15 @@
 ### (a) Simplicity Gate
 Every artifact must pass "could this be simpler?" with 10-line AGENTS.md style rules: simple, delete over add.
 
-### (b) Cross-Lab Gate
+### (b) Independent Review Gate
 In a structured job, `delegate worker2` reviews the frozen base-to-candidate
 diff read-only. Worker2 must supply nonempty `EVIDENCE:`, `BLAST-RADIUS:` and
 `ROLLBACK:` lines and finish with `REVIEW: PASS`. A separate read-only,
 lead-budget invocation independently interrogates those claims against the
 same diff. Only a successful invocation ending with `VERDICT: ACCEPT` mints
 the review receipt; rejection, an incomplete response, or no verdict stops
-the stage. These are separate invocations, not necessarily different models.
+the stage. These are separate invocations of the same local model by default, so they
+can share its blind spots.
 The judge does not run candidate code or substitute for the test receipt.
 
 ### (c) Test Gate
@@ -26,7 +27,7 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 | Gate     | Writes                          | Verifies                      | Evidence to Unblock          |
 |----------|---------------------------------|-------------------------------|------------------------------|
 | Simplicity   | Author writes artifact          | Self-check + AGENTS.md rules  | Diff shows minimal changes   |
-| Cross-lab    | Worker2 reviews diff and impact | Judge interrogates claims     | Accept for the frozen SHA    |
+| Review       | Worker2 reviews diff and impact | Judge interrogates claims     | Accept for the frozen SHA    |
 | Test         | Shell runs test command         | Exit code 0, output captured  | Terminal paste in PR body    |
 | Human        | Workers prepare merge request   | Brian signs off               | Approval note in thread      |
 
@@ -51,7 +52,7 @@ Brian approves merge/spend/post. Workers never merge, never push, never spend fu
 1. Author commits to feature branch with evidence
 2. Simplicity: Check AGENTS.md rules exist and pass
 3. Test: Run tests locally, paste exit code + output
-4. Cross-lab: Worker2 reviews diff, posts review
+4. Review: Worker2 reviews diff, posts review
 5. Human: Brian approves in PR comments
 6. Merge after all gates pass
 
@@ -71,7 +72,8 @@ arrays). See [`supervisor/plan-example.json`](../supervisor/plan-example.json);
 queue jobs carry the same object as `"plan"`. The plan is added to the model's
 prompt. Before writing it, sharpen: what would a top professional do here, what
 is the rawest material, and what outside check shows the result is right? The
-gate checks that the fields are stated, not that they are good. Ad-hoc
+gate checks that the fields are stated, not that they are good. The build gate's
+arena likewise compares written approaches; it does not build them. Ad-hoc
 `send`/`delegate` and the GitHub Actions dispatch are not gated.
 
 ## 7. Muse: verify structured handoffs on the Legion

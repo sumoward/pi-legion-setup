@@ -31,6 +31,12 @@ if ($existing) {
     Write-CheckResult -Name "Scheduled Task" -Status "INFO" -Detail "'$TaskName' not registered"
 }
 
+if (Get-ScheduledTask -TaskName "PiLegionWslKeepAlive" -ErrorAction SilentlyContinue) {
+    Unregister-ScheduledTask -TaskName "PiLegionWslKeepAlive" -Confirm:$false
+    Write-CheckResult -Name "WSL Keep-Alive" -Status "PASS" -Detail "Removed 'PiLegionWslKeepAlive'"
+    $removedAny = $true
+}
+
 if (Test-Path $ShortcutLnk) {
     Remove-Item -Path $ShortcutLnk -Force
     Write-CheckResult -Name "Startup Shortcut" -Status "PASS" -Detail "Removed $ShortcutLnk"

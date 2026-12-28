@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import signal
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,13 @@ from eval.harness import (agent_command, compare, grade, redact,
 
 SUITE = json.loads(
     (Path(__file__).resolve().parents[1] / "eval" / "tasks.json").read_text())
+
+
+def setUpModule():
+    # A shell that starts this suite in the background ignores Ctrl-C for it,
+    # and every child inherits that, so the interrupt tests could never pass.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    unittest.addModuleCleanup(signal.signal, signal.SIGINT, previous)
 
 
 class EvalCheckpointTests(unittest.TestCase):

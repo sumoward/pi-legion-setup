@@ -1,6 +1,6 @@
 # Pi Swarm Live Terminal
 
-Open **https://gaming-1.tail6c0aa5.ts.net/live** on a phone or Dell connected
+Open **https://gaming-1.<tailnet>.ts.net/live** on a phone or Dell connected
 to Brian's tailnet. The page is read-only. It opens the first running job
 when available; tap another job in the queue to watch its pane or read
 its last logged output. Refresh is automatic every 2.5 seconds while a
@@ -31,8 +31,8 @@ tailscale funnel status
 tailscale serve --bg --set-path /live http://127.0.0.1:8790/live
 tailscale serve status
 tailscale funnel status
-curl -fsS https://gaming-1.tail6c0aa5.ts.net/live -o /dev/null
-curl -fsS https://gaming-1.tail6c0aa5.ts.net/live/api/jobs | python3 -m json.tool
+curl -fsS https://gaming-1.<tailnet>.ts.net/live -o /dev/null
+curl -fsS https://gaming-1.<tailnet>.ts.net/live/api/jobs | python3 -m json.tool
 ```
 
 Verify Serve still routes `/` to `http://127.0.0.1:3773`, and routes only

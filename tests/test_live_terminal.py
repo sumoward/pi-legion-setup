@@ -232,7 +232,7 @@ class LiveTerminalTests(unittest.TestCase):
         self.log("finished", "final output")
         port = self.serve()
         for path in ("/live", "/live/"):
-            status, headers, html = self.request(port, path, host="gaming-1.tail6c0aa5.ts.net")
+            status, headers, html = self.request(port, path, host="gaming-1.example-tailnet.ts.net")
             self.assertEqual(status, 200)
             self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
             self.assertIn("Pi Swarm Live Terminal", html)

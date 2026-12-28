@@ -108,7 +108,8 @@ $distro = Get-WslUbuntuName
 if (-not $distro) {
     Write-AutoLog "FAIL" "WSL Ubuntu distro not found."
     $exitCode = 1
-} elseif ($exitCode -eq 0) {
+} else {
+    # A model that fails to start must not also cost SSH, the dashboards and the queue.
     Write-AutoLog "INFO" "Booting WSL2 distro '$distro' and checking tmux session 'pi'..."
     $backendProfileLower = $BackendProfile.ToLowerInvariant()
     $backendUrl = if ($backendProfileLower -eq "basalt") { "http://127.0.0.1:8080/health" } else { "http://127.0.0.1:11434/api/tags" }
@@ -119,10 +120,17 @@ set -euo pipefail
 export PATH="$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 echo "WSL_USER=$(whoami)"
-curl --noproxy '*' @CURL_FLAGS@ --max-time 3 '@BACKEND_URL@' >/dev/null
-echo "WSL_BACKEND=OK"
+BACKEND_OK=0
+if curl --noproxy '*' @CURL_FLAGS@ --max-time 3 '@BACKEND_URL@' >/dev/null; then
+  BACKEND_OK=1
+  echo "WSL_BACKEND=OK"
+else
+  echo "WSL_BACKEND=DOWN (starting everything except the wall; its watchdog waits for the backend)"
+fi
 
-if [ -f "$HOME/code/pi-legion-setup/wsl/ensure-swarm-wall.sh" ]; then
+if [ "$BACKEND_OK" != 1 ]; then
+  echo "TMUX_ACTION=SKIPPED"
+elif [ -f "$HOME/code/pi-legion-setup/wsl/ensure-swarm-wall.sh" ]; then
   bash "$HOME/code/pi-legion-setup/wsl/ensure-swarm-wall.sh" --once --backend '@BACKEND_PROFILE@' --wait-seconds 30
 elif tmux has-session -t pi 2>/dev/null; then
   [ -f "$HOME/.tmux.conf" ] && tmux source-file "$HOME/.tmux.conf" 2>/dev/null || true
@@ -146,10 +154,8 @@ if [ -f "$HOME/.ssh/authorized_keys" ]; then
   KEY_COUNT="${KEY_COUNT:-0}"
 fi
 echo "SSH_AUTH_KEYS=${KEY_COUNT} key(s) in ~/.ssh/authorized_keys"
-TIMER_STATE="$(systemctl --user is-active pi-supervisor.timer 2>/dev/null)" || TIMER_STATE="inactive"
-echo "SUPERVISOR_TIMER=$TIMER_STATE"
 if [ -f "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" ]; then
-  bash "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" --wall --peer-link --backend '@BACKEND_PROFILE@' || echo "SYSTEMD_AUTOSTART=WARN"
+  bash "$HOME/code/pi-legion-setup/wsl/install-systemd-autostart.sh" --wall --peer-link --with-supervisor --backend '@BACKEND_PROFILE@' || echo "SYSTEMD_AUTOSTART=WARN"
 else
   for u in pi-swarm-dashboard.service pi-status-api.service; do
     if systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "$u"; then
@@ -160,6 +166,8 @@ else
     fi
   done
 fi
+TIMER_STATE="$(systemctl --user is-active pi-supervisor.timer 2>/dev/null)" || TIMER_STATE="inactive"
+echo "SUPERVISOR_TIMER=$TIMER_STATE"
 if [ -f "$HOME/code/pi-legion-setup/swarm-history/peer_link.py" ]; then
   python3 "$HOME/code/pi-legion-setup/swarm-history/peer_link.py" probe --quiet || true
   echo "PEER_LINK=PROBED"
@@ -196,7 +204,7 @@ fi
 }
 
 # -------------------------------------------------------------------------
-# 3. Tailscale Status Check: MagicDNS ('gaming') & peer reachability (no raw IPs logged)
+# 3. Tailscale Status Check: MagicDNS (this machine) & peer reachability (no raw IPs logged)
 # -------------------------------------------------------------------------
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
     $tsIp = ((& tailscale ip -4 2>$null) | Select-Object -First 1)
@@ -207,10 +215,11 @@ if (Get-Command tailscale -ErrorAction SilentlyContinue) {
         $hasDell = ($tsStatus -match "\bomarchy-dell\b")
         $magicDnsOk = $false
         try {
-            $resolved = [System.Net.Dns]::GetHostAddresses("gaming") | ForEach-Object { $_.IPAddressToString }
+            $selfName = ((& tailscale status --json 2>$null) -join "`n" | ConvertFrom-Json).Self.DNSName.TrimEnd(".")
+            $resolved = [System.Net.Dns]::GetHostAddresses($selfName) | ForEach-Object { $_.IPAddressToString }
             if ($resolved -contains $tsIpTrim) { $magicDnsOk = $true }
         } catch {}
-        Write-AutoLog "PASS" ("Tailscale connected (ipv4_present=True, magicdns_gaming_ok={0}, muse_visible={1}, dell_visible={2})." -f $magicDnsOk, $hasMuse, $hasDell)
+        Write-AutoLog "PASS" ("Tailscale connected (ipv4_present=True, magicdns_self_ok={0}, muse_visible={1}, dell_visible={2})." -f $magicDnsOk, $hasMuse, $hasDell)
     } else {
         Write-AutoLog "WARN" "Tailscale installed but not connected/logged in."
     }

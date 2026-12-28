@@ -95,8 +95,9 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
                 self.assertFalse(self.ledger.exists())
 
     def test_correct_rejects_an_unknown_guard_kind(self):
-        result = self.correct(guard_kind="vibes")
+        result = self.correct(**{"guard-kind": "vibes"})
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid choice", result.stderr)
         self.assertFalse(self.ledger.exists())
 
     def test_guards_passes_when_every_failure_has_a_guard(self):

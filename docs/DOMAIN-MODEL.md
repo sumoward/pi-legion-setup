@@ -25,7 +25,7 @@ erDiagram
 | Ledger Entry | Append-only record of model, tokens, cost or outcome. Unknown cost stays unknown | `~/pi-logs/{cost,build}-ledger.jsonl`, `daily-spend-*.jsonl`, `paid-calls.jsonl` |
 | Eval | A scored run that compares models or tiers | `eval/`, `scripts/mistral_tier.py` |
 | Escalation | Moving up: a costlier model tier, or a blocked task handed to the operator | `escalations.jsonl`, job status `blocked` |
-| Correction | A failed job linked to its root cause, the fix applied, and a permanent guard (test, check, prompt or routing change) that makes a repeat impossible | `~/pi-logs/corrections.jsonl`; `supervisor correct` / `guards` |
+| Correction | A failed job linked to its root cause, the fix applied, and a permanent guard (test, check, prompt or routing change) that prevents a repeat | `~/pi-logs/corrections.jsonl`; `supervisor correct` / `guards` |
 
 ## Task states
 
@@ -60,7 +60,7 @@ gated by checks and review, not by this code.
 ## Correction-to-guard loop
 
 When a queue job fails (`failed/` state) or is corrected, record the failure,
-its root cause, the fix, and a permanent guard that makes a repeat impossible:
+its root cause, the fix, and a permanent guard that prevents a repeat:
 
 ```
 supervisor/pi-supervisor.sh correct <task-id> --root-cause <cause> --fix <fix> \
@@ -72,3 +72,5 @@ Each entry is appended to `~/pi-logs/corrections.jsonl` (override with
 still present. `supervisor/pi-supervisor.sh guards` lists every recorded guard
 and exits non-zero while any entry in `failed/` has no guard; the swarm CLI
 exposes both as `swarm job correct` and `swarm job guards`.
+`guards` audits that every `failed/` entry has a recorded guard, not that the
+guard itself exists or executes.

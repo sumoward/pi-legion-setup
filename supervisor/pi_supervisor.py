@@ -292,13 +292,13 @@ class Queue:
                 ledger.write(json.dumps(entry) + "\n")
                 ledger.flush()
                 os.fsync(ledger.fileno())
-            self.report(key, "corrected", f"{guard_kind} guard: {guard}")
+            self.report(key, "corrected", f"{guard_kind} guard: {guard.strip()}")
         print(f"Recorded correction for {key}: permanent {guard_kind} guard registered.")
 
     def guards(self):
         """List permanent guards; fail when a recorded failure has no guard."""
-        entries = self.correction_entries()
         with self.locked():
+            entries = self.correction_entries()
             failures, broken = self.failed_failures()
         guarded = {entry["taskId"] for entry in entries}
         unguarded = sorted(key for key in failures if key not in guarded)

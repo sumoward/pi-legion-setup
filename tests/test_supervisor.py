@@ -48,6 +48,10 @@ if key == "role-cap":
     sys.exit(76)
 if key.startswith("overload"):
     sys.exit(77)
+if key == "mixed-retries":
+    attempts = sum(json.loads(line) == [key, "start", profile]
+                   for line in pathlib.Path(os.environ["TEST_EVENTS"]).read_text().splitlines())
+    sys.exit(75 if attempts % 2 else 77)
 emit("end")
 """)
         helper = self.root / "worktree"
@@ -366,6 +370,16 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
                 self.assertEqual([a["status"] for a in attempts], statuses)
                 self.assertEqual([a.get("retryDelaySec") for a in attempts], delays)
                 self.assertEqual({(a["reason"], a["exitCode"]) for a in attempts}, {("backend_overloaded", 77)})
+
+    def test_mixed_retryable_failures_share_the_attempt_cap(self):
+        self.submit("mixed-retries", idempotent=True)
+        self.command("once")
+        attempts = self.receipt("failed", "mixed-retries")["attempts"]
+        self.assertEqual([a["reason"] for a in attempts],
+                         ["transient_transport", "backend_overloaded", "transient_transport"])
+        self.assertEqual([a["status"] for a in attempts], ["retry", "retry", "failed"])
+        self.assertEqual([a.get("retryDelaySec") for a in attempts], [2, 4, None])
+        self.assertEqual(self.event_list(), [["mixed-retries", "start", "basalt"]] * 3)
 
     def test_resolved_provider_model_evidence_in_receipts(self):
         # Requested basalt runs basalt/qwen4; legacy and fallback/free

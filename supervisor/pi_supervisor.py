@@ -27,6 +27,7 @@ PROFILES = {"basalt", "ollama"}
 LEGACY = {"basalt/qwen4": "basalt", "ollama/qwen3.5:9b": "ollama"}
 HELD, VERIFY_FAILED, TRANSIENT, ROLE_STOPPED = 69, 65, 75, 76
 MAX_ATTEMPTS = 3
+RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
           "cancelled", "duplicates", "rejected")
 
@@ -647,7 +648,7 @@ class Queue:
         if rc == 0:
             return "done", "success", "build handoff only; independent review and tests still required", 0
         if rc == BACKEND_OVERLOADED:
-            tries = sum(row["reason"] == "backend_overloaded" for row in task.get("attempts", [])) + 1
+            tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
                 return "retry", "backend_overloaded", "Basalt returned HTTP 429; backing off", rc
@@ -663,7 +664,7 @@ class Queue:
         if rc == TRANSIENT:
             # No model request was delivered: no model ran.
             evidence.update(provider="", model="")
-            tries = sum(row["reason"] == "transient_transport" for row in task.get("attempts", [])) + 1
+            tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
                 return "retry", "transient_transport", "no model request was delivered; backing off", rc

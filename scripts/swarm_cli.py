@@ -57,6 +57,8 @@ GROUPS = {
         }.items()},
         "queue": Command("Show queue status or run an existing supervisor subcommand",
                          "supervisor/pi-supervisor.sh", "supervisor"),
+        "master": Command("Run one job end to end: intake, sharpen, plan, dispatch, verify, report and log",
+                          "wsl/pi_master.py", "python"),
     },
     "herdr": {
         "launch": Command("Launch the Herdr view-wall", HERDR),

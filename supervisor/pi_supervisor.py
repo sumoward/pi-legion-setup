@@ -30,6 +30,51 @@ MAX_ATTEMPTS = 3
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
           "cancelled", "duplicates", "rejected")
+# Outcome quality per terminal dispatch state; held/retry dispatches
+# built nothing, so they are "not-run", never a passed/failed quality.
+RUN_QUALITY = {"done": "passed", "failed": "failed", "cancelled": "cancelled",
+               "held": "not-run", "retry": "retry"}
+
+
+def run_record(key, token, evidence, state, reason, latency_sec):
+    """One run-ledger row for a finished dispatch.
+
+    Every run defaults to a free local model and tool: a run whose
+    evidence is an established local provider+model is recorded with
+    mode "free" and an explicit $0 cost. A run that never started
+    carries no provider/model and no invented cost. Anything else that
+    ran is a paid or remote escalation and must carry a written reason;
+    without one the row is flagged ``escalationMissingReason`` rather
+    than silently relabelled free.
+    """
+    provider = str(evidence.get("provider") or "")
+    model = str(evidence.get("model") or "")
+    local_default = provider.lower() in PROFILES and bool(model)
+    escalated = bool(provider or model) and not local_default
+    row = {
+        "ts": now(),
+        "taskId": key,
+        "role": "supervisor",
+        "event": "run_complete",
+        "lease": token,
+        "mode": "escalated" if escalated else "free",
+        "profile": evidence.get("profile", "unavailable"),
+        "provider": provider,
+        "model": model,
+        "tool": str(evidence.get("executionMode") or ""),
+        "latencySec": latency_sec,
+        "costUsd": 0.0 if local_default else None,
+        "quality": RUN_QUALITY.get(str(state), "unknown"),
+        "status": str(state),
+        "reason": str(reason),
+    }
+    if escalated:
+        written = str(evidence.get("escalationReason") or "").strip()
+        if written:
+            row["escalationReason"] = written[:300]
+        else:
+            row["escalationMissingReason"] = True
+    return row
 
 
 class HerdrCleanupError(RuntimeError):
@@ -126,6 +171,7 @@ class Queue:
         self.logs = Path(os.environ.get("PI_LOG_DIR", HOME / "pi-logs"))
         self.reports = Path(os.environ.get("PI_REPORT_DIR", HOME / "pi-reports"))
         self.ledger = Path(os.environ.get("PI_COST_LEDGER_PATH", self.logs / "cost-ledger.jsonl"))
+        self.run_ledger = Path(os.environ.get("PI_RUN_LEDGER_PATH", self.logs / "run-ledger.jsonl"))
         runner = Path(__file__).resolve().parents[1] / "wsl/pi_local.py"
         self.runner = Path(os.environ.get("PI_LOCAL_RUNNER", runner))
         self.helper = os.environ.get("PI_WORKTREE_HELPER", str(HOME / "pi-worktree.sh"))
@@ -686,6 +732,7 @@ class Queue:
         with self.locked():
             path, task = self.owned_task(key, token)
             self.logs.mkdir(parents=True, exist_ok=True)
+            started = time.monotonic()
             log_path = self.logs / f"sup-{key}-{token}.log"
             # provider/model keys are always present in worker result
             # evidence; empty means execution never started, so the
@@ -721,6 +768,14 @@ class Queue:
                                                  lease=token, status=state, reason=reason)) + "\n")
             except OSError as exc:
                 print(f"Supervisor: audit ledger not written: {exc}", file=sys.stderr)
+            try:
+                self.run_ledger.parent.mkdir(parents=True, exist_ok=True)
+                with self.run_ledger.open("a", encoding="utf-8") as runs:
+                    runs.write(json.dumps(run_record(
+                        key, token, evidence, state, reason,
+                        round(time.monotonic() - started, 3))) + "\n")
+            except OSError as exc:
+                print(f"Supervisor: run ledger not written: {exc}", file=sys.stderr)
         return HELD if state == "held" else 0
 
 

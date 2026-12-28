@@ -24,6 +24,7 @@ PROFILE_UNAVAILABLE = 69
 TRANSIENT_TRANSPORT = 75
 VERIFY_FAILED = 65
 ROLE_STOPPED = 76
+BACKEND_OVERLOADED = 77
 ROLE_LIMITS = {"lead": (6, 12, 240), "worker1": (16, 40, 900), "worker2": (8, 20, 480)}
 TEST_TIMEOUT = 600
 
@@ -57,6 +58,12 @@ class RoleBudget:
 
     def stopped(self):
         return self.reason or ("tool ceiling, repeated failure or no progress" if self.marked("stopped") else None)
+
+    def refund_turn(self):
+        with self.lock:
+            self.turns -= 1
+            if self.reason == "turn ceiling":
+                self.reason = None
 
 
 class LocalRelay(ThreadingUnixStreamServer):
@@ -156,7 +163,7 @@ def verify_profile(profile):
         raise ValueError(f"expected only resident {profile}/{model}")
 
 
-def relay(port, model, connection_refused=None, connected=None, *, basalt=False, budget=None):
+def relay(port, model, connection_refused=None, connected=None, *, basalt=False, budget=None, rate_limited=None):
     headers = {"Content-Type": "application/json"}
     if basalt:
         headers.update({"X-Session-Affinity": uuid4().hex, "X-Session-Conversations": "1"})
@@ -198,10 +205,19 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
                 upstream.request("POST", "/v1/chat/completions", json.dumps(payload), headers)
                 response = upstream.getresponse()
             except (OSError, http.client.HTTPException):
+                if rate_limited is not None:
+                    rate_limited.clear()
                 upstream.close()
                 self.send_error(502)
                 return
             try:
+                if rate_limited is not None:
+                    if response.status == 429:
+                        if budget is not None:
+                            budget.refund_turn()
+                        rate_limited.set()
+                    else:
+                        rate_limited.clear()
                 if 300 <= response.status < 400:
                     self.send_error(502)
                     return
@@ -521,8 +537,9 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
             prompt_path = root / "role.txt"
             prompt_path.write_text(system_prompt, encoding="utf-8")
         refused, connected = threading.Event(), threading.Event()
+        rate_limited = threading.Event() if profile == "basalt" and budget is not None else None
         with LocalRelay(str(sock), relay(port, model, refused, connected, basalt=profile == "basalt",
-                                         budget=budget)) as server:
+                                         budget=budget, rate_limited=rate_limited)) as server:
             sock.chmod(0o600)
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
@@ -531,7 +548,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                            prompt=prompt, budget=budget, socat=socat, mask_args=masks)
             try:
                 if prompt is not None:
-                    exit_code = run_headless(argv, budget)
+                    exit_code = run_headless(argv, budget, rate_limited)
                     if exit_code == ROLE_STOPPED:
                         return exit_code
                     if exit_code and refused.is_set() and not connected.is_set():
@@ -567,7 +584,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
                 worker.join()
 
 
-def run_headless(argv, budget):
+def run_headless(argv, budget, rate_limited=None):
     last_stop = None
     with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as child:
         expired = threading.Event()
@@ -596,7 +613,12 @@ def run_headless(argv, budget):
         if reason:
             print(f"Role stopped: {reason}", file=sys.stderr)
             return ROLE_STOPPED
-        return 0 if rc == 0 and last_stop == "stop" and budget.turns else 1
+        if rc == 0 and last_stop == "stop" and budget.turns:
+            return 0
+        if rate_limited is not None and rate_limited.is_set():
+            print("Backend overloaded: upstream HTTP 429", file=sys.stderr)
+            return BACKEND_OVERLOADED
+        return 1
 
 
 def launch_strata(role, smoke):

@@ -434,6 +434,51 @@ f.check("repeated tool failure");
         self.assertEqual(post(endpoint, "qwen4", redirect=True)[0], 502)
         self.assertEqual(requests, [(endpoint, "qwen4", None)] * 2)
 
+    def test_upstream_429_refunds_turns_and_is_not_a_role_ceiling(self):
+        payload = json.dumps({"model": "qwen4"}).encode()
+        raw = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n" +
+               f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+        with tempfile.TemporaryDirectory() as directory:
+            limits = Path(directory)
+            (limits / "ready").touch()
+            budget = pi_local.RoleBudget("lead", limits)
+            budget.turn_limit = 1
+            rate_limited = threading.Event()
+            handler = pi_local.relay(8080, "qwen4", basalt=True, budget=budget, rate_limited=rate_limited)
+
+            def post():
+                client, server = socket.socketpair()
+                with client, server:
+                    client.sendall(raw)
+                    client.shutdown(socket.SHUT_WR)
+                    handler(server, None, None)
+                    return client.recv(4096).splitlines()[0]
+
+            unsuccessful = [sys.executable, "-c", "raise SystemExit(1)"]
+            with patch.object(pi_local.http.client, "HTTPConnection") as connect:
+                upstream = connect.return_value.getresponse.return_value
+                upstream.status = 429
+                upstream.getheader.return_value = "application/json"
+                upstream.read1.return_value = b""
+                for _ in range(3):
+                    self.assertIn(b"429", post())
+                    self.assertTrue(rate_limited.is_set())
+                    self.assertEqual(budget.turns, 0)
+                self.assertEqual(connect.call_count, 3)
+                self.assertIsNone(budget.stopped())
+                self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited),
+                                 pi_local.BACKEND_OVERLOADED)
+
+                upstream.status = 200
+                self.assertIn(b"200", post())
+                self.assertFalse(rate_limited.is_set())
+                self.assertEqual(budget.turns, 1)
+                self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited), 1)
+                self.assertIn(b"429", post())
+                self.assertFalse(rate_limited.is_set())
+                self.assertEqual(connect.call_count, 4)
+                self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited), pi_local.ROLE_STOPPED)
+
     def test_only_basalt_gets_relay_owned_affinity_stable_per_agent(self):
         payload = json.dumps({"model": "qwen4"}).encode()
         attack_headers = (

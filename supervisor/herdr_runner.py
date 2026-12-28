@@ -163,4 +163,11 @@ class HerdrClient:
         return ""
 
     def close_pane(self, pane):
-        self._call("pane", "close", pane)
+        try:
+            self._call("pane", "close", pane)
+        except HerdrUnavailableError:
+            panes = self._result("pane", "list").get("panes")
+            if (not isinstance(panes, list)
+                    or any(not isinstance(item, dict) or not item.get("pane_id") for item in panes)
+                    or any(item["pane_id"] == pane for item in panes)):
+                raise

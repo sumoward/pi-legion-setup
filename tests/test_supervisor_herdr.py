@@ -1,8 +1,10 @@
 from io import BytesIO
+import fcntl
 import json
 from pathlib import Path
 import shlex
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +23,7 @@ class SupervisorHerdrTest(SupervisorFixture, unittest.TestCase):
         binary = self.root / "herdr"
         self.calls = self.root / "herdr-calls"
         binary.write_text("""#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, pathlib, sys, time
 
 args = sys.argv[1:]
 with open(os.environ["HERDR_TEST_CALLS"], "a") as calls:
@@ -43,6 +45,9 @@ elif command == ["agent", "get"]:
 elif command == ["agent", "prompt"]:
     if mode == "wait":
         time.sleep(30)
+    if mode == "serial" and args[2] == "first-worker":
+        while not pathlib.Path(os.environ["TEST_ALLOW"]).exists():
+            time.sleep(0.02)
     if mode == "prompt-error":
         print("agent went away", file=sys.stderr)
         sys.exit(1)
@@ -53,8 +58,14 @@ elif command == ["agent", "read"]:
 elif command == ["pane", "read"]:
     result = {"read": {"text": "visible pane transcript"}}
 elif command == ["pane", "close"]:
+    if mode in {"offline", "already-closed"}:
+        sys.exit(1)
+    if mode == "close-blocked" and not pathlib.Path(os.environ["TEST_ALLOW"]).exists():
+        sys.exit(1)
+elif command == ["pane", "list"]:
     if mode == "offline":
         sys.exit(1)
+    result = {"panes": [{"pane_id": "w3:p9"}] if mode == "close-blocked" else []}
 elif command not in [["pane", "run"], ["pane", "rename"], ["agent", "rename"]]:
     sys.exit(2)
 print(json.dumps({"result": result}))
@@ -160,9 +171,60 @@ if mode == "--check":"""))
         self.assertIn("agent went away", log)
         self.assertEqual(self.event_list(), [])
 
-    def test_stale_lease_closes_pane_even_if_recovery_cannot_reach_herdr(self):
+    def test_live_herdr_worker_with_unlinked_lease_keeps_pane_and_only_slot(self):
+        self.env.update(PI_MAX_PARALLEL="1", HERDR_TEST_MODE="serial")
+        self.submit("first")
+        self.submit("second")
+        original = self.poller()
+        self.wait_for(lambda: any(call[:3] == ["agent", "prompt", "first-worker"] for call in self.herdr_calls()))
+        claim = self.receipt("claimed", "first")["_claim"]
+        self.assertEqual(claim["evidence"]["herdrPane"], "w3:p9")
+        lease = self.queue / "claimed" / f"{claim['lease']}.lease"
+        with lease.open("r+") as old_inode:
+            lease.unlink()
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(old_inode, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            original.kill()
+            original.wait(timeout=5)
+            refill = self.poller()
+            self.assertIn("Active jobs : 1 / 1", self.command("status").stdout)
+            time.sleep(0.45)
+            calls = self.herdr_calls()
+            self.assertNotIn(["pane", "close", "w3:p9"], calls)
+            self.assertEqual([c[2] for c in calls if c[:2] == ["agent", "prompt"]], ["first-worker"])
+            self.assertTrue((self.queue / "queued" / "second.json").exists())
+            self.assertEqual(self.receipt("claimed", "first")["_claim"]["lease"], claim["lease"])
+            self.assertFalse(lease.exists())
+        self.allow_slow.touch()
+        self.assertEqual(refill.wait(timeout=5), 0, refill.stdout.read())
+        lifecycle = [c[:3] for c in self.herdr_calls()
+                     if c[:2] in (["agent", "prompt"], ["pane", "close"])]
+        self.assertEqual(lifecycle, [
+            ["agent", "prompt", "first-worker"], ["pane", "close", "w3:p9"],
+            ["agent", "prompt", "second-worker"], ["pane", "close", "w3:p9"],
+        ])
+        for key in ("first", "second"):
+            self.assertEqual(self.receipt("done", key)["result"]["executionMode"], "herdr")
+        self.assertEqual(self.event_list(), [])
+
+    def test_failed_pane_close_keeps_slot_until_cleanup(self):
+        self.env.update(PI_MAX_PARALLEL="1", HERDR_TEST_MODE="close-blocked")
+        self.submit("first")
+        self.submit("second")
+        refill = self.poller()
+        self.wait_for(lambda: ["pane", "list"] in self.herdr_calls())
+        self.assertTrue((self.queue / "claimed" / "first.json").exists())
+        self.assertTrue((self.queue / "queued" / "second.json").exists())
+        self.assertEqual(self.event_list(), [])
+        self.allow_slow.touch()
+        self.assertEqual(refill.wait(timeout=5), 0, refill.stdout.read())
+        result = self.receipt("failed", "first")["result"]
+        self.assertEqual((result["reason"], result["herdrPane"]), ("ambiguous_side_effect", "w3:p9"))
+        self.assertEqual(self.receipt("done", "second")["result"]["executionMode"], "herdr")
+
+    def test_status_does_not_close_stale_pane_and_reap_requires_confirmed_cleanup(self):
         self.command("status")
-        for mode in ("normal", "offline"):
+        for mode in ("normal", "already-closed"):
             with self.subTest(mode=mode):
                 key = f"stale-{mode}"
                 pane = "w3:p9" if mode == "normal" else "w3:p10"
@@ -170,10 +232,15 @@ if mode == "--check":"""))
                 path.write_text(json.dumps({"id": key, "_claim": {
                     "lease": "a" * 32, "at": "fixture", "evidence": {"herdrPane": pane}}}))
                 self.env["HERDR_TEST_MODE"] = mode
+                before = self.herdr_calls()
+                self.command("status")
+                self.assertEqual(self.herdr_calls(), before)
+                self.assertTrue(path.exists())
                 self.command("once")
                 result = self.receipt("failed", key)["result"]
                 self.assertEqual((result["reason"], result["herdrPane"]), ("ambiguous_side_effect", pane))
-        self.assertEqual(self.herdr_calls(), [["pane", "close", "w3:p9"], ["pane", "close", "w3:p10"]])
+        self.assertEqual(self.herdr_calls(), [["pane", "close", "w3:p9"], ["pane", "close", "w3:p10"],
+                                            ["pane", "list"]])
         self.assertEqual(self.event_list(), [])
 
     def test_verify_failure_and_pane_transcript_fallback(self):

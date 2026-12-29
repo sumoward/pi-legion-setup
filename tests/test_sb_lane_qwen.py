@@ -65,6 +65,9 @@ class _SSEHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
 
+        if mode == "thinking":
+            server.abort.wait(10)
+
         # Stream SSE chunks slowly; record if the client disconnects.
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -236,6 +239,28 @@ class InterruptTest(_ServerFixture):
         reader.join(timeout=5)
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(rest, [[]])
+
+    def test_interrupt_before_the_model_answers_returns_at_once(self):
+        self.server.mode = "thinking"
+        self.addCleanup(self.server.abort.set)
+        lane = self.lane()
+        rest = []
+        talk = threading.Thread(
+            target=lambda: rest.append(list(lane.converse("session-t", "first"))))
+        talk.start()
+        deadline = time.monotonic() + 5
+        while not self.server.requests and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started = time.monotonic()
+        lane.interrupt("session-t")
+        talk.join(timeout=5)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(rest, [[]])
+        # The abandoned question is not put to the model again.
+        self.server.mode = "stream"
+        list(lane.converse("session-t", "second"))
+        self.assertEqual([m["content"] for m in self.server.requests[-1]["messages"][1:]],
+                         ["second"])
 
     def test_a_reply_that_is_cut_off_is_not_a_finished_one(self):
         self.server.mode = "cutoff"

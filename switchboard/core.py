@@ -226,7 +226,7 @@ class Switchboard:
         self._seen_events = set()   # (task id, lane event key)
         self._threads = {}          # session key -> live answer threads
         self._asks = {}             # ask key -> _Ask, running (SB-19)
-        self._shown_news = set()    # finished events already on the page
+        self._told_news = set()     # events already handed to the page
 
     # -- clock -----------------------------------------------------------
 
@@ -352,22 +352,24 @@ class Switchboard:
 
     def _news(self):
         """A question or failure is spoken now; a finished task is only
-        shown, and stays unspoken until "status" reads it."""
+        shown, and stays unspoken until "status" reads it. The gateway
+        marks ``event_id`` spoken once sent: if the page has gone, the
+        event is still there for "status"."""
         outs = []
         for event in self._pending_events():
+            if event["id"] in self._told_news:
+                continue
             if event["kind"] in ("question", "failure"):
-                try:  # marked first, or a failing write repeats it
-                    self.ledger.mark_spoken(event["id"])
-                except Exception:
-                    continue
                 outs.append(Out("say", self._event_line(event),
                                 lane=event["lane"],
-                                data={"task_id": event["task_id"]}))
-            elif (event["kind"] == "completion"
-                    and event["id"] not in self._shown_news):
-                self._shown_news.add(event["id"])
+                                data={"task_id": event["task_id"],
+                                      "event_id": event["id"]}))
+            elif event["kind"] == "completion":
                 outs.append(Out("show", self._event_line(event),
                                 lane=event["lane"]))
+            else:
+                continue
+            self._told_news.add(event["id"])
         return outs
 
     def settle(self, session=None, timeout=None):

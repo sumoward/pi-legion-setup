@@ -235,7 +235,10 @@ class TestNews(WatcherCase):
         self.assertEqual([(o.kind, o.text) for o in outs],
                          [("say", "Pi, task 1, watched work: which repo?")])
         self.assertEqual(self.core.tick("s1"), [])   # once
-        self.assertEqual(self.ledger.pending_events(), [])
+        # Not spoken until the gateway has sent it: a page that dropped
+        # now still hears it from "status".
+        self.assertEqual([e["id"] for e in self.ledger.pending_events()],
+                         [outs[0].data["event_id"]])
 
     def test_failure_is_urgent_too(self):
         self.add_task()
@@ -304,6 +307,12 @@ class TestNews(WatcherCase):
             LaneEvent(key="u", kind="unknown", summary="cannot tell")]
         self.watcher.recover()
         self.assertEqual(self.watcher._intervals["pi"], 20.0)
+        # One lost task does not slow the checks on a healthy one.
+        self.add_task("pi-2")
+        self.lane.event_lists["pi-2"] = [
+            LaneEvent(key="k", kind="progress", summary="working")]
+        self.watcher.recover()
+        self.assertEqual(self.watcher._intervals["pi"], 10.0)
 
     def test_stop_does_not_wait_for_a_slow_first_check(self):
         self.add_task()

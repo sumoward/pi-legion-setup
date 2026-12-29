@@ -444,6 +444,18 @@ class GatewayWireTest(unittest.IsolatedAsyncioTestCase):
             frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
             self.assertEqual(frame["action"], "audio_stop")
 
+    async def test_news_is_marked_spoken_only_once_sent(self):
+        task = self.ledger.create_task("c", "pi", "build it")
+        self.ledger.add_event(task["id"], "failure", "it broke")
+        async with self.connect() as ws:
+            await self.recv_until(
+                ws, lambda f: "it broke" in (f.get("text") or ""))
+            for _ in range(50):
+                if not self.ledger.pending_events():
+                    break
+                await asyncio.sleep(0.05)
+        self.assertEqual(self.ledger.pending_events(), [])
+
     async def test_the_real_gateway_has_the_watcher_and_approvals(self):
         gateway = build_gateway(token=TOKEN, port=0,
                                 ledger_path=Path(self.tmp.name) / "real.db")

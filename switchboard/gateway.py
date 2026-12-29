@@ -982,6 +982,14 @@ class Gateway:
                     for frame in frames:
                         await send(frame)
                     await send(self._state_frame(final_call))
+                told = [out.data["event_id"] for out in outs
+                        if isinstance(out.data, dict) and "event_id" in out.data]
+                if told:  # sent: nothing above failed
+                    try:
+                        await asyncio.to_thread(
+                            self.switchboard.ledger.mark_spoken, told)
+                    except Exception:
+                        logger.warning("could not mark news as spoken")
 
         # Typed messages wait for the core one at a time, in order, but
         # never hold up the microphone or the stop button.
@@ -1046,6 +1054,9 @@ class Gateway:
             process_request=self.process_request,
             select_subprotocol=self._select_subprotocol,
             max_size=256 * 1024,
+            # A phone that changed network frees the one call within 20 s.
+            ping_interval=10,
+            ping_timeout=10,
             logger=ws_logger,
         )
         sockets = getattr(self._server, "sockets", None) or []

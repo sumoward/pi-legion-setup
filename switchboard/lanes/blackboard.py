@@ -214,7 +214,6 @@ class BlackboardLane(Lane):
         self.outbox = self._folder(outbox, "outbox")
         self.target = target or self.name
         self._by_client_id: dict[str, str] = {}
-        self._reported: set[str] = set()
 
     def _folder(self, value: str | Path | None, what: str) -> Path:
         path = (Path(value).expanduser() if value is not None
@@ -339,13 +338,9 @@ class BlackboardLane(Lane):
                 summary=(f"{self.name} cannot read the handoff folder for "
                          f"{external_id}: {exc}. Can you look at it?"))]
         if reply is not None:
-            event = self._reply_event(external_id, reply)
-            if event.key not in self._reported:
-                self._reported.add(event.key)
-                return [event]
-            # Reported once, even if the file is saved again. The note itself
-            # still says "open", which would undo what the reply said.
-            return []
+            # The same key every time: the ledger stores it once, and is
+            # offered it again if its write failed.
+            return [self._reply_event(external_id, reply)]
         if note is None:
             return [self.unknown_event(external_id, "no handoff note found")]
         return [self._note_event(external_id, note)]

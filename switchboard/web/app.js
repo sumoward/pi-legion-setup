@@ -159,6 +159,7 @@ const seenSayIds = new Set();
  */
 const audioModulePromise = import("./audio.js").catch(() => null);
 let callActive = false;
+let served = false; // this page has held the one call before
 let callEpoch = 0; // bumped by every start and every end
 let callCtx = null;
 let callStopMic = null;
@@ -379,6 +380,9 @@ function handleFrame(frame) {
   if (!frame || typeof frame.type !== "string") return;
 
   if (frame.type === "state") {
+    served = true;
+    failedAttempts = 0;
+    backoffMs = BACKOFF_START_MS;
     if (CALL_STATES.includes(frame.call)) setCallState(frame.call);
     // "Hang up", once goodbye has been said, ends the call here too:
     // the microphone goes off. A named idle is not that moment.
@@ -528,8 +532,6 @@ function connect() {
 
   ws.addEventListener("open", () => {
     if (socket !== ws) return;
-    failedAttempts = 0;
-    backoffMs = BACKOFF_START_MS;
     setStatus("Connected.", false);
     updateControls();
     ws.send(JSON.stringify({ type: "hello" }));
@@ -575,9 +577,10 @@ function connect() {
       setStatus("Disconnected.", false);
       return;
     }
-    if (event.code === 1013) {
-      // One active call: another tab or phone holds it. Retrying in
-      // a loop would fight it, so wait for Reconnect now.
+    if (event.code === 1013 && !served) {
+      // One active call: another tab or phone holds it, so wait for
+      // Reconnect now. A page that was connected keeps trying: after a
+      // change of network it is its own old connection in the way.
       wantConnected = false;
       setStatus("Another call is already active. Close that page," +
         " then choose Reconnect now.", true);

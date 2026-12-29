@@ -148,18 +148,19 @@ class Watcher:
         """Poll one lane's open tasks; a broken lane backs off.
 
         One task whose poll raises never stops the other tasks on the
-        same lane; after the pass a lane that raised doubles its
-        interval (capped), while lanes that worked keep the schedule.
+        same lane; a lane that could answer for none of its tasks
+        doubles its interval (capped), the others keep the schedule.
         """
-        failed = False
+        polled = failed = 0
         for task in self.ledger.open_tasks(lane=lane_id):
             if self._stop_flag.is_set():
                 return
             try:
-                failed |= self._poll_task(task)
+                failed += self._poll_task(task)
             except Exception:
-                failed = True   # a broken lane, never a broken loop
-        if failed:
+                failed += 1   # a broken lane, never a broken loop
+            polled += 1
+        if polled and failed == polled:   # one lost task slows nobody else
             self._intervals[lane_id] = min(
                 self._intervals[lane_id] * 2, self.max_interval)
         else:

@@ -137,8 +137,9 @@ class ManyLinesTest(BlackboardFixture):
         external_id = self.dispatch()
         lane = self.lane()
         self.write_reply(external_id, status="unclear", reply="Which shed?")
-        self.assertEqual([event.kind for event in lane.poll(external_id)], ["question"])
-        self.assertEqual(lane.poll(external_id), [])
+        for _ in range(2):
+            self.assertEqual([event.kind for event in lane.poll(external_id)],
+                             ["question"])
 
 
 class RedactionRefusalTest(BlackboardFixture):
@@ -159,17 +160,17 @@ class RedactionRefusalTest(BlackboardFixture):
 
 
 class ReplyReportedOnceTest(BlackboardFixture):
-    def test_reply_reported_once_even_if_file_saved_again(self):
+    def test_reply_keeps_its_key_if_the_file_is_saved_again(self):
         external_id = self.dispatch()
         lane = self.lane()
         path = self.write_reply(external_id)
         first = lane.poll(external_id)
         self.assertEqual([event.kind for event in first], ["completion"])
         key = first[0].key
-        # Saved again with the same content: nothing new is reported.
+        # Saved again with the same content: the same key, stored once.
         path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
         second = lane.poll(external_id)
-        self.assertNotIn("completion", [event.kind for event in second])
+        self.assertEqual([event.key for event in second], [key])
         # A fresh lane (restart) yields the same stable key, so core's
         # key dedupe drops the repeat.
         fresh = self.lane().poll(external_id)

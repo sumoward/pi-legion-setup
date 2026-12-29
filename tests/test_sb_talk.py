@@ -8,14 +8,18 @@ Ledger convention pinned here (open question 3 of the plan): a cut-off
 answer is marked with a " [cut off]" suffix on its turns row, not an
 events row -- live answers have no task id, and events require one.
 """
+import json
 import tempfile
 import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from switchboard.core import BUSY_MESSAGE, Out, Switchboard
 from switchboard.lanes.base import LaneError
 from switchboard.lanes.fake import FakeTalkLane, FakeWorkLane
+from switchboard.lanes.local_chat import LocalChatLane
 from switchboard.ledger import Ledger
 
 
@@ -413,7 +417,9 @@ class TestCutOff(TalkCase):
         sb.handle("s1", "put me through to qwen")
         sb.handle("s1", "first question")
         self.assertTrue(lane.started.wait(5), "the answer never started")
+        lane.started.clear()
         sb.handle("s1", "second question")  # barge-in: a new stream starts
+        self.assertTrue(lane.started.wait(5), "the second answer never started")
         sb.handle("s1", "stop")             # end the second stream too
         sb.settle("s1", timeout=5)
         self.assertEqual(lane.conversations,
@@ -436,6 +442,106 @@ class TestCutOff(TalkCase):
         self.assertEqual(len(turns), 1)
         self.assertTrue(turns[0]["text"].endswith("[cut off]"))
         self.assertEqual(lane.interrupted, ["s1"])
+
+
+
+class RealLaneTest(unittest.TestCase):
+    """The real Qwen lane waits for the model inside ``converse``."""
+
+    def setUp(self):
+        self.asked = []
+        self.free = threading.Event()  # set: the model answers
+        self.status = 200
+        case = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):  # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                case.asked.append([m["content"] for m in body["messages"][1:]])
+                if case.status == 200:
+                    case.free.wait(10)
+                try:
+                    self.send_response(case.status)
+                    self.end_headers()
+                    if case.status == 200:
+                        piece = {"choices": [{"delta": {"content": "Hello."}}]}
+                        self.wfile.write(b"data: %s\n\ndata: [DONE]\n\n"
+                                         % json.dumps(piece).encode())
+                except OSError:
+                    pass  # interrupted
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever,
+                                  kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(self.free.set)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ledger = Ledger(Path(tmp.name) / "ledger.db")
+        self.addCleanup(ledger.close)
+        self.lane = LocalChatLane(
+            id="qwen", name="Qwen", model="qwen4",
+            url=f"http://127.0.0.1:{server.server_port}/v1")
+        self.board = Switchboard(ledger, {"qwen": self.lane})
+        self.board.handle("s", "connect me to Qwen")
+
+    def wait_asked(self, count):
+        deadline = time.monotonic() + 5
+        while len(self.asked) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.asked), count)
+
+    def quick(self, text):
+        started = time.monotonic()
+        self.board.handle("s", text)
+        self.assertLess(time.monotonic() - started, 1, text)
+
+    def spoken(self):
+        self.board.settle("s", timeout=5)
+        return [out.text for out in self.board.tick("s") if out.kind == "say"]
+
+    def test_stop_gets_through_while_the_model_thinks(self):
+        self.quick("what is the time")
+        self.wait_asked(1)
+        self.quick("stop")
+        self.assertEqual(self.spoken(), [])
+
+    def test_a_new_question_replaces_one_still_being_thought_about(self):
+        self.quick("first question")
+        self.wait_asked(1)
+        self.quick("second question")
+        self.wait_asked(2)
+        self.free.set()
+        self.assertEqual(self.spoken(), ["Hello."])
+        self.assertEqual(self.asked[1], ["second question"])
+
+    def test_a_cut_before_the_lane_is_listening_still_counts(self):
+        entered, go = threading.Event(), threading.Event()
+        converse = self.lane.converse
+
+        def late(token, text):
+            entered.set()
+            go.wait(5)
+            return converse(token, text)
+
+        self.lane.converse = late
+        self.free.set()
+        self.quick("first question")
+        self.assertTrue(entered.wait(5))
+        self.quick("stop")
+        go.set()
+        self.assertEqual(self.spoken(), [])
+
+    def test_a_busy_model_says_so(self):
+        self.status = 429
+        self.quick("are you there")
+        self.assertEqual(self.spoken(), ["the local model is busy"])
 
 
 if __name__ == "__main__":

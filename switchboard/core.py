@@ -113,6 +113,7 @@ class _Session:
     last_batch: list = field(default_factory=list)
     connected: str | None = None    # live lane on the line (SB-15)
     active: object = None           # running answer (_Active), or None
+    previous: object = None         # latest answer, perhaps still ending
     message_for: str | None = None  # lane offered a message (live=False)
     last_answer: str = ""           # last live answer, for "give that to"
     response_outs: list = field(default_factory=list)
@@ -503,25 +504,47 @@ class Switchboard:
         # Barge-in: a new question cuts off whatever was streaming.
         self._cut_active(state)
         token = session_key  # the lane keeps history per session token
-        try:
-            stream = lane.converse(token, text)
-        except Exception:
-            return [self._say(state, f"{name} could not answer.",
-                              lane=lane_id)]
         active = _Active(lane_id=lane_id, name=name, token=token)
+        previous, state.previous = state.previous, active
         state.active = active
         worker = threading.Thread(target=self._stream,
-                                  args=(session_key, state, active, stream),
+                                  args=(session_key, state, active, lane,
+                                        text, previous),
                                   daemon=True)
         active.thread = worker
         self._threads.setdefault(session_key, []).append(worker)
         worker.start()
         return [Out("state", "thinking", data={"lane": lane_id})]
 
-    def _stream(self, session_key, state, active, stream):
-        """Consume one live answer in the background; pieces are data."""
+    def _end_previous(self, previous):
+        """Wait for the answer before this one, which was already cut.
+
+        One answer at a time per session, so the lane's token always
+        means the running one. The interrupt is repeated because a cut
+        can land before the lane has started listening for it.
+        """
+        lane = self.lanes.get(previous.lane_id)
+        previous.thread.join(0.05)
+        while previous.thread.is_alive():
+            if previous.cut:
+                lane.interrupt(previous.token)
+            previous.thread.join(0.05)
+
+    def _stream(self, session_key, state, active, lane, text, previous):
+        """Ask and consume one live answer in the background; pieces are data.
+
+        ``converse`` may wait for the model, so it runs here and never
+        under the lock: "stop" must get through while the model thinks.
+        """
         error = None
+        stream = ()
         try:
+            if previous is not None:
+                self._end_previous(previous)
+            if not active.cut:
+                stream = lane.converse(active.token, text)
+                if active.cut:  # the cut may have come too early to be seen
+                    lane.interrupt(active.token)
             for piece in stream:
                 with self._lock:
                     # A piece the lane already produced is heard, even

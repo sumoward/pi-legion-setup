@@ -3,6 +3,7 @@
 Only a job's own branch is ever written. Nothing here pushes or touches the base branch.
 """
 
+import os
 from pathlib import Path, PurePosixPath
 import subprocess
 
@@ -83,6 +84,12 @@ def stage(worktree, branch, files):
         if path.is_dir() and not path.is_symlink():
             raise GitError(f"{name!a} is a directory, not a file")
     git(worktree, "add", "-A", "--", *files)
+
+
+def left_out(worktree, files):
+    """Listed files that exist but Git does not hold, such as those in an ignored directory."""
+    held = git(worktree, "ls-files", "-z", "--", *files).stdout.decode(errors="surrogateescape").split("\0")
+    return sorted(name for name in files if os.path.lexists(Path(worktree, name)) and name not in held)
 
 
 def commit_staged(worktree, branch, message):

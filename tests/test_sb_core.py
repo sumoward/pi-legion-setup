@@ -419,7 +419,8 @@ class TestNotAvailableYet(CoreCase):
     def test_connect_talk_ask_all(self):
         outs = self.sb.handle("s1", "put me through to Claude")
         self.assertEqual(say_texts(outs),
-                         ["Connecting to Claude is not available yet."])
+                         ["Claude isn't live right now and answers later. "
+                          "Want to leave a message?"])
         outs = self.sb.handle("s1", "ask everyone what they think")
         self.assertEqual(say_texts(outs),
                          ["Asking everyone is not available yet."])
@@ -428,7 +429,7 @@ class TestNotAvailableYet(CoreCase):
                                            text="hello")):
             outs = self.sb.handle("s1", "hello")
         self.assertEqual(say_texts(outs),
-                         ["Talking to Paul is not available yet."])
+                         ["I'm not talking to Paul right now."])
         self.assertEqual(self.ledger.open_tasks(), [])
         self.assertEqual(self.claude.dispatch_calls, [])
         self.assertEqual(self.paul.conversations, [])

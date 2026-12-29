@@ -326,6 +326,60 @@ class EchoGuardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.handled, ["status", "Pi, check the build"])
 
 
+class RealTimingTest(unittest.IsolatedAsyncioTestCase):
+    """The engine sends a final 0.8 s after the words end."""
+
+    async def test_words_begun_while_speaking_are_not_routed_later(self):
+        clock, speak = FakeClock(), FakeSpeak(block=True)
+        core = ScriptedCore([[Out("say", "One.")]])
+        call = make_call(core, clock=clock, speak=speak)
+        await call.utterance("status")
+        self.assertTrue(await wait_until(lambda: call.state == "speaking"))
+        await call.speech_start()
+        await call.speech_end()
+        clock.advance(2)
+        await call.handle_final("Pi, check the build")
+        self.assertEqual(core.handled, ["status"])
+        await call.speech_start()  # said again, in the quiet
+        await call.handle_final("Pi, check the build")
+        self.assertEqual(core.handled, ["status", "Pi, check the build"])
+
+    async def test_nothing_is_spoken_over_brian_and_his_words_count(self):
+        speak = FakeSpeak(block=True)
+        core = ScriptedCore()
+        call = make_call(core, speak=speak)
+        await call.speech_start()
+        await call.deliver([Out("say", "Claude is done.")])
+        await asyncio.sleep(0.02)
+        self.assertEqual(speak.spoken, [])
+        await call.speech_end()
+        self.assertTrue(await wait_until(lambda: speak.spoken))
+        await call.handle_final("Pi, check the build")
+        self.assertEqual(core.handled, ["Pi, check the build"])
+        await call.close()
+
+    async def test_interrupted_or_cut_answers_are_shown_not_spoken(self):
+        speak, frames = FakeSpeak(block=False), FrameCollector()
+        call = make_call(ScriptedCore(), emit=frames, speak=speak)
+        turn = call.turn
+        await call.interrupt()
+        await call.deliver([Out("say", "Claude, task 1, tidy.")], turn)
+        await call.deliver([Out("say", "Half an ans", data={"cut": True})])
+        await asyncio.sleep(0.02)
+        self.assertEqual(speak.spoken, [])
+        self.assertEqual([f.get("text") for f in frames.frames],
+                         ["Claude, task 1, tidy.", "Half an ans"])
+
+    async def test_nothing_is_routed_after_hanging_up(self):
+        core = ScriptedCore([[Out("state", "hang_up", data={"call": "idle"})]])
+        call = make_call(core)
+        await call.utterance("hang up")
+        self.assertEqual(call.state, "idle")
+        await call.speech_start()
+        await call.handle_final("Claude, check the build")
+        self.assertEqual(core.handled, ["hang up"])
+
+
 class EngineLossTest(unittest.IsolatedAsyncioTestCase):
     async def test_lost_listen_engine_falls_back_to_typing(self):
         collector = FrameCollector()
@@ -340,6 +394,7 @@ class EngineLossTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(GAVE_UP_MESSAGE, errors[-1]["message"])
         self.assertEqual(call.state, "listening")
         await call.utterance("status")
+        self.assertTrue(await wait_until(lambda: speak.spoken))
         self.assertEqual(speak.spoken[0][1], "Done.")
 
     async def test_lost_engine_message_never_carries_exception_text(self):

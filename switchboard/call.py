@@ -22,18 +22,22 @@ Rules this module implements:
 1. Speech start while speaking stops the sound at once: the engine
    is cancelled in the same turn, the interrupted reply is dropped
    from the queue, and an interrupted answer never carries on later
-   (a per-reply cancel token discards whatever the core returns
-   afterwards).
+   (a per-reply cancel token keeps whatever the core returns
+   afterwards silent).  Those words are still shown, because the
+   core may already have sent the work.
 2. While speaking and for 300 ms after speaking ends (measured
    from the last sentence finishing, the echo tail), only stop
    words act: a final transcript that parses to ``stop`` or
    ``hang_up`` passes, anything else is treated as the switchboard's
-   own voice and is dropped without ever reaching the core.  A
+   own voice and is dropped without ever reaching the core.  What
+   counts is when the words *started*: the engine sends the final
+   0.8 s after they end, long after the window has closed.  A
    client that reports headphones (``headphones: true`` on hello)
    has a clean mic, so the guard lifts entirely.
 3. A lost speech engine falls back to typing: the error message is
    passed to the client as a plain ``error`` frame, the call stays
    in ``listening`` and typed text keeps working.
+4. Nothing is spoken while Brian is talking; it waits for him to end.
 
 Standard library only; ``websockets`` is never imported here (the
 gateway owns the transport).  Nothing in this module logs or stores
@@ -46,6 +50,7 @@ import asyncio
 import inspect
 import logging
 import time
+from types import SimpleNamespace
 
 from .router import parse as parse_route
 from .speaker import SpeechQueue
@@ -59,6 +64,7 @@ __all__ = [
 logger = logging.getLogger("switchboard.call")
 
 PROTECT_SECONDS = 0.3
+TALK_LIMIT = 15.0  # longest wait for Brian to finish talking
 CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
 _STOP_KINDS = frozenset(("stop", "hang_up"))
@@ -77,30 +83,38 @@ class Call:
         emit=None,
         clock=None,
         priority_for=None,
+        frame_for=None,
     ):
         self.core = core
         self.session = str(session)
         self._speak = speak_sink
-        self._emit = emit if emit is not None else None
+        self._emit = emit
         self._clock = clock if clock is not None else time.monotonic
         # Outs carry no priority: by default every say is a reply, so
         # a barge-in drops the whole answer.  Pass priority_for(out)
         # to map report lines to "report" (SB-04: stop keeps them).
         self._priority_for = priority_for or (lambda out: "reply")
+        # The gateway maps outs to frames itself, so that say ids stay
+        # unique across typed and spoken answers.
+        self._frame_for = frame_for or self._plain_frame
         self.queue = SpeechQueue()
         self._state = "listening"  # a connected call listens
         self._headphones = False
-        self._turn = 0             # cancel token: one per reply
+        self._turn = 0             # cancel token: grows on each interrupt
+        self._started_guarded = None  # was the echo guard on at speech start
+        self._quiet = asyncio.Event()  # clear while Brian is talking
+        self._quiet.set()
+        self._tasks = set()        # keeps scheduled work alive
         self._protect_until = 0.0  # clock value the guard ends at
         self._say_seq = 0          # say frame ids (contract)
         self._audio_seq = 0        # playback ids for the engine
         self._lane_pairs: list = []  # (SpeechItem, lane) by identity
         self._current_audio = None
-        self._handle_task = None
         self._play_task = None
         self._listen_task = None
         self._idle_pending = False
         self._engine_lost = False
+        self._speak_lost = False
         self._closed = False
 
     # -- state ---------------------------------------------------------------
@@ -108,6 +122,11 @@ class Call:
     @property
     def state(self):
         return self._state
+
+    @property
+    def turn(self):
+        """Take this before asking the core, and give it to deliver()."""
+        return self._turn
 
     @property
     def headphones(self):
@@ -121,9 +140,12 @@ class Call:
         """Send one frame; ``emit`` may be sync or async."""
         if self._emit is None:
             return
-        result = self._emit(frame)
-        if inspect.isawaitable(result):
-            await result
+        try:
+            result = self._emit(frame)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            pass  # the page has gone; the gateway ends the call
 
     async def _set_state(self, state):
         if state not in CALL_STATES or state == self._state:
@@ -151,15 +173,24 @@ class Call:
         listen.on_end = lambda: self._schedule(self.speech_end())
         listen.on_final = (
             lambda text, ms=0: self._schedule(self.handle_final(text, ms)))
+        listen.on_drop = self._listen_dropped
         self._listen_task = asyncio.ensure_future(self._run_listen(listen))
         return self._listen_task
 
     def _schedule(self, coro):
         try:
-            return asyncio.ensure_future(coro)
+            task = asyncio.ensure_future(coro)
         except RuntimeError:  # no loop (shutdown race): drop it
             coro.close()
             return None
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def _listen_dropped(self):
+        # No speech_end will come for words cut off by a lost connection.
+        self._started_guarded = None
+        self._quiet.set()
 
     async def _run_listen(self, listen):
         try:
@@ -185,21 +216,28 @@ class Call:
 
     async def speech_start(self):
         """Mic VAD fired: barge-in.  Speaking stops at once."""
-        if self._closed:
+        if self._closed or self._state == "idle":
             return
+        self._started_guarded = self._protected() and not self._headphones
+        self._quiet.clear()
         if (self._state in ("speaking", "thinking")
                 or self._current_audio is not None):
             await self.interrupt()
 
     async def speech_end(self):
-        """Mic VAD ended a utterance; the final transcript decides."""
+        """Mic VAD ended an utterance; the final transcript decides."""
+        self._quiet.set()
 
     async def handle_final(self, text, ms=0):
         """One final transcript from the engine."""
+        self._quiet.set()
+        guarded, self._started_guarded = self._started_guarded, None
+        if guarded is None:  # no speech_start came: go by the time now
+            guarded = self._protected() and not self._headphones
         text = (text or "").strip()
-        if not text or self._closed:
+        if not text or self._closed or self._state == "idle":
             return
-        if self._protected() and not self._headphones:
+        if guarded:
             kind = parse_route(text).kind
             if kind not in _STOP_KINDS:
                 # Almost certainly the switchboard's own voice:
@@ -217,83 +255,100 @@ class Call:
         text = (text or "").strip()
         if not text:
             return
-        self._turn += 1
         turn = self._turn
         heard = {"type": "heard", "text": text}
         if client_id is not None:
             heard["client_id"] = client_id
         await self._push(heard)
         await self._set_state("thinking")
-        self._handle_task = asyncio.ensure_future(self._run_core(text, turn))
-        try:
-            await self._handle_task
-        except asyncio.CancelledError:
-            if self._handle_task is not None and self._handle_task.cancelled():
-                return  # interrupted: the answer never carries on
-            raise
-        finally:
-            if self._handle_task is not None and self._handle_task.done():
-                self._handle_task = None
-
-    async def _run_core(self, text, turn):
         try:
             outs = await asyncio.to_thread(self.core.handle, self.session, text)
-        except asyncio.CancelledError:
-            raise
         except Exception:
             # Never echo exception text: it may carry paths or keys.
             logger.warning("switchboard core failed handling an utterance")
             await self._push({"type": "error",
                               "message": "Something went wrong handling that. "
                                          "Nothing was sent."})
-            if turn == self._turn:
-                await self._set_state("listening")
-            return
-        if turn != self._turn:
-            return  # interrupted mid-answer: dropped, never carried on
+            outs = []
+        await self.deliver(outs, turn)
+        if self._state == "thinking" and turn == self._turn and not self.queue:
+            await self._set_state("listening")
+
+    @staticmethod
+    def _data(out):
+        data = getattr(out, "data", None)
+        return data if isinstance(data, dict) else {}
+
+    def _plain_frame(self, out):
+        kind, text = getattr(out, "kind", ""), getattr(out, "text", "")
+        lane = getattr(out, "lane", None)
+        if kind == "say":
+            self._say_seq += 1
+            return {"type": "say", "id": self._say_seq, "lane": lane, "text": text}
+        if kind == "card":
+            return {"type": "card", "approval": self._data(out).get("approval"),
+                    "text": text}
+        if kind == "state":
+            return {"type": "state", "action": text}
+        return {"type": "show", "lane": lane, "text": text}
+
+    async def deliver(self, outs, turn=None):
+        """Show what the core returned, and read its answers out.
+
+        ``turn`` is the call's turn from before the core was asked: if
+        Brian interrupted since, the words are shown but not spoken.
+        """
         for out in outs or []:
-            kind = getattr(out, "kind", "")
-            lane = getattr(out, "lane", None)
-            data = getattr(out, "data", None) or {}
-            if kind == "say":
-                self._say_seq += 1
-                await self._push({"type": "say", "id": self._say_seq,
-                                  "lane": lane,
-                                  "text": getattr(out, "text", "")})
-                items = self.queue.enqueue(out.text or "",
-                                           self._priority_for(out))
-                self._lane_pairs.extend((item, lane) for item in items)
-            elif kind == "show":
-                await self._push({"type": "show", "lane": lane,
-                                  "text": getattr(out, "text", "")})
-            elif kind == "card":
-                approval = data.get("approval") if isinstance(data, dict) \
-                    else None
-                await self._push({"type": "card", "approval": approval,
-                                  "text": getattr(out, "text", "")})
-            elif kind == "state":
-                call = data.get("call") if isinstance(data, dict) else None
-                if call == "idle":
-                    # Goodbye first (if anything was said), then idle.
-                    self._idle_pending = True
-                    continue
-                await self._push({"type": "state",
-                                  "call": call if call in CALL_STATES
-                                  else "listening",
-                                  "action": getattr(out, "text", "")})
+            stale = self._closed or (turn is not None and turn != self._turn)
+            if self._data(out).get("call") == "idle":
+                self._idle_pending = True  # goodbye first, then idle
+                continue
+            frame = self._frame_for(out)
+            if frame["type"] == "say":
+                if stale:
+                    frame = {"type": "show", "lane": frame.get("lane"),
+                             "text": frame.get("text")}
+                elif not self._data(out).get("cut"):
+                    self._enqueue(out)
+            elif frame["type"] == "state":
+                frame["call"] = self._state
+            await self._push(frame)
+        await self.play()
+
+    async def speak_frames(self, frames):
+        """Read out the answers in frames the page already has."""
+        for frame in frames:
+            if frame.get("type") == "state" and frame.get("call") == "idle":
+                self._idle_pending = True
+            elif (frame.get("type") == "say"
+                    and not (frame.get("data") or {}).get("cut")):
+                self._enqueue(SimpleNamespace(**frame))
+        await self.play()
+
+    def _enqueue(self, out):
+        if self._speak is None or self._speak_lost or self._state == "idle":
+            return
+        items = self.queue.enqueue(getattr(out, "text", "") or "",
+                                   self._priority_for(out))
+        lane = getattr(out, "lane", None)
+        self._lane_pairs.extend((item, lane) for item in items)
+
+    async def play(self):
+        """Speak what is queued; with nothing to say, go idle if asked."""
+        if self._closed:
+            return
         if self.queue:
             self._start_play()
         elif self._idle_pending:
             self._idle_pending = False
             await self._set_state("idle")
-        elif turn == self._turn and self._state == "thinking":
-            await self._set_state("listening")
 
     # -- the speaker direction -------------------------------------------------
 
     def _lane_for(self, item):
-        for queued_item, lane in self._lane_pairs:
+        for index, (queued_item, lane) in enumerate(self._lane_pairs):
             if queued_item is item:
+                del self._lane_pairs[:index + 1]
                 return lane
         return None
 
@@ -303,9 +358,13 @@ class Call:
         self._play_task = asyncio.ensure_future(self._play_loop())
 
     async def _play_loop(self):
-        await self._set_state("speaking")
         try:
             while self.queue:
+                if not self._quiet.is_set():
+                    try:
+                        await asyncio.wait_for(self._quiet.wait(), TALK_LIMIT)
+                    except TimeoutError:
+                        self._quiet.set()
                 item = self.queue.next()
                 if item is None:
                     break
@@ -313,22 +372,24 @@ class Call:
                 self._audio_seq += 1
                 audio_id = f"say-{self._audio_seq}"
                 self._current_audio = audio_id
-                if self._speak is not None:
-                    try:
-                        await self._speak.speak(audio_id, item.text, lane)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        from .speech import SpeechError
-                        message = str(exc) if isinstance(exc, SpeechError) \
-                            else "could not speak through the engine"
-                        await self._engine_lost_message(message)
-                        return
+                await self._set_state("speaking")
+                try:
+                    await self._speak.speak(audio_id, item.text, lane)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    from .speech import SpeechError
+                    message = str(exc) if isinstance(exc, SpeechError) \
+                        else "could not speak through the engine"
+                    self._speak_lost = True
+                    self.queue.clear()
+                    await self._engine_lost_message(message)
+                    return
                 self.queue.finish()
                 self._current_audio = None
         finally:
             self._current_audio = None
-            if not self._engine_lost:
+            if self._state == "speaking":
                 # The echo tail: the guard runs 300 ms past the last
                 # sentence, measured from when speaking ended.
                 self._protect_until = self._clock() + PROTECT_SECONDS
@@ -342,9 +403,6 @@ class Call:
         """Stop the sound at once; the interrupted answer never carries on."""
         self._turn += 1
         was_speaking = self._state == "speaking" or self._current_audio is not None
-        handle = self._handle_task
-        if handle is not None and not handle.done():
-            handle.cancel()
         play = self._play_task
         if (play is not None and not play.done()
                 and play is not asyncio.current_task()):
@@ -370,13 +428,14 @@ class Call:
     # -- lifecycle -------------------------------------------------------------
 
     async def close(self):
-        """End the call: cancel every task; the session keeps its state."""
+        """End the call: stop sound and mic; the session keeps its state."""
         self._closed = True
         self._turn += 1
-        tasks = [task for task in (self._listen_task, self._play_task,
-                                   self._handle_task)
+        # An utterance the core already has is left to finish: the work
+        # may be sent, so its answer is still shown.
+        tasks = [task for task in (self._listen_task, self._play_task)
                  if task is not None and not task.done()]
-        self._listen_task = self._play_task = self._handle_task = None
+        self._listen_task = self._play_task = None
         for task in tasks:
             task.cancel()
         if tasks:

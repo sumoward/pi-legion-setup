@@ -565,7 +565,9 @@ class Switchboard:
                            lane=active.lane_id)
         outs = []
         if text:
-            outs = [Out("say", sentence, lane=active.lane_id)
+            # "cut": show these words, but do not read them out in a call.
+            outs = [Out("say", sentence, lane=active.lane_id,
+                        data={"cut": True} if active.cut else None)
                     for sentence in speakable(text)]
         elif error is not None:
             if str(error).strip() == BUSY_MESSAGE:

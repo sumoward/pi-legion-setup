@@ -5,7 +5,6 @@ See ``switchboard/CONTRACT.md`` and ``switchboard/speech/pi_speech.py``.
 
 from .pi_speech import (
     CONNECT_FAILED_MESSAGE,
-    DEFAULT_VOICE,
     GAVE_UP_MESSAGE,
     NOT_READY_MESSAGE,
     ListenStream,
@@ -16,7 +15,6 @@ from .pi_speech import (
 
 __all__ = [
     "CONNECT_FAILED_MESSAGE",
-    "DEFAULT_VOICE",
     "GAVE_UP_MESSAGE",
     "NOT_READY_MESSAGE",
     "ListenStream",

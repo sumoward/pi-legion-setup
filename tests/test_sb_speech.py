@@ -164,15 +164,15 @@ class SpeakTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(stream.run())
         await wait_connected(stream)
         await stream.speak("id-1", "first half", lane="claude")
-        await stream.speak("id-2", "second half", lane="paul")  # unmapped: lane id
-        await stream.speak("id-3", "no lane")  # default voice
+        await stream.speak("id-2", "second half", lane="paul")  # unmapped
+        await stream.speak("id-3", "no lane")
         await asyncio.sleep(0.01)
         self.assertEqual(
             [json.loads(s) for s in conn.sent],
             [
                 {"type": "speak", "id": "id-1", "text": "first half", "voice": "voice-claude"},
-                {"type": "speak", "id": "id-2", "text": "second half", "voice": "paul"},
-                {"type": "speak", "id": "id-3", "text": "no lane", "voice": "default"},
+                {"type": "speak", "id": "id-2", "text": "second half"},
+                {"type": "speak", "id": "id-3", "text": "no lane"},
             ],
         )
         await finish(task)
@@ -301,6 +301,54 @@ class ReconnectTest(unittest.IsolatedAsyncioTestCase):
             await stream.run()
         self.assertEqual(str(caught.exception), GAVE_UP_MESSAGE)
         self.assertNotIn("127.0.0.1:9", str(caught.exception))
+
+
+class RealEngineTest(unittest.IsolatedAsyncioTestCase):
+    """What pi-speech 0.2.0 was seen to do."""
+
+    async def test_sockets_use_ws_and_microphone_sound_is_sent(self):
+        conn = FakeConn()
+        fake = FakeSpeech([conn])
+        stream = fake.engine.listen()
+        await stream.send_audio(b"\x01\x00")  # not connected: dropped
+        task = asyncio.create_task(stream.run())
+        await wait_connected(stream)
+        await stream.send_audio(b"\x02\x00")
+        self.assertEqual(fake.connects, ["ws://127.0.0.1:9/listen"])
+        self.assertEqual(conn.sent, [b"\x02\x00"])
+        await finish(task)
+
+    async def test_ready_frames_alone_do_not_keep_a_bad_engine_alive(self):
+        conns = [FakeConn() for _ in range(9)]
+        for conn in conns:
+            conn.inbox.put_nowait(frame({"type": "ready"}))
+            conn.drop()
+        fake = FakeSpeech(conns, max_reconnects=2)
+        with self.assertRaises(SpeechError):
+            await asyncio.wait_for(fake.engine.listen().run(), 5)
+        self.assertEqual(len(fake.connects), 3)
+
+    async def test_error_text_and_a_sentence_sent_before_connecting(self):
+        conn, errors = FakeConn(), []
+        fake = FakeSpeech([conn])
+        stream = fake.engine.speak(on_error=lambda *args: errors.append(args))
+        early = asyncio.create_task(stream.speak("a", "hello"))
+        await asyncio.sleep(0)
+        task = asyncio.create_task(stream.run())
+        await asyncio.wait_for(early, 2)
+        self.assertEqual(len(conn.sent), 1)
+        await conn.push(frame({"type": "error", "id": "a", "error": "unknown voice x"}))
+        await asyncio.sleep(0.01)
+        self.assertEqual(errors, [("a", "unknown voice x")])
+        await finish(task)
+
+    async def test_a_sentence_does_not_wait_for_a_stream_that_gave_up(self):
+        stream = FakeSpeech([], max_reconnects=0).engine.speak()
+        waiting = asyncio.create_task(stream.speak("a", "hello"))
+        with self.assertRaises(SpeechError):
+            await stream.run()
+        with self.assertRaises(SpeechError):
+            await asyncio.wait_for(waiting, 1)
 
 
 class TokenHygieneTest(unittest.IsolatedAsyncioTestCase):

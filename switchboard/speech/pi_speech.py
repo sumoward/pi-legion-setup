@@ -2,29 +2,32 @@
 
 Two directions, one async class each:
 
-- :class:`ListenStream` on ``WS /listen``: the engine sends
+- :class:`ListenStream` on ``WS /listen``: the client sends the
+  microphone as binary 16 kHz mono PCM16LE; the engine answers with
   ``speech_start``, ``speech_end`` and ``final {text, ms}`` JSON text
-  frames while the microphone is open.  The client only receives; it
-  never sends on this socket.
+  frames.  The final comes after 0.8 s of silence.
 - :class:`SpeakStream` on ``WS /speak/stream``: the client sends
   ``{type: speak, id, text, voice}`` to queue a sentence and
   ``{type: cancel, id}`` to stop one reply.  The engine answers with a
   ``start`` frame, binary chunks (one byte id length, the id, then
   44.1 kHz mono PCM16LE samples), a ``done`` frame per id and an
-  ``error`` frame when something went wrong.
+  ``error`` frame when something went wrong.  Sound is made faster
+  than it plays: ``done`` means made, not heard.
 - :meth:`PiSpeech.health` on ``GET /health`` answers one JSON object.
 
+Checked against pi-speech 0.2.0.  Both sockets open with a ``ready``
+frame.
+
 Voice name per lane: ``PiSpeech(voices={"claude": "..."})`` maps a lane
-id to the voice name used for that lane; a lane missing from the
-mapping speaks with its own lane id, and no lane at all uses the
-``"default"`` voice.
+id to the voice name used for that lane.  Any other lane uses the
+engine's own default voice: the engine refuses names it does not know.
 
 Reconnect with a limit: a dropped connection is re-opened up to
 ``max_reconnects`` times, waiting ``backoff_base * 2**drops`` seconds
 (capped at ``backoff_cap``) before every reconnect, so an engine that
 sends one good frame and then drops cannot cause a busy loop.  The
 drop count is reset only by a frame received cleanly, never by a
-reconnect.  When the limit is reached the stream raises
+reconnect or its ``ready`` frame.  When the limit is reached the stream raises
 :class:`SpeechError` with a plain message.
 
 The device token, when one is set, is only ever presented in a
@@ -39,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -50,7 +54,7 @@ SEND_FAILED_MESSAGE = "could not send to the speech engine"
 
 log = logging.getLogger("switchboard.speech")
 
-DEFAULT_VOICE = "default"
+SEND_WAIT = 5.0  # seconds a sentence waits for the connection
 
 
 class SpeechError(RuntimeError):
@@ -99,11 +103,9 @@ class PiSpeech:
 
     # --- voice per lane ---------------------------------------------------
 
-    def voice_for(self, lane: str | None) -> str:
-        """The voice name for a lane; lane id, or ``"default"`` for none."""
-        if lane is None:
-            return DEFAULT_VOICE
-        return self.voices.get(lane, lane)
+    def voice_for(self, lane: str | None) -> str | None:
+        """The voice name for a lane; None means the engine's default."""
+        return self.voices.get(lane)
 
     def backoff(self, drops: int) -> float:
         """Seconds to wait before reconnect number ``drops + 1``."""
@@ -177,10 +179,16 @@ class _Stream:
         self.engine = engine
         self.path = path
         self.ws = None
+        self.on_drop = None  # called whenever the connection is lost
+        self._up = asyncio.Event()
+        self._over = False
 
     async def _open(self) -> None:
         try:
-            self.ws = await self.engine._connect(self.engine.base_url + self.path)
+            # The address is given as http(s); sockets need ws(s).
+            url = re.sub("^http", "ws", self.engine.base_url) + self.path
+            self.ws = await self.engine._connect(url)
+            self._up.set()
         except SpeechError:
             raise
         except Exception:
@@ -190,12 +198,20 @@ class _Stream:
         ws, self.ws = self.ws, None
         if ws is None:
             return
+        self._up.clear()
+        if self.on_drop is not None:
+            self.on_drop()
         try:
             await ws.close()
         except Exception:
             pass
 
     async def _send(self, frame: dict) -> None:
+        if self.ws is None and not self._over:
+            try:
+                await asyncio.wait_for(self._up.wait(), SEND_WAIT)
+            except TimeoutError:
+                pass
         if self.ws is None:
             raise SpeechError(SEND_FAILED_MESSAGE + ": not connected")
         try:
@@ -205,14 +221,23 @@ class _Stream:
 
     async def run(self) -> None:
         """Stay connected, dispatch frames, reconnect with a limit."""
+        try:
+            await self._run()
+        finally:
+            self._over = True
+            self._up.set()  # let go of a sentence waiting to be sent
+
+    async def _run(self) -> None:
         drops = 0
         while True:
             try:
                 await self._open()
                 while True:
                     frame = await self.ws.recv()
-                    self._dispatch(frame)
-                    drops = 0  # only a frame received cleanly resets the count
+                    # Only a frame received cleanly resets the count; the
+                    # "ready" every new connection starts with does not.
+                    if self._dispatch(frame) != "ready":
+                        drops = 0
             except asyncio.CancelledError:
                 await self._close()
                 raise
@@ -224,7 +249,7 @@ class _Stream:
             await self.engine._sleep(self.engine.backoff(drops))
             drops += 1
 
-    def _dispatch(self, frame) -> None:  # pragma: no cover - overridden
+    def _dispatch(self, frame) -> str | None:  # pragma: no cover - overridden
         raise NotImplementedError
 
 
@@ -237,9 +262,18 @@ class ListenStream(_Stream):
         self.on_end = on_end
         self.on_final = on_final
 
-    def _dispatch(self, frame) -> None:
+    async def send_audio(self, pcm: bytes) -> None:
+        """Pass microphone sound on; dropped while not connected."""
+        if self.ws is None:
+            return
+        try:
+            await self.ws.send(pcm)
+        except Exception:
+            pass  # the run loop sees the drop and reconnects
+
+    def _dispatch(self, frame) -> str | None:
         if isinstance(frame, (bytes, bytearray)):
-            return  # /listen carries text frames only
+            return None  # the engine answers in text frames only
         message = json.loads(frame)
         if not isinstance(message, dict):
             raise ValueError("listen frame is not a JSON object")
@@ -253,6 +287,7 @@ class ListenStream(_Stream):
         elif kind == "final":
             if self.on_final is not None:
                 self.on_final(str(message.get("text", "")), message.get("ms", 0))
+        return kind
 
 
 class SpeakStream(_Stream):
@@ -269,17 +304,19 @@ class SpeakStream(_Stream):
         self.on_error = on_error
 
     async def speak(self, id: str, text: str, lane: str | None = None) -> None:
-        await self._send(
-            {"type": "speak", "id": id, "text": text, "voice": self.engine.voice_for(lane)}
-        )
+        frame = {"type": "speak", "id": id, "text": text}
+        voice = self.engine.voice_for(lane)
+        if voice:
+            frame["voice"] = voice
+        await self._send(frame)
 
     async def cancel(self, id: str) -> None:
         await self._send({"type": "cancel", "id": id})
 
-    def _dispatch(self, frame) -> None:
+    def _dispatch(self, frame) -> str | None:
         if isinstance(frame, (bytes, bytearray)):
             self._chunk(bytes(frame))
-            return
+            return None
         message = json.loads(frame)
         if not isinstance(message, dict):
             raise ValueError("speak frame is not a JSON object")
@@ -293,10 +330,11 @@ class SpeakStream(_Stream):
         elif kind == "error":
             if self.on_error is not None:
                 self.on_error(message.get("id"), self._error_message(message))
+        return kind
 
     @staticmethod
     def _error_message(message: dict) -> str:
-        raw = str(message.get("message") or "")
+        raw = str(message.get("error") or message.get("message") or "")
         if message.get("code") == 503 or "not_ready" in raw:
             return NOT_READY_MESSAGE
         return raw or "the speech engine reported an error"

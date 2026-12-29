@@ -61,6 +61,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIELDS = ("Task", "From", "To", "Ask", "Context", "Reply")
 FROM = "switchboard"
 NOTE_SUFFIX = ".md"
+REPLY_LIMIT = 1000  # characters of a reply that are reported
 
 _FIELD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 ]*)[ \t]*:[ \t]*(.*)$")
 _STATUS_RE = re.compile(r"(?i)^status[ \t]*:[ \t]*(\S*)$")
@@ -148,12 +149,15 @@ def _parse_note(text: str) -> Note:
             note.status = match.group(1).strip().lower()
             index += 1
     in_log = False
-    current = None
+    current = None  # the field that further lines belong to
     for line in lines[index:]:
         stripped = line.strip()
         if not stripped:
+            if current != "Reply":
+                current = None
             continue
-        if stripped.lower().lstrip("#").strip() == "change log":
+        if (stripped.lower().lstrip("#").strip() == "change log"
+                and (current != "Reply" or stripped.startswith("#"))):
             in_log = True
             continue
         if in_log:
@@ -165,7 +169,7 @@ def _parse_note(text: str) -> Note:
         match = None if current == "Reply" else _FIELD_RE.match(stripped)
         name = match.group(1).strip().capitalize() if match else None
         if name in FIELDS:
-            current = name
+            current = name if name in ("Ask", "Context", "Reply") else None
             note.fields[name] = match.group(2).strip()
         elif current:
             note.fields[current] = f"{note.fields[current]}\n{stripped}".strip()
@@ -349,7 +353,9 @@ class BlackboardLane(Lane):
     def _reply_event(self, external_id: str, reply: Note) -> LaneEvent:
         task = _clean(reply.fields.get("Task") or external_id, 80) or external_id
         raw = reply.fields.get("Reply") or " ".join(reply.body)
-        text = _clean(raw)
+        text = _clean(raw, REPLY_LIMIT)
+        if len(" ".join(raw.split())) > REPLY_LIMIT:
+            text = f"{text}... There is more in the note."
         status = reply.status
         # The key is a hash of the reply content: saving the file
         # again with the same text keeps the same key (and core drops

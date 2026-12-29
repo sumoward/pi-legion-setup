@@ -114,6 +114,25 @@ class ManyLinesTest(BlackboardFixture):
         self.assertIn("sold the bike", second[0].summary)
         self.assertNotEqual(first[0].key, second[0].key)
 
+    def test_reply_without_a_reply_field_still_counts(self):
+        for client, gap in (("gap", "\n\n"), ("no-gap", "\n")):
+            external_id = self.dispatch(client_id=client)
+            (self.inbox / f"{external_id}.md").write_text(
+                f"status: done\nTask: the shed{gap}I finished it.\n")
+            event = self.lane().poll(external_id)[0]
+            self.assertEqual(event.kind, "completion")
+            self.assertIn("for the shed: I finished it.", event.summary)
+
+    def test_reply_may_mention_a_change_log(self):
+        external_id = self.dispatch()
+        self.write_reply(external_id, reply="Updated the\nchange log\nand the shed.")
+        self.assertIn("and the shed", self.lane().poll(external_id)[0].summary)
+
+    def test_a_very_long_reply_says_there_is_more(self):
+        external_id = self.dispatch()
+        self.write_reply(external_id, reply="All good. " * 300)
+        self.assertIn("There is more in the note", self.lane().poll(external_id)[0].summary)
+
     def test_reported_reply_is_not_followed_by_still_waiting(self):
         external_id = self.dispatch()
         lane = self.lane()

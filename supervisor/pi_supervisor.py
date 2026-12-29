@@ -87,15 +87,19 @@ def run_record(key, token, evidence, state, reason, latency_sec):
     return row
 
 
-def turn_budget_note(task):
-    """What a headless builder is told about its turns."""
-    turns = ROLE_LIMITS["worker1"][0]
-    note = (f"You have {turns} turns. Read in batches, start coding by turn {turns // 4}, test by turn "
-            f"{turns // 2}, and by turn {turns - 2} stop and write what is done and what is left.\n")
+def unfinished_note(task):
+    """Tell the next attempt about work left by one that ran out of turns."""
     if any(row.get("reason") == "turn_budget_exhausted" for row in task.get("attempts", [])):
-        note += ("An earlier attempt ran out of turns. Its unfinished changes are in /workspace: look at them "
-                 "first, finish only what is missing, and do not explore.\n")
-    return note
+        return ("An earlier attempt ran out of turns. Its unfinished changes are in /workspace: look at them "
+                "first, finish only what is missing, and do not explore.\n")
+    return ""
+
+
+def turn_budget_note():
+    """What a headless builder is told about its turns; Herdr panes have no limit."""
+    turns = ROLE_LIMITS["worker1"][0]
+    return (f"You have {turns} turns. Read in batches, start coding by turn {turns // 4}, test by turn "
+            f"{turns // 2}, and by turn {turns - 2} stop and write what is done and what is left.\n")
 
 
 class HerdrCleanupError(RuntimeError):
@@ -921,6 +925,7 @@ class Queue:
         prompt = f"Task ID: {key}\nInstructions: {body}\n"
         prompt += "".join(f"- {item}\n" for item in criteria)
         prompt += format_plan(task.get("plan"))
+        prompt += unfinished_note(task)
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
                    "secrets. Git history is read-only here, so nobody in this job can commit: leave changes "
                    "in the worktree for the operator to commit and review, and never fail the work only "
@@ -956,7 +961,7 @@ class Queue:
                                   + (f" --verify-argv {json.dumps(verify)}" if verify else ""))
             self.save_evidence(key, token, evidence)
             rc = step["exit"] = self.run_child(args, key, token, fd, log, cwd=worktree,
-                                               timeout=timeout, prompt=prompt + turn_budget_note(task))
+                                               timeout=timeout, prompt=prompt + turn_budget_note())
             if verify and rc in {0, VERIFY_FAILED}:
                 evidence["verification"] = "passed" if rc == 0 else "failed"
         else:

@@ -520,7 +520,10 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
     for _, data, item in raw_by_state["claimed"]:
         claim = data.get("_claim") if isinstance(data.get("_claim"), dict) else {}
         # A job may be allowed to run longer than the usual limit.
-        allowed = _num(data.get("timeoutSec")) or 0
+        try:   # the supervisor takes "14400" as well as 14400
+            allowed = int(data.get("timeoutSec") or 0)
+        except (ValueError, TypeError, OverflowError):
+            allowed = 0
         _mark_stale(item, claim.get("at") or item["updatedAt"], clock,
                     max(STALE_AFTER_MINUTES, allowed / 60))
     for job in jobs:
@@ -564,6 +567,12 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         + [{"kind": "queue", "id": i["id"], "title": i["title"],
             "reason": i.get("reason") or "held", "actionable": True}
            for i in queue["queued"] if i.get("held")]
+        + [{"kind": kind, "id": i["id"], "title": i["title"],
+            "reason": f"stale: no sign of life for {i['staleMinutes']} minutes",
+            # A dead claim holds a slot; an old job file does not.
+            "actionable": kind == "queue"}
+           for kind, items in (("queue", claimed), ("job", jobs))
+           for i in items if i.get("stale")]
         # Historical failures are listed for visibility but do not mask
         # current activity in the headline state.
         + [{"kind": "queue", "id": i["id"], "title": i["title"],

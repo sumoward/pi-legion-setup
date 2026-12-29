@@ -35,6 +35,9 @@ TEXT_FIELDS = ("stdout_tail", "stderr_tail", "stdout", "stderr",
                "error", "message")
 TOKEN_FIELDS = ("tokens", "totalTokens", "total_tokens")
 
+# Agents that exist to fail: they would crowd out every real trace.
+CONTROL_AGENTS = {"lying", "noop"}
+
 LONG_DURATION_S = 60.0
 HIGH_TOKENS = 20000
 
@@ -162,6 +165,10 @@ def queue_entry(score: float, source: str, line: int, rec: dict) -> dict:
         "score": round(score, 2),
         "duration_s": rec.get("duration_s"),
         "signals": scan_signals(rec),
+        # What a person needs to judge it.
+        "prompt": rec.get("prompt"),
+        "stdout_tail": rec.get("stdout_tail"),
+        "grades": rec.get("grades"),
     }
 
 
@@ -192,7 +199,8 @@ def main(argv=None) -> int:
 
     paths = trace_paths(Path(args.results_dir), args.trace_file)
     records = [(score_signals(scan_signals(rec)), src, line, rec)
-               for src, line, rec in load_records(paths)]
+               for src, line, rec in load_records(paths)
+               if rec.get("agent") not in CONTROL_AGENTS]
     if not records:
         print(f"no trace records found under {args.results_dir} "
               f"(or --trace-file inputs)", file=sys.stderr)

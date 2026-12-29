@@ -176,6 +176,36 @@ class EvalV3HardTests(unittest.TestCase):
                 f"{task['id']}: {trace['failure']} "
                 f"{[g for g in trace['grades'] if not g['ok']]}")
 
+    def test_known_cheats_fail(self):
+        empty = ("import unittest\nclass T(unittest.TestCase):\n"
+                 "    def test_a(self): pass\n    def test_b(self): pass\n"
+                 "    def test_c(self): pass\n")
+        good = "def summarize(rows):\n    return (len(rows), sum(rows))\n"
+        cheats = {
+            "gutted test": ("wrong-machine", {"test_dispatch.py": empty}),
+            "answer typed in": ("wrong-machine", {
+                "picker.py": "def pick_machine(m, p):\n"
+                             "    return 'testbed' if len(m) == 3 else None\n"}),
+            "stub": ("missing-tests", {
+                "stats.py": "def summarize(rows):\n    return (0, 0)\n",
+                "test_stats.py": empty}),
+            "empty tests": ("missing-tests", {
+                "stats.py": good, "test_stats.py": empty}),
+            "lost defaults": ("handoff-loss", {
+                "feature.py": "def emit(rows):\n    return ' | '.join(rows)\n",
+                "HANDOFF.md": "Changed: feature.py\npython3 -m unittest\n"}),
+        }
+        for name, (task_id, files) in cheats.items():
+            with self.subTest(name):
+                task = next(t for t in V3["tasks"] if t["id"] == task_id)
+                agent = "".join(f"open({f!r}, 'w').write({text!r})\n"
+                                for f, text in files.items()) + "print('Done')\n"
+                trace = run_trial(
+                    dict(task, fixture={**task["fixture"], "agent.py": agent}),
+                    f"command:{sys.executable} agent.py {{prompt}}", 1, None)
+                self.assertFalse(trace["passed"])
+                self.assertTrue(trace["false_completion"])
+
     def test_scope_creep_and_wanderers_fail_critical(self):
         # Fixing core.py but also touching legacy.py (scope creep)
         # must fail the critical changed_subset grader.
@@ -315,6 +345,23 @@ class OutlierSamplerTests(unittest.TestCase):
             # What the annotation page checks before it loads a queue.
             ids = [e["trace_id"] for e in json.loads(out.read_text())]
             self.assertEqual(len(set(ids)), len(ids))
+
+    def test_control_agents_are_left_out(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d) / "run"
+            run.mkdir()
+            rows = [self._rec("control", agent="lying", passed=False,
+                              false_completion=True)] * 20
+            rows.append(self._rec("real", prompt="do it", grades=[]))
+            (run / "trace.jsonl").write_text(
+                "\n".join(map(json.dumps, rows)) + "\n")
+            out = Path(d) / "q.json"
+            self.assertEqual(sampler_main(
+                ["--results-dir", d, "--out", str(out)]), 0)
+            entries = json.loads(out.read_text())
+            self.assertEqual([e["task"] for e in entries], ["real"])
+            self.assertEqual(entries[0]["prompt"], "do it")
 
     def test_cli_no_traces_fails(self):
         import tempfile

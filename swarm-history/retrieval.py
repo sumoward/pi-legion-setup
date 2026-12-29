@@ -12,14 +12,15 @@ Honesty rules:
 - Nothing is invented: no matches means an empty result labelled
   unknown, never a guess. Unreadable files or missing mtimes are
   'unknown', not 'fresh'.
-- Hidden files and folders (``.git``, ``.env``) are never read, and
-  secrets in a matching line are redacted.
+- Hidden files, links and files that hold credentials are never read,
+  and secrets in a matching line are redacted.
 """
 import argparse, json, os, re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from redaction import redact_line
+from sandbox_policy import is_denied_read
 
 STALE_AFTER_SECONDS = 6 * 3600  # ledger/log freshness horizon
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -81,6 +82,8 @@ def search(query, roots, max_hits=20, now=None,
     hits = []
     if q:
         for path in _iter_files(roots):
+            if path.is_symlink() or is_denied_read(path)[0]:
+                continue
             try:
                 if path.stat().st_size > MAX_FILE_BYTES:
                     continue

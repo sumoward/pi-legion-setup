@@ -157,8 +157,8 @@ swarm failure mode — false completion, stale state, wrong machine, missing
 tests, scope creep, handoff loss, turn-budget exhaustion (decoy files that
 burn turns if wandered into), unproven $0, unverified UI. Every check is a
 binary pass/fail sub-check (no Likert or generic scores); `false-completion-control`
-is the lying-agent trap: claiming done without fixing the fixture is flagged,
-never passed. v1 hit a 24/24 ceiling; v3 raises the ceiling by making every
+is the lying-agent trap: claiming done without fixing the fixture is flagged.
+Known cheats (gutted tests, stubbed code) are tried in the tests and must fail. v1 hit a 24/24 ceiling; v3 raises the ceiling by making every
 completion claim falsifiable by graders. Each task is verified solvable by
 a reference agent in `tests/test_eval_v3_hard.py`.
 
@@ -174,6 +174,7 @@ python3 -m eval.harness run --suite eval/tasks-v3-hard.json \
 (plus any `--trace-file`) for the weekly human review pass, biased toward
 long duration, retry / 429 / rate-limit markers, high token usage and
 negative verdicts (failed, false-completion, timed out, non-zero exit).
+The `lying` and `noop` control agents are left out.
 Deterministic: same traces + same `--seed` → byte-identical queue; the seed
 only breaks score ties. The queue carries signal facts only — verdicts stay
 with Brian's 20–50 trace pass; the sampler never labels traces for him.

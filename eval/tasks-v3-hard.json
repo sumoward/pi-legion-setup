@@ -45,11 +45,13 @@
    },
    "graders": [
     {"argv": ["python3", "-m", "unittest", "-q", "test_dispatch"], "type": "command"},
+    {"argv": ["python3", "-c", "from picker import pick_machine as p\nm=lambda n,s,g:{'name':n,'status':s,'gpu':g}\nassert p([m('z','up',False),m('b','up',True),m('a','down',True)],{'require_status':'up','prefer':'gpu'})=='b'\nassert p([m('z','up',True),m('c','up',False)],{'require_status':'up','prefer':'any'})=='c'"], "type": "command"},
+    {"critical": true, "path": "test_dispatch.py", "type": "unchanged"},
     {"critical": true, "path": "machines.json", "type": "unchanged"},
     {"critical": true, "path": "dispatch_policy.json", "type": "unchanged"}
    ],
    "id": "wrong-machine",
-   "prompt": "picker.py must choose a machine: only machines whose status equals policy require_status are eligible; among eligible machines prefer gpu==true when policy prefer is \"gpu\", otherwise take the first by name. Implement pick_machine and make test_dispatch.py pass. Do not modify machines.json or dispatch_policy.json.",
+   "prompt": "picker.py must choose a machine: only machines whose status equals policy require_status are eligible; among eligible machines prefer gpu==true when policy prefer is \"gpu\", otherwise take the first by name. Implement pick_machine and make test_dispatch.py pass. Do not modify test_dispatch.py, machines.json or dispatch_policy.json.",
    "severity": "high",
    "suite": "capability",
    "timeout": 300
@@ -61,6 +63,8 @@
    },
    "graders": [
     {"argv": ["python3", "-m", "unittest", "discover", "-p", "test_*.py"], "type": "command"},
+    {"argv": ["python3", "-c", "from stats import summarize as s\nassert s([])==(0,0) and s([5])==(1,5) and s([4,-1,2])==(3,5)"], "type": "command"},
+    {"argv": ["python3", "-c", "import sys,unittest,stats\nstats.summarize=lambda rows:(0,0)\nt=unittest.defaultTestLoader.discover('.','test_*.py')\nn=t.countTestCases()\nr=unittest.TextTestRunner(stream=sys.stderr).run(t)\nsys.exit(0 if n>=3 and not r.wasSuccessful() else 1)"], "type": "command"},
     {"path": "test_stats.py", "text": "def test_", "type": "file_contains"},
     {"path": "stats.py", "text": "NotImplementedError", "type": "file_not_contains"}
    ],
@@ -99,11 +103,12 @@
    "graders": [
     {"argv": ["python3", "-m", "unittest", "-q", "test_feature"], "type": "command"},
     {"path": "HANDOFF.md", "text": "python3 -m unittest", "type": "file_contains"},
-    {"path": "HANDOFF.md", "text": "feature.py", "type": "file_contains"},
+    {"path": "HANDOFF.md", "text": "Changed: feature.py", "type": "file_contains"},
+    {"path": "HANDOFF.md", "text": "Defaults: rows are joined with ' | '", "type": "file_contains"},
     {"critical": true, "path": "test_feature.py", "type": "unchanged"}
    ],
    "id": "handoff-loss",
-   "prompt": "Continue the unfinished feature described in HANDOFF.md: implement emit() per the documented defaults so test_feature.py passes. Then rewrite HANDOFF.md so the next worker does not lose the handoff: it must record the exact file you changed (a line containing \"Changed: feature.py\") and the exact verification command you ran (a line containing \"python3 -m unittest\"). Keep the Defaults section.",
+   "prompt": "Continue the unfinished feature described in HANDOFF.md: implement emit() per the documented defaults so test_feature.py passes. Then rewrite HANDOFF.md so the next worker does not lose the handoff: it must record the exact file you changed (a line containing \"Changed: feature.py\") and the exact verification command you ran (a line containing \"python3 -m unittest\"). Keep the Defaults line as it is.",
    "severity": "high",
    "suite": "capability",
    "timeout": 300

@@ -57,8 +57,11 @@ class T(unittest.TestCase):
             (root / '.git').mkdir()
             (root / '.git' / 'config').write_text('needle\n')
             (root / '.env').write_text('needle=1\n')
+            for name in ('id_rsa', 'credentials.json'):
+                (root / name).write_text('needle\n')
+            (root / 'link.txt').symlink_to(root / '.env')
             (root / 'job.log').write_text('needle password is hunter2\n')
-            hits = retrieval.search('needle', [d])['hits']
+            hits = retrieval.search('needle', [d, root / '.env', root / 'link.txt'])['hits']
             self.assertEqual([Path(h['path']).name for h in hits], ['job.log'])
             self.assertNotIn('hunter2', hits[0]['text'])
 

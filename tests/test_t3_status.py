@@ -386,6 +386,8 @@ class T(unittest.TestCase):
         self.assertNotIn('dead', [t['id'] for t in out['currentTasks']])
         item = [i for i in out['queue']['claimed'] if i['id'] == 'dead'][0]
         self.assertTrue(item['stale'])
+        self.assertEqual(out['state'], 'blocked')
+        self.assertIn('dead', [b['id'] for b in out['blocked'] if b['actionable']])
         self.assertGreater(item['staleMinutes'], status.STALE_AFTER_MINUTES)
 
     def test_a_job_allowed_to_run_long_is_not_stale(self):
@@ -394,6 +396,9 @@ class T(unittest.TestCase):
         out = self.build(queue_files=[('claimed/long.json', long)])
         self.assertEqual(out['summary']['stale'], 0)
         self.assertEqual(out['currentTask']['id'], 'long')
+        long['timeoutSec'] = str(6 * 3600)   # the supervisor takes text too
+        out = self.build(queue_files=[('claimed/long.json', long)])
+        self.assertEqual(out['summary']['stale'], 0)
 
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',

@@ -53,7 +53,10 @@ echo "$before -> $(git rev-parse HEAD)"
 step "3. Install the job scripts"
 mkdir -p "$share"
 cp -a "$share" "$share.bak-$(date +%Y%m%d-%H%M%S)"
-for file in wsl/pi_*.py; do install -m 0644 "$file" "$share/${file##*/}"; done
+# The agent wall runs from this copy, which also needs these two files.
+for file in wsl/pi_*.py wsl/pi_role_limits.mjs config/models.basalt.example.json; do
+  install -D -m 0644 "$file" "${share%/wsl}/$file"
+done
 if [[ ! -L "$HOME/pi-swarm.sh" ]] && ! cmp -s wsl/pi-swarm.sh "$HOME/pi-swarm.sh"; then
   [[ ! -f "$HOME/pi-swarm.sh" ]] || cp -a "$HOME/pi-swarm.sh" "$HOME/pi-swarm.sh.bak-$(date +%Y%m%d-%H%M%S)"
   install -m 0755 wsl/pi-swarm.sh "$HOME/pi-swarm.sh"

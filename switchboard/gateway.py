@@ -781,7 +781,10 @@ class Gateway:
                            "Nothing was sent.",
             }]
             final_call = "listening"
-        reply = [*early_frames, *frames, self._state_frame(final_call)]
+        last = self._state_frame(final_call)
+        if final_call == "idle":  # named: goodbye is still to be spoken
+            last["action"] = "hang_up"
+        reply = [*early_frames, *frames, last]
         encoded = [json.dumps(frame) for frame in reply]
         if remember:
             self._replies[client_id] = (text, encoded)
@@ -862,6 +865,8 @@ class Gateway:
             await call.speak_frames(
                 [json.loads(frame) for frame in encoded[len(early):]], turn)
             await send(self._state_frame(call.state))
+        elif json.loads(encoded[-1]).get("call") == "idle":
+            await send(self._state_frame("idle"))  # nothing left to say
 
     async def _handle_message(self, send, raw, voice, texts):
         if isinstance(raw, (bytes, bytearray)):

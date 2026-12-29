@@ -433,6 +433,17 @@ class GatewayWireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get(1)["decided_by"], "tap")
         self.assertEqual(self.pi.dispatch_calls, [])
 
+    async def test_hang_up_ends_with_an_unnamed_idle(self):
+        # The page switches the microphone off at that frame only.
+        async with self.connect() as ws:
+            await ws.send(json.dumps({"type": "text", "text": "hang up"}))
+            frames = await self.recv_until(
+                ws, lambda f: f.get("call") == "idle" and "action" not in f)
+            self.assertIn("Goodbye.", [f.get("text") for f in frames])
+            await ws.send(json.dumps({"type": "audio_stop"}))
+            frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            self.assertEqual(frame["action"], "audio_stop")
+
     async def test_the_real_gateway_has_the_watcher_and_approvals(self):
         gateway = build_gateway(token=TOKEN, port=0,
                                 ledger_path=Path(self.tmp.name) / "real.db")

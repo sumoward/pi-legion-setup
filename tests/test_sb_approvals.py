@@ -283,6 +283,7 @@ class TestCoreIntegration(ApprovalsCase):
         cards = [out for out in outs if out.kind == "card"]
         self.assertEqual(len(cards), 1)
         data = cards[0].data
+        self.assertIn(f"merge — {PR}", cards[0].text)
         self.assertEqual(data["approval"], card["id"])
         self.assertEqual(data["target"], PR)
         self.assertEqual(data["state"], "pending")

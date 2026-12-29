@@ -285,6 +285,7 @@ function renderWaiting() {
   waitingList.replaceChildren();
   const entries = [];
   for (const card of cards) {
+    if (card.used) continue; // decided or expired: no longer waiting
     entries.push({ text: card.text, attention: true, card: card });
   }
   for (const task of tasks) {
@@ -309,7 +310,7 @@ function renderWaiting() {
     const item = document.createElement("li");
     if (entry.attention) item.className = "attention";
     item.textContent = entry.text;
-    if (entry.card && !entry.card.used) {
+    if (entry.card) {
       const tap = document.createElement("button");
       tap.type = "button";
       tap.className = "approval-tap";
@@ -735,6 +736,7 @@ async function endCall(sendStop) {
   if (wasActive) {
     callButton.textContent = "Start call";
     setCallState(isConnected() ? "idle" : "disconnected");
+    if (isConnected()) setStatus("Connected.", false);
   }
   updateControls();
 }
@@ -822,6 +824,7 @@ async function startCall(ctx) {
     return;
   }
   setCallState("listening");
+  setStatus("On a call. The microphone is on.", false);
 }
 
 function effectiveDark() {

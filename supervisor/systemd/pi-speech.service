@@ -13,6 +13,8 @@ EnvironmentFile=-%h/.config/switchboard/pi-speech.env
 # Both are links the person makes once (docs/SWITCHBOARD.md); without
 # them the installer does not enable this unit.
 ExecStart=%h/.local/bin/pi-speech serve --data %h/.local/share/pi-speech
+# It uses about 2 GB; a leak restarts it instead of filling the machine.
+MemoryMax=4G
 Restart=always
 RestartSec=5
 StandardOutput=append:%h/pi-logs/pi-speech.log

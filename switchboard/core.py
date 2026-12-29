@@ -560,7 +560,9 @@ class Switchboard:
                 f" ({row['state']}). A tap opens the page; the"
                 " switchboard executes nothing.")
         return [self._say(state, text),
-                Out("card", f"Approval {ref}", data=data)]
+                # The card itself says what a tap would accept.
+                Out("card", f"Approval {ref}: {row['action']} — {row['target']}",
+                    data=data)]
 
     def _hold(self, session_key, state, text):
         lane_id = self._bare_lane(text)

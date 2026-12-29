@@ -1,4 +1,5 @@
 """SB-01 task ledger: idempotency, durability, concurrency, unknown costs."""
+import hashlib
 import sqlite3
 import subprocess
 import sys
@@ -67,11 +68,12 @@ class TestTasks(LedgerCase):
 
     def test_schema_wal_and_version(self):
         self.assertEqual(self.raw("PRAGMA journal_mode"), [("wal",)])
-        self.assertEqual(self.raw("PRAGMA user_version"), [(1,)])
+        self.assertEqual(self.raw("PRAGMA user_version"), [(2,)])
         tables = {r[0] for r in self.raw(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue(
-            {"tasks", "events", "approvals", "turns", "costs"} <= tables)
+            {"tasks", "events", "approvals", "turns", "costs",
+             "event_keys"} <= tables)
 
     def test_reopen_keeps_tasks(self):
         task = self.ledger.create_task("c1", "pi", "survive")
@@ -211,6 +213,98 @@ class TestTurnsCostsSummary(LedgerCase):
         self.assertEqual((turn["session"], turn["speaker"], turn["lane"]),
                          ("s1", "claude", "claude"))
         self.assertIsNotNone(turn["created"])
+
+
+class TestEventKeys(LedgerCase):
+    """SB-18: repeats are recognised by (task id, key), never by words."""
+
+    def setUp(self):
+        super().setUp()
+        self.task = self.ledger.create_task("c1", "pi", "watched")
+
+    def test_same_key_twice_stores_once(self):
+        first = self.ledger.add_event(self.task["id"], "progress",
+                                      "working", key="k1")
+        self.assertIsNotNone(first)
+        self.assertIsNone(
+            self.ledger.add_event(self.task["id"], "progress",
+                                  "working", key="k1"))
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM events"), [(1,)])
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM event_keys"), [(1,)])
+
+    def test_same_words_different_keys_are_both_stored(self):
+        first = self.ledger.add_event(self.task["id"], "progress",
+                                      "all done", key="k1")
+        second = self.ledger.add_event(self.task["id"], "progress",
+                                       "all done", key="k2")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM events"), [(2,)])
+
+    def test_key_text_is_never_stored_only_its_sha256(self):
+        key = "event-key-should-never-be-stored"
+        self.ledger.add_event(self.task["id"], "progress", "x", key=key)
+        rows = self.raw("SELECT task_id, key_hash FROM event_keys")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], self.task["id"])
+        self.assertEqual(rows[0][1],
+                         hashlib.sha256(key.encode("utf-8")).hexdigest())
+        for table in ("tasks", "events", "event_keys", "turns", "costs"):
+            for row in self.raw(f"SELECT * FROM {table}"):
+                for value in row:
+                    self.assertNotIn(key, str(value))
+
+    def test_restart_keeps_the_key_and_new_words_under_a_new_key(self):
+        self.ledger.add_event(self.task["id"], "progress",
+                              "all done", key="k1")
+        self.ledger.close()
+        self.ledger = Ledger(self.path)
+        self.assertIsNone(
+            self.ledger.add_event(self.task["id"], "progress",
+                                  "all done", key="k1"))
+        stored = self.ledger.add_event(self.task["id"], "progress",
+                                       "all done", key="k2")
+        self.assertIsNotNone(stored)
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM events"), [(2,)])
+
+    def test_without_a_key_behaviour_is_unchanged(self):
+        first = self.ledger.add_event(self.task["id"], "progress",
+                                      "same words")
+        second = self.ledger.add_event(self.task["id"], "progress",
+                                       "same words")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM events"), [(2,)])
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM event_keys"), [(0,)])
+
+    def test_failed_write_remembers_no_key(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.add_event(999999, "progress", "no such task",
+                                  key="k1")
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM event_keys"), [(0,)])
+        # The key was not remembered, so a later valid write still works.
+        stored = self.ledger.add_event(self.task["id"], "progress",
+                                       "x", key="k1")
+        self.assertIsNotNone(stored)
+
+    def test_v1_file_upgrades_with_the_table_recreated(self):
+        old = self.ledger.create_task("old", "pi", "from v1")
+        self.ledger.add_event(old["id"], "progress", "v1 event")
+        self.ledger.close()
+        conn = sqlite3.connect(self.path)
+        conn.execute("DROP TABLE event_keys")
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+        conn.close()
+        self.ledger = Ledger(self.path)
+        self.assertEqual(self.raw("PRAGMA user_version"), [(2,)])
+        tables = {r[0] for r in self.raw(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertIn("event_keys", tables)
+        self.assertEqual(self.ledger.get_task(old["id"])["title"], "from v1")
+        self.assertEqual(self.raw("SELECT COUNT(*) FROM events"), [(1,)])
+        self.assertIsNotNone(
+            self.ledger.add_event(old["id"], "progress", "x", key="k1"))
+        self.assertIsNone(
+            self.ledger.add_event(old["id"], "progress", "x", key="k1"))
 
 
 if __name__ == "__main__":

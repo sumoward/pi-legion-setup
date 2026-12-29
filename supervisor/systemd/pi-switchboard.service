@@ -1,0 +1,18 @@
+[Unit]
+Description=Switchboard gateway (page, /health and /ws, loopback 8793)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=-%h/.config/switchboard/switchboard.env
+ExecStart=/usr/bin/python3 -m switchboard.gateway --host 127.0.0.1 --port 8793
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/pi-logs/switchboard-gateway.log
+StandardError=append:%h/pi-logs/switchboard-gateway.log
+
+[Install]
+WantedBy=default.target

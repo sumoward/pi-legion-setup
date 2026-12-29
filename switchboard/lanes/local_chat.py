@@ -11,9 +11,10 @@ over loopback only, streaming via ``urllib``:
 - History: the last 20 turns per session, keyed by the session
   object itself (assumed hashable; an unhashable session falls back
   to its identity).
-- ``interrupt(session)`` sets the session's stop event and closes the
-  open response, so the streaming read loop ends and the request is
-  closed ("interrupt closes the request").
+- ``interrupt(session)`` sets the session's stop event and shuts the
+  connection down, which wakes a read that is still waiting for the
+  model (closing the response would wait for that read instead).
+- A stream that ends without ``[DONE]`` is reported as cut off.
 - HTTP 429 (or an error payload mentioning "busy") surfaces the exact
   message ``the local model is busy`` as a :class:`LaneError`.
 - Only loopback addresses are accepted: 127.0.0.1, ::1 and localhost.
@@ -29,6 +30,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -56,6 +59,9 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 _DEFAULT_TIMEOUT = 120.0
+
+# Ignore http_proxy and friends: a proxy would carry the talk off loopback.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _loopback_problem(url: str) -> str | None:
@@ -121,7 +127,7 @@ class LocalChatLane(Lane):
         )
         self._lock = threading.Lock()
         self._stop: dict[Any, threading.Event] = {}
-        self._active: dict[Any, Any] = {}  # session key -> open response
+        self._active: dict[Any, Any] = {}  # session key -> open connection
         self._history: dict[Any, list[dict[str, str]]] = {}
 
     # -- helpers ----------------------------------------------------------
@@ -186,7 +192,7 @@ class LocalChatLane(Lane):
             method="POST",
         )
         try:
-            response = urllib.request.urlopen(request, timeout=self.timeout)
+            response = _OPENER.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             self._forget(key, stop, None, text)
             raise self._http_error(exc) from None
@@ -194,9 +200,11 @@ class LocalChatLane(Lane):
             self._forget(key, stop, None, text)
             raise LaneError(f"{self.name} cannot reach {self.url}: {exc}") from exc
 
+        # A second handle on the same connection, for interrupt() to shut down.
+        wire = socket.socket(fileno=os.dup(response.fileno()))
         with self._lock:
-            self._active[key] = response
-        return self._stream(key, stop, session, response, history_ref=self._history,
+            self._active[key] = wire
+        return self._stream(key, stop, wire, response, history_ref=self._history,
                           text=text)
 
     def _http_error(self, exc: urllib.error.HTTPError) -> LaneError:
@@ -217,7 +225,7 @@ class LocalChatLane(Lane):
         self,
         key: Any,
         stop: threading.Event,
-        session: Any,
+        wire: socket.socket,
         response: Any,
         *,
         history_ref: dict[Any, list[dict[str, str]]],
@@ -232,10 +240,11 @@ class LocalChatLane(Lane):
                 try:
                     raw = response.readline()
                 except (OSError, http.client.HTTPException):
-                    # The response was closed by interrupt(): done.
-                    return
+                    raw = b""
                 if not raw:
-                    return  # end of stream
+                    if stop.is_set():
+                        return  # interrupt() shut the connection down
+                    raise LaneError(f"{self.name} stopped before finishing")
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -259,13 +268,14 @@ class LocalChatLane(Lane):
                         reply_parts.append(piece)
                         yield piece
         finally:
-            self._finish(key, stop, response, history_ref, text,
+            self._finish(key, stop, wire, response, history_ref, text,
                         "".join(reply_parts) if not stop.is_set() else "")
 
     def _finish(
         self,
         key: Any,
         stop: threading.Event,
+        wire: socket.socket,
         response: Any,
         history: dict[Any, list[dict[str, str]]],
         user_text: str,
@@ -276,8 +286,9 @@ class LocalChatLane(Lane):
         except Exception:
             pass
         with self._lock:
-            if self._active.get(key) is response:
+            if self._active.get(key) is wire:
                 del self._active[key]
+            wire.close()
             if self._stop.get(key) is stop:
                 del self._stop[key]
             if reply_text:
@@ -290,14 +301,14 @@ class LocalChatLane(Lane):
         key = self._session_key(session)
         with self._lock:
             stop = self._stop.get(key)
-            response = self._active.get(key)
-        if stop is not None:
-            stop.set()
-        if response is not None:
-            try:
-                response.close()
-            except Exception:
-                pass
+            wire = self._active.get(key)
+            if stop is not None:
+                stop.set()
+            if wire is not None:
+                try:
+                    wire.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # the other side already closed it
 
     def _forget(
         self, key: Any, stop: threading.Event, response: Any, user_text: str

@@ -9,6 +9,7 @@ import json
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from switchboard.lanes.base import Health, Lane, LaneError
@@ -84,7 +85,12 @@ class _SSEHandler(BaseHTTPRequestHandler):
                 server.aborted.set()
                 return
             time.sleep(server.chunk_delay)
+        if mode == "quiet":
+            server.abort.wait(10)
         try:
+            if mode != "cutoff":
+                done = b"data: [DONE]\n\n"
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(done), done))
             tail = b"0\r\n\r\n"
             self.wfile.write(tail)
             self.wfile.flush()
@@ -212,6 +218,34 @@ class InterruptTest(_ServerFixture):
         lane.interrupt(session)
         self.assertEqual(list(iterator), [])
         self.assertTrue(self.wait_aborted())
+
+
+    def test_interrupt_while_the_model_is_quiet_returns_at_once(self):
+        self.server.mode = "quiet"
+        self.server.chunks = ["one "]
+        self.addCleanup(self.server.abort.set)
+        lane = self.lane()
+        iterator = lane.converse("session-q", "think hard")
+        self.assertEqual(next(iterator), "one ")
+        rest = []
+        reader = threading.Thread(target=lambda: rest.append(list(iterator)))
+        reader.start()
+        time.sleep(0.2)  # let the reader block waiting for more
+        started = time.monotonic()
+        lane.interrupt("session-q")
+        reader.join(timeout=5)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(rest, [[]])
+
+    def test_a_reply_that_is_cut_off_is_not_a_finished_one(self):
+        self.server.mode = "cutoff"
+        with self.assertRaises(LaneError):
+            list(self.lane().converse("session-k", "hello"))
+
+    def test_proxy_settings_are_ignored(self):
+        with unittest.mock.patch.dict(
+                "os.environ", {"http_proxy": "http://127.0.0.1:1", "no_proxy": ""}):
+            self.assertTrue(list(self.lane().converse("session-p", "hello")))
 
 
 class BusyTest(_ServerFixture):

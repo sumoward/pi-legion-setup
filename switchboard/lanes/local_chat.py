@@ -2,7 +2,7 @@
 
 One Lane subclass, ``LocalChatLane`` (the registry auto-selects it for
 the ``local_chat`` adapter).  It talks to a local OpenAI-style server
-over loopback only, streaming via ``urllib``:
+over loopback only, streaming via ``http.client``:
 
 - ``POST <url>/chat/completions`` with ``{model, messages, stream:
   true}``; SSE ``data:`` lines are parsed and the delta text yielded
@@ -23,7 +23,7 @@ over loopback only, streaming via ``urllib``:
 
 No dispatched work: ``_dispatch``/``_poll`` keep the base defaults
 (refuses / ``unknown`` event) since this is a live talk lane only.
-Stdlib only (urllib, json, threading); free, local, private.
+Stdlib only (http.client, json, threading); free, local, private.
 """
 
 from __future__ import annotations
@@ -33,8 +33,6 @@ import json
 import os
 import socket
 import threading
-import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlparse
@@ -59,9 +57,6 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 _DEFAULT_TIMEOUT = 120.0
-
-# Ignore http_proxy and friends: a proxy would carry the talk off loopback.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _loopback_problem(url: str) -> str | None:
@@ -182,43 +177,53 @@ class LocalChatLane(Lane):
                 }
             ).encode("utf-8")
 
-        request = urllib.request.Request(
-            self._endpoint(),
-            data=payload,
-            headers={
+        # http.client rather than urllib: the connection is known before the
+        # model answers, so interrupt() works then too, and neither proxies
+        # nor redirects can carry the talk off loopback.
+        conn = wire = None
+        try:
+            parts = urlparse(self._endpoint())
+            connect = (http.client.HTTPSConnection if parts.scheme == "https"
+                       else http.client.HTTPConnection)
+            conn = connect(parts.hostname, parts.port, timeout=self.timeout)
+            conn.connect()
+            # A second handle on the connection, for interrupt() to shut down.
+            wire = socket.socket(fileno=os.dup(conn.sock.fileno()))
+            with self._lock:
+                self._active[key] = wire
+            conn.request("POST", parts.path, body=payload, headers={
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
-            },
-            method="POST",
-        )
-        try:
-            response = _OPENER.open(request, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            self._forget(key, stop, None, text)
-            raise self._http_error(exc) from None
-        except (urllib.error.URLError, OSError) as exc:
-            self._forget(key, stop, None, text)
+                "Connection": "close",
+            })
+            response = conn.getresponse()
+            if conn.sock is not None:
+                conn.sock.close()  # the response keeps the connection until it is closed
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if conn is not None:
+                conn.close()
+            self._finish(key, stop, wire, None, text, "")
+            if stop.is_set():
+                return iter(())
             raise LaneError(f"{self.name} cannot reach {self.url}: {exc}") from exc
+        if response.status != 200:
+            error = self._http_error(response)
+            self._finish(key, stop, wire, response, text, "")
+            raise error
+        return self._stream(key, stop, wire, response, text)
 
-        # A second handle on the same connection, for interrupt() to shut down.
-        wire = socket.socket(fileno=os.dup(response.fileno()))
-        with self._lock:
-            self._active[key] = wire
-        return self._stream(key, stop, wire, response, history_ref=self._history,
-                          text=text)
-
-    def _http_error(self, exc: urllib.error.HTTPError) -> LaneError:
+    def _http_error(self, response: Any) -> LaneError:
         """429 or a busy engine payload -> the exact busy message."""
         body = b""
         try:
-            body = exc.read() or b""
+            body = response.read() or b""
         except Exception:
             body = b""
         text = body.decode("utf-8", "replace").lower()
-        if exc.code == 429 or "busy" in text:
+        if response.status == 429 or "busy" in text:
             return LaneError(BUSY_MESSAGE)
         return LaneError(
-            f"{self.name} chat endpoint failed with HTTP {exc.code}"
+            f"{self.name} chat endpoint failed with HTTP {response.status}"
         )
 
     def _stream(
@@ -227,8 +232,6 @@ class LocalChatLane(Lane):
         stop: threading.Event,
         wire: socket.socket,
         response: Any,
-        *,
-        history_ref: dict[Any, list[dict[str, str]]],
         text: str,
     ) -> Iterator[str]:
         """Read SSE ``data:`` lines, yielding delta text pieces."""
@@ -256,9 +259,9 @@ class LocalChatLane(Lane):
                 except json.JSONDecodeError:
                     continue
                 if isinstance(chunk, dict) and "error" in chunk:
-                    message = str(
-                        (chunk.get("error") or {}).get("message", "")
-                    ).lower()
+                    error = chunk["error"]
+                    message = str(error.get("message", "")
+                                  if isinstance(error, dict) else error).lower()
                     if "busy" in message:
                         raise LaneError(BUSY_MESSAGE)
                     raise LaneError(f"{self.name} reported: {message or chunk}")
@@ -268,34 +271,32 @@ class LocalChatLane(Lane):
                         reply_parts.append(piece)
                         yield piece
         finally:
-            self._finish(key, stop, wire, response, history_ref, text,
-                        "".join(reply_parts) if not stop.is_set() else "")
+            self._finish(key, stop, wire, response, text, "".join(reply_parts))
 
     def _finish(
         self,
         key: Any,
         stop: threading.Event,
-        wire: socket.socket,
+        wire: socket.socket | None,
         response: Any,
-        history: dict[Any, list[dict[str, str]]],
         user_text: str,
         reply_text: str,
     ) -> None:
-        try:
+        """Close up and record what was said; an unanswered turn is dropped."""
+        if response is not None:
             response.close()
-        except Exception:
-            pass
         with self._lock:
             if self._active.get(key) is wire:
                 del self._active[key]
-            wire.close()
+            if wire is not None:
+                wire.close()
             if self._stop.get(key) is stop:
                 del self._stop[key]
+            history = self._history[key]
             if reply_text:
-                history[key].append({"role": "assistant", "content": reply_text})
-                excess = len(history[key]) - 2 * self.max_turns
-                if excess > 0:
-                    del history[key][: excess + excess % 2]
+                history.append({"role": "assistant", "content": reply_text})
+            elif history and history[-1] == {"role": "user", "content": user_text}:
+                history.pop()
 
     def _interrupt(self, session: Any) -> None:
         key = self._session_key(session)
@@ -309,20 +310,3 @@ class LocalChatLane(Lane):
                     wire.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass  # the other side already closed it
-
-    def _forget(
-        self, key: Any, stop: threading.Event, response: Any, user_text: str
-    ) -> None:
-        """Clean up after a request failed before any reply streamed.
-
-        The user turn that never got an answer is dropped from the
-        history so a failed request does not leave a dangling turn.
-        """
-        with self._lock:
-            if self._stop.get(key) is stop:
-                del self._stop[key]
-            if response is not None and self._active.get(key) is response:
-                del self._active[key]
-            history = self._history.get(key)
-            if history and history[-1] == {"role": "user", "content": user_text}:
-                history.pop()

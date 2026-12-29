@@ -345,6 +345,8 @@ class Windows:
                 ordered["basalt"].append((0, pid))
             elif self.whisper_scripts and name in {"python.exe", "pythonw.exe"} and item["CommandLine"]:
                 argv = windows_argv(item["CommandLine"])[1:]
+                if "--cpu" in argv:
+                    continue  # CPU Whisper on :8766 uses no VRAM, so it may run beside any engine.
                 for priority, script in enumerate(self.whisper_scripts):
                     if any(Path(arg) == script for arg in argv):
                         ordered["whisper"].append((priority, pid))
@@ -407,7 +409,7 @@ class Windows:
     def start(self, engine, before_change):
         if engine == "whisper":
             before_change()
-            os.startfile(self.launcher)
+            os.startfile(self.launcher, arguments="gpu")  # Without it the launcher exits, as at sign-in.
             return
         env = os.environ.copy()
         if engine == "basalt":

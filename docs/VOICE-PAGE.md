@@ -51,13 +51,15 @@ wide screens and stack on narrow screens.
 
 GPU Whisper (:8765, CUDA) cannot co-reside with Basalt Qwen4
 (~424 MiB VRAM free). Run the same service on CPU instead — zero VRAM,
-large-v3-turbo int8, ~4.5 s for a 3 s clip on the Legion:
+large-v3-turbo int8, ~4.5 s for a 3 s clip on the Legion.
+`LegionWhisperCpu.cmd` in the Windows Startup folder does this at sign-in.
+To start it by hand:
 
 ```bash
 cd /mnt/c/Users/sumow/.gemini/antigravity/scratch/legion-local-ai/whisper-service
 WSLENV=WHISPER_DEVICE:WHISPER_COMPUTE_TYPE:WHISPER_PORT \
 WHISPER_DEVICE=cpu WHISPER_COMPUTE_TYPE=int8 WHISPER_PORT=8766 \
-setsid ./.venv/Scripts/python.exe server.py > /tmp/whisper-cpu.log 2>&1 < /dev/null &
+setsid ./.venv/Scripts/python.exe server.py --cpu > /tmp/whisper-cpu.log 2>&1 < /dev/null &
 ```
 
 Note: WSL environment variables do not reach Windows executables

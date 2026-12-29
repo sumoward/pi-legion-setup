@@ -9,6 +9,8 @@ import { defaultConfig } from "./config.js";
 import { ConsentDialog, requireTranscriptionConsent } from "./consent-dialog.js";
 
 export const WHISPER_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
+/** The CPU copy that runs beside Basalt, tried when nothing answers on the default address. */
+export const WHISPER_CPU_URL = "http://127.0.0.1:8766/v1/audio/transcriptions";
 export const WHISPER_MODEL = defaultConfig.whisperModel;
 
 export interface WordTimestamp { word: string; start: number; end: number }
@@ -63,21 +65,27 @@ export class WhisperProcessor {
     form.append("response_format", "verbose_json");
     form.append("timestamp_granularities[]", "word");
 
+    let url = this.url;
+    const post = () => this.fetchFn(url, {
+      method: "POST",
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
     let response: Response;
     try {
-      response = await this.fetchFn(this.url, {
-        method: "POST",
-        body: form,
-        redirect: "error",
-        signal: AbortSignal.timeout(this.timeoutMs),
+      response = await post().catch((err) => {
+        if (url !== WHISPER_URL || err?.name === "TimeoutError") throw err;
+        url = WHISPER_CPU_URL;
+        return post();
       });
     } catch (err) {
-      throw new Error(`Whisper request to ${this.url} failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Whisper request to ${url} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     const raw = await response.text();
     if (!response.ok) {
-      throw new Error(`Whisper HTTP ${response.status} from ${this.url}: ${raw.slice(0, 300)}`);
+      throw new Error(`Whisper HTTP ${response.status} from ${url}: ${raw.slice(0, 300)}`);
     }
     let parsed: any;
     try { parsed = JSON.parse(raw); }

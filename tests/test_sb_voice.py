@@ -18,6 +18,7 @@ from switchboard.speech import PiSpeech
 
 # Some of these tests lose the engine on purpose; keep that out of the output.
 logging.getLogger("switchboard.speech").setLevel(logging.ERROR)
+logging.getLogger("switchboard.gateway").setLevel(logging.ERROR)
 
 SECOND = 44100 * 2
 
@@ -286,17 +287,27 @@ class TroubleTest(VoiceCase):
 
         self.core.handle = slow
         answers["slow"] = [Out("say", "A late answer.")]
+        answers["next"] = [Out("say", "A later answer.")]
         await self.call()
         self.page.say({"type": "text", "text": "slow", "client_id": "a"})
+        self.page.say({"type": "text", "text": "next", "client_id": "b"})
         await self.until(lambda: self.page.texts("heard"))
         self.page.say(b"\x05\x00")
         self.page.say({"type": "stop"})
         await self.until(lambda: self.engine.sockets["/listen"].sent)
         await self.until(lambda: "stop" in self.core.handled)
         gate.set()
-        await self.until(lambda: "A late answer." in self.page.texts("say"))
+        await self.until(lambda: "A later answer." in self.page.texts("say"))
         await asyncio.sleep(0.1)
         self.assertEqual(self.page.sound, [])  # shown, not spoken
+
+    async def test_typing_goes_on_after_an_answer_that_cannot_be_sent(self):
+        self.core.answers["odd"] = [Out("show", "x", data={"bad": object()})]
+        await self.call()
+        self.page.say({"type": "text", "text": "odd", "client_id": "a"})
+        self.page.say({"type": "text", "text": "status", "client_id": "b"})
+        await self.until(lambda: "status" in self.core.handled)
+        self.assertEqual(len(self.page.texts("error")), 1)
 
     async def test_typed_stop_silences(self):
         self.engine = FakeEngine(seconds=5)

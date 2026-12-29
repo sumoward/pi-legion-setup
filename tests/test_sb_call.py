@@ -404,13 +404,19 @@ class RealTimingTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await wait_until(lambda: speak.spoken))
         await call.speech_start()
         await call.handle_final("No.")
-        await call.handle_final("No tasks yet.")  # its own voice
-        self.assertEqual(core.handled, ["Pi, check the build", "No."])
+        more = ["Cancel that, please.", "Cancel it.", "Cancel task 1."]
+        for words in more:
+            call._protect_until = 9
+            await call.handle_final(words)
+        for words in ("No tasks yet.", "Cancelled task 1.", "Pi, task 1."):
+            call._protect_until = 9
+            await call.handle_final(words)  # its own voice
+        self.assertEqual(core.handled, ["Pi, check the build", "No.", *more])
 
     def test_every_way_the_core_hears_no_gets_through(self):
         from switchboard import call, core
-        for words in core._NO_WORDS | {"Cancel that."}:
-            self.assertTrue(call._UNDO.fullmatch(words.strip(" .")), words)
+        for words in core._NO_WORDS | {"cancel"}:
+            self.assertTrue(call._UNDO.fullmatch(words), words)
 
     async def test_talking_very_long_keeps_the_guard_and_the_state(self):
         speak, core = FakeSpeak(block=True), ScriptedCore()

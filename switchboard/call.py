@@ -74,7 +74,7 @@ _STOP_KINDS = frozenset(("stop", "hang_up"))
 # So may these: a task is read back while it can still be called off, and
 # the most they can do is stop something.
 _UNDO = re.compile(
-    r"(no|nope|cancel( that)?|don'?t|do not|never ?mind)", re.I)
+    r"(no|nope|cancel|don'?t|do not|never ?mind)", re.I)
 _ENGINE_LOST_MESSAGE = "the speech engine connection was lost"
 
 
@@ -247,7 +247,7 @@ class Call:
             return
         kind = parse_route(text).kind
         if guarded:
-            if kind not in _STOP_KINDS and not _UNDO.fullmatch(text.strip(" .,!?")):
+            if kind not in _STOP_KINDS | {"cancel"} and not _UNDO.fullmatch(text.strip(" .,!?")):
                 # Almost certainly the switchboard's own voice:
                 # never a dispatch, never reaches the core.
                 logger.info("dropped speech inside the echo guard window")

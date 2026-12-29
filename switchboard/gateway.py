@@ -785,7 +785,7 @@ class Gateway:
                 self._replies.popitem(last=False)
         return encoded
 
-    async def _handle_text(self, send, message, voice):
+    async def _handle_text(self, send, message, voice, call, turn):
         text = message.get("text")
         if not isinstance(text, str) or not text.strip():
             await send({"type": "error", "message": "No text was given."})
@@ -837,10 +837,6 @@ class Gateway:
             {"type": "heard", "text": text, "client_id": client_id},
             {"type": "state", "call": "thinking"},
         ]
-        call = voice.call
-        if call is not None and parse_route(text).kind in ("stop", "hang_up"):
-            await call.stop_speaking()
-        turn = call.turn if call is not None else None
         for frame in early:
             await send(frame)
         task = asyncio.ensure_future(
@@ -883,7 +879,13 @@ class Gateway:
                 voice.call.set_headphones(voice.headphones)
             await send(self._state_frame(voice.state))
         elif kind == "text":
-            texts.put_nowait(message)
+            # Taken now, so that a stop also silences the answers to
+            # messages still waiting their turn.
+            call, text = voice.call, message.get("text")
+            if (call is not None and isinstance(text, str)
+                    and parse_route(text).kind in ("stop", "hang_up")):
+                await call.stop_speaking()
+            texts.put_nowait((message, call, call and call.turn))
         elif kind == "stop":
             # Stop speaking only; the core keeps work and reports.
             if voice.call is not None:
@@ -954,8 +956,15 @@ class Gateway:
         texts = asyncio.Queue()
 
         async def handle_texts():
-            while (message := await texts.get()) is not None:
-                await self._handle_text(send, message, voice)
+            while (item := await texts.get()) is not None:
+                message, call, turn = item
+                try:
+                    await self._handle_text(send, message, voice, call, turn)
+                except Exception:
+                    # Fails too if the page has gone, which ends this.
+                    logger.warning("could not answer a typed message")
+                    await send({"type": "error",
+                                "message": "Something went wrong answering that."})
 
         writer = asyncio.ensure_future(handle_texts())
         poller = asyncio.ensure_future(poll_outbox())

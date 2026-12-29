@@ -5,6 +5,8 @@ No network, no real sleeping: a fake clock is advanced by hand and
 ``tests/test_sb_core.py``'s FakeClock and PollRaisingLane conventions.
 """
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -12,7 +14,7 @@ from pathlib import Path
 from switchboard.lanes.base import LaneEvent
 from switchboard.lanes.fake import FakeWorkLane
 from switchboard.ledger import Ledger
-from switchboard.core import Switchboard
+from switchboard.core import Out, Switchboard
 from switchboard.watcher import Watcher
 
 
@@ -268,6 +270,50 @@ class TestNews(WatcherCase):
         self.core.handle("s1", "status")   # stores k1 and reads it
         self.watcher.recover()
         self.assertEqual(self.core.tick("s1"), [])   # not said again
+
+    def test_status_does_not_swallow_news_stored_while_it_asks(self):
+        task = self.add_task()
+        ledger = self.ledger
+
+        class FailsMeanwhile(ScriptedLane):
+            def poll(self, external_id):   # the watcher stores this now
+                ledger.add_event(task["id"], "failure", "it broke", key="f")
+                ledger.set_state(task["id"], "failed")
+                return [LaneEvent(key="p", kind="progress", summary="busy")]
+
+        self.lane = FailsMeanwhile()
+        self.tick()
+        self.core.handle("s1", "status")
+        self.assertEqual(ledger_state(self, task), "failed")   # not reopened
+        said = self.core.tick("s1")
+        self.assertEqual([o.kind for o in said], ["say"])
+        self.assertIn("it broke", said[0].text)
+
+    def test_a_news_error_loses_no_answer(self):
+        self.tick()
+        _key, state = self.core._session("s1")
+        state.response_outs = [Out("say", "an answer")]
+        with mock.patch.object(self.ledger, "pending_events",
+                               side_effect=RuntimeError("locked")):
+            self.assertEqual([o.text for o in self.core.tick("s1")],
+                             ["an answer"])
+
+    def test_a_lane_that_cannot_tell_backs_off(self):
+        self.add_task()
+        self.lane.event_lists["pi-1"] = [
+            LaneEvent(key="u", kind="unknown", summary="cannot tell")]
+        self.watcher.recover()
+        self.assertEqual(self.watcher._intervals["pi"], 20.0)
+
+    def test_stop_does_not_wait_for_a_slow_first_check(self):
+        self.add_task()
+        gate = threading.Event()
+        self.lane.poll = lambda external_id: gate.wait(5) and []
+        self.watcher.start(wait=0.05)
+        began = time.monotonic()
+        self.watcher.stop(0.05)
+        self.assertLess(time.monotonic() - began, 2)
+        gate.set()
 
     def test_a_cancelled_task_is_not_reopened(self):
         task = self.add_task()

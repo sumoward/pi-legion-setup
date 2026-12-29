@@ -313,6 +313,9 @@ class TestCoreIntegration(ApprovalsCase):
         state.connected = "claude"   # "yes" answers Claude, not the card
         self.assertIsNone(self.sb._approval_phrase("yes", "claude"))
         self.assertIsNone(self.sb._approval_phrase("hold the line", None))
+        self.assertIsNone(self.sb._approval_phrase("hold task 1", None))
+        self.assertIn("no approval", say_texts(
+            self.sb.handle("s1", "reject 99999999999999999999"))[0])
 
     def test_unknown_ref_shows_the_old_card_wording(self):
         outs = self.sb.handle("s1", "approve 9")  # router shows the card

@@ -332,7 +332,10 @@ class Switchboard:
             if state is not None:
                 outs.extend(state.response_outs)
                 state.response_outs = []
-            outs.extend(self._news())
+            try:
+                outs.extend(self._news())
+            except Exception:
+                pass  # still stored; the outs above must not be lost
             return outs
 
     # -- news the watcher stored (SB-18) -----------------------------------
@@ -353,10 +356,13 @@ class Switchboard:
         outs = []
         for event in self._pending_events():
             if event["kind"] in ("question", "failure"):
+                try:  # marked first, or a failing write repeats it
+                    self.ledger.mark_spoken(event["id"])
+                except Exception:
+                    continue
                 outs.append(Out("say", self._event_line(event),
                                 lane=event["lane"],
                                 data={"task_id": event["task_id"]}))
-                self.ledger.mark_spoken(event["id"])
             elif (event["kind"] == "completion"
                     and event["id"] not in self._shown_news):
                 self._shown_news.add(event["id"])
@@ -394,7 +400,8 @@ class Switchboard:
             sent = [self._send(task_id) for task_id in self._pending_batch(state)]
             return [out for out in sent if out is not None] or [
                 self._say(state, "Sent.")]
-        decision = self._approval_phrase(words, state.connected)
+        decision = self._approval_phrase(
+            words, state.connected or state.focus)
         if decision is not None:
             return decision(state)
         costs = self._cost_question(state, words)
@@ -449,6 +456,9 @@ class Switchboard:
             state.held = ""
             state.report = []
             state.report_index = 0
+            for ask in list(self._asks.values()):
+                if ask.session == session_key:
+                    self._skip_ask(state, ask)  # stops the lane, says nothing
             return [self._say(state, "Goodbye."),
                     Out("state", "hang_up", data={"call": "idle"})]
         if kind == "approval":
@@ -486,16 +496,16 @@ class Switchboard:
     # intercepted here; "accept N" is an explicit accept attempt.
     _APPROVAL_DECISION = re.compile(
         r"(reject|refuse|decline|deny|hold|defer|accept) "
-        r"(?:approval |card )?#?(.+)")
+        r"(?:approval |card )?#?(?!task )(.+)")
     _APPROVAL_YES = ("accept", "approved", "yes", "do it", "send it")
 
-    def _approval_phrase(self, words, connected=None):
+    def _approval_phrase(self, words, addressed=None):
         """Voice decisions on approval cards, or None to keep routing.
 
         Only with an approvals store wired in. Voice may reject or
         hold (recorded with the voice device); every accept attempt is
         refused here, because only a tap on the card may accept. A bare
-        "yes" said to a connected AI is for that AI.
+        "yes" said while an AI is addressed is for that AI.
         """
         if self.approvals is None:
             return None
@@ -515,7 +525,7 @@ class Switchboard:
                         else "reject")
             return lambda state: self._voice_decision(
                 state, route.ref, decision)
-        if (words in self._APPROVAL_YES and connected is None
+        if (words in self._APPROVAL_YES and addressed is None
                 and self.approvals.pending()):
             return lambda state: [self._say(state, refused)]
         return None
@@ -1144,6 +1154,9 @@ class Switchboard:
     # -- status and the report ------------------------------------------------
 
     def _status(self, state, lane_ids):
+        # Read before anything else: what the watcher stores while the
+        # lanes are polled below stays unspoken, and is announced after.
+        stored = self._pending_events(lane_ids)
         if lane_ids:
             tasks = [task for lane_id in lane_ids
                      for task in self.ledger.open_tasks(lane=lane_id)]
@@ -1155,7 +1168,7 @@ class Switchboard:
         # What the watcher stored since the last status, including
         # tasks that have finished and so are no longer open.
         finished, open_ids = {}, {task["id"] for task in tasks}
-        for event in self._pending_events(lane_ids):
+        for event in stored:
             spoken_event_ids.append(event["id"])
             if event["task_id"] not in open_ids:
                 finished[event["task_id"]] = self._event_line(event)
@@ -1228,7 +1241,10 @@ class Switchboard:
                 if summary:
                     note = " ".join(speakable(summary))
             if events:
-                self._set_state(task_id, state_now)
+                try:
+                    self.ledger.move_open_task(task_id, state_now)
+                except Exception:
+                    pass
         line = f"{name}, task {task_id}, {task['title']}, {state_now}."
         if note and note.rstrip(".").lower() not in line.lower():
             line = f"{line} {note}"

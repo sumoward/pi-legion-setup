@@ -226,6 +226,14 @@ class Ledger:
                 "SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row)
 
+    def move_open_task(self, task_id, state):
+        """``set_state`` for what a poll reported, which may be old: a
+        task finished or cancelled meanwhile is never reopened."""
+        with self._lock:
+            now = self.get_task(task_id)["state"]
+            if now != state and now not in TERMINAL_STATES:
+                self.set_state(task_id, state)
+
     def open_tasks(self, lane=None):
         """Tasks not done/failed/cancelled (unknown counts as open), oldest first."""
         sql = ("SELECT * FROM tasks WHERE state NOT IN (?,?,?)")

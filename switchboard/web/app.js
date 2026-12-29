@@ -593,7 +593,9 @@ function connect() {
 
 function dropSocket() {
   const old = socket;
-  socket = null;
+  socket = null; // so the close handler will not run: tidy up here
+  if (callActive) endCall(false);
+  cards.forEach(closeApprovalTab);
   const current = pending[0];
   if (current && current.sent) {
     current.sent = false;

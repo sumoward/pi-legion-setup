@@ -32,8 +32,6 @@ import logging
 import threading
 import time
 
-from .ledger import TERMINAL_STATES
-
 __all__ = ["Watcher"]
 
 logger = logging.getLogger("switchboard.watcher")
@@ -66,6 +64,7 @@ class Watcher:
         self._next_due: dict = {}
         self._lock = threading.RLock()
         self._stop_flag = threading.Event()
+        self._checked = threading.Event()
         self._thread = None
 
     # -- clock -----------------------------------------------------------
@@ -84,19 +83,21 @@ class Watcher:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def start(self):
+    def start(self, wait=None):
         """Check open tasks, then run the poll loop.
 
-        Does nothing when the loop is already running.
+        Returns when the first check is done, or after ``wait`` seconds
+        while it goes on. Does nothing when already running.
         """
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_flag.clear()
-            self.recover()   # open tasks are checked before work is accepted
+            self._checked.clear()
             self._thread = threading.Thread(
                 target=self._run, name="switchboard-watcher", daemon=True)
             self._thread.start()
+        self._checked.wait(wait)   # checked before work is accepted
 
     def stop(self, timeout=None):
         """Stop the loop and join its thread; stored events are kept."""
@@ -107,6 +108,12 @@ class Watcher:
             thread.join(timeout)
 
     def _run(self):
+        try:
+            self.recover()
+        except Exception:
+            logger.warning("the first check of open tasks failed")
+        finally:
+            self._checked.set()
         while not self._stop_flag.is_set():
             try:
                 self.tick()
@@ -149,7 +156,7 @@ class Watcher:
             if self._stop_flag.is_set():
                 return
             try:
-                self._poll_task(task)
+                failed |= self._poll_task(task)
             except Exception:
                 failed = True   # a broken lane, never a broken loop
         if failed:
@@ -160,9 +167,11 @@ class Watcher:
         self._next_due[lane_id] = self._now() + self._intervals[lane_id]
 
     def _poll_task(self, task):
+        """Store what is new. True when the lane could not tell: a real
+        lane reports its own errors as ``unknown`` and never raises."""
         lane = self.lanes.get(task["lane"])
         if lane is None or not task.get("external_id"):
-            return   # nothing dispatched, or no lane to ask: no news
+            return False   # nothing dispatched, or no lane to ask
         state = None
         for event in lane.poll(task["external_id"]) or []:
             # Stored once per (task id, key), never judged by its words;
@@ -173,10 +182,5 @@ class Watcher:
                 key=getattr(event, "key", None))
             state = _EVENT_STATES.get(event.kind, state)
         if state is not None:   # the newest event says where it stands
-            self._set_state(task["id"], state)
-
-    def _set_state(self, task_id, state):
-        with self.ledger._lock:   # it may have been cancelled meanwhile
-            now = self.ledger.get_task(task_id)["state"]
-            if now != state and now not in TERMINAL_STATES:
-                self.ledger.set_state(task_id, state)
+            self.ledger.move_open_task(task["id"], state)
+        return state == "unknown"

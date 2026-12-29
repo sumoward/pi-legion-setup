@@ -107,6 +107,8 @@ class ApprovalStore:
     # -- rows ------------------------------------------------------------
 
     def _row(self, approval_id):
+        if not 0 < approval_id < 2 ** 63:   # more than the table can hold
+            return None
         with self.ledger._lock:
             row = self.ledger._conn.execute(
                 "SELECT * FROM approvals WHERE id=?", (approval_id,)).fetchone()

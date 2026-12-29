@@ -407,6 +407,7 @@ class _Voice:
         speech = self._gateway.speech
         if speech is None:
             await self._send(_NO_AUDIO)
+            await self._emit({"type": "state", "call": "idle"})  # mic off
             return
         await self.stop()
         self._listen = speech.listen()
@@ -1037,12 +1038,7 @@ class Gateway:
         if self.watcher is not None:
             # Open tasks are checked before work is accepted, but a
             # slow service may not keep the page away for long.
-            starting = asyncio.ensure_future(
-                asyncio.to_thread(self.watcher.start))
-            await asyncio.wait([starting], timeout=WATCHER_WAIT)
-            if starting.done() and starting.exception() is not None:
-                logger.warning("the watcher could not start; ask for "
-                               "status to check on tasks")
+            await asyncio.to_thread(self.watcher.start, WATCHER_WAIT)
         self._server = await websockets.serve(
             self.handler,
             self.host,

@@ -51,7 +51,7 @@ missing_for() {
 
 make_token() {
   local file="$1" name="$2"
-  if [[ -f "$file" ]]; then
+  if [[ -s "$file" ]]; then
     echo "ENV_FILE=${file} exists (token kept)"
     return
   fi
@@ -96,7 +96,7 @@ done
 if (( DRY_RUN )); then
   echo "DRY_RUN=1 UNIT_DST=${UNIT_DST} UNITS=${UNITS[*]} REPO_DIR=${REPO_DIR}"
   for f in "$ENV_FILE" "$SPEECH_ENV_FILE"; do
-    if [[ -f "$f" ]]; then
+    if [[ -s "$f" ]]; then
       echo "DRY_RUN=1 ENV_FILE=${f} exists (token kept)"
     else
       echo "DRY_RUN=1 would create ${f} with a fresh token (chmod 600)"

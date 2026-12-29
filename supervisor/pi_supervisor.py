@@ -21,7 +21,7 @@ from supervisor import work_trail
 from supervisor.herdr_runner import (JOB_ROLES, VERDICT_ROLES, HerdrClient, HerdrUnavailableError,
                                      HerdrUnreachableError, agent_label, parse_verdict, role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
-from wsl.pi_local import BACKEND_OVERLOADED, target as local_target
+from wsl.pi_local import BACKEND_OVERLOADED, ROLE_LIMITS, TURN_BUDGET, target as local_target
 from wsl.pi_plan_gate import format_plan, gate_message, plan_gate_errors
 
 
@@ -85,6 +85,17 @@ def run_record(key, token, evidence, state, reason, latency_sec):
         else:
             row["escalationMissingReason"] = True
     return row
+
+
+def turn_budget_note(task):
+    """What a headless builder is told about its turns."""
+    turns = ROLE_LIMITS["worker1"][0]
+    note = (f"You have {turns} turns. Read in batches, start coding by turn {turns // 4}, test by turn "
+            f"{turns // 2}, and by turn {turns - 2} stop and write what is done and what is left.\n")
+    if any(row.get("reason") == "turn_budget_exhausted" for row in task.get("attempts", [])):
+        note += ("An earlier attempt ran out of turns. Its unfinished changes are in /workspace: look at them "
+                 "first, finish only what is missing, and do not explore.\n")
+    return note
 
 
 class HerdrCleanupError(RuntimeError):
@@ -945,7 +956,7 @@ class Queue:
                                   + (f" --verify-argv {json.dumps(verify)}" if verify else ""))
             self.save_evidence(key, token, evidence)
             rc = step["exit"] = self.run_child(args, key, token, fd, log, cwd=worktree,
-                                               timeout=timeout, prompt=prompt)
+                                               timeout=timeout, prompt=prompt + turn_budget_note(task))
             if verify and rc in {0, VERIFY_FAILED}:
                 evidence["verification"] = "passed" if rc == 0 else "failed"
         else:
@@ -995,6 +1006,15 @@ class Queue:
                 return "retry", "backend_overloaded", "Basalt returned HTTP 429; backing off", rc
             work_trail.decided(evidence, "lead review", "another retry", "retry cap reached or not idempotent")
             return "failed", "backend_overloaded", "Basalt HTTP 429 retry cap reached or work not marked idempotent; lead review required", rc
+        if rc == TURN_BUDGET:
+            # A clean stop with every change kept in the worktree, so one
+            # more attempt may finish it, idempotent or not.
+            if not any(row["reason"] == "turn_budget_exhausted" for row in task.get("attempts", [])):
+                evidence["retryDelaySec"] = 0
+                work_trail.decided(evidence, "one more attempt", "failing now", "out of turns for the first time")
+                return "retry", "turn_budget_exhausted", "out of turns; continuing once in the same worktree", rc
+            work_trail.decided(evidence, "lead review", "a third attempt", "out of turns twice")
+            return "failed", "turn_budget_exhausted", "out of turns twice; make the job smaller", rc
         if rc in {ROLE_STOPPED, 124}:
             work_trail.decided(evidence, "stopping", "an automatic retry", "role ceiling or timeout")
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc

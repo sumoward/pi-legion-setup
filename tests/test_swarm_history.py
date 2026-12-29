@@ -110,6 +110,18 @@ class T(unittest.TestCase):
             self.assertEqual([e['kind'] for e in events], ['turn', 'supervisor'])
             self.assertNotIn('turn', events[1]['summary'].lower())
 
+    def test_failed_jobs_are_counted_by_recorded_stage(self):
+        with tempfile.TemporaryDirectory() as d:
+            q = Path(d)
+            for state, name, reason in (
+                    ('failed', 'a', 'turn_budget_exhausted'), ('failed', 'b', 'role_verdict_failed'),
+                    ('failed', 'c', 'ambiguous_side_effect'), ('failed', 'd', None),
+                    ('rejected', 'e', None), ('cancelled', 'f', 'cancelled'), ('done', 'g', 'success')):
+                (q / state).mkdir(exist_ok=True)
+                (q / state / f'{name}.json').write_text(json.dumps({'id': name, 'result': {'reason': reason}}))
+            out = history.data(q / 'none', q, q / 'none')
+            self.assertEqual(out['failures'], {'dispatch': 1, 'claim': 0, 'work': 1, 'review': 1, 'unknown': 2})
+
 
 if __name__ == '__main__':
     unittest.main()

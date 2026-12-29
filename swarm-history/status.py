@@ -113,6 +113,22 @@ def _ts(value, fallback=""):
     return fallback
 
 
+# Work with no sign of life for this long is not shown as running.
+STALE_AFTER_MINUTES = 120
+
+
+def _mark_stale(item, seen_at, now, limit=STALE_AFTER_MINUTES):
+    try:
+        seen = datetime.fromisoformat(seen_at.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return   # no usable time: unknown, so nothing is claimed
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=timezone.utc)
+    age = int((now - seen).total_seconds() // 60)
+    if age > limit:
+        item.update(stale=True, staleMinutes=age)
+
+
 def _claim_handoff(state, data):
     """Sanitized handoff from a live claim, or None.
 
@@ -500,9 +516,19 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
             jobs.append(item)
     jobs.sort(key=lambda j: j["updatedAt"], reverse=True)
 
+    clock = now or datetime.now(timezone.utc)
+    for _, data, item in raw_by_state["claimed"]:
+        claim = data.get("_claim") if isinstance(data.get("_claim"), dict) else {}
+        # A job may be allowed to run longer than the usual limit.
+        allowed = _num(data.get("timeoutSec")) or 0
+        _mark_stale(item, claim.get("at") or item["updatedAt"], clock,
+                    max(STALE_AFTER_MINUTES, allowed / 60))
+    for job in jobs:
+        if job["status"] == "running":
+            _mark_stale(job, job["updatedAt"], clock)
     claimed = queue["claimed"]
-    running_jobs = [j for j in jobs if j["status"] == "running"]
-    current_tasks = ([{"kind": "queue", **i} for i in claimed]
+    running_jobs = [j for j in jobs if j["status"] == "running" and not j.get("stale")]
+    current_tasks = ([{"kind": "queue", **i} for i in claimed if not i.get("stale")]
                      + [{"kind": "job", **j} for j in running_jobs])
     # Most recently active first, so the output cap below cannot hide
     # live work behind a long tail of older claimed entries.
@@ -635,6 +661,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
             "prReady": len(pr_ready),
             "jobs": len(jobs),
             "runningJobs": len(running_jobs),
+            "stale": sum(bool(i.get("stale")) for i in claimed + jobs),
         },
         "currentTask": current,
         "currentTasks": current_tasks[:MAX_ITEMS],

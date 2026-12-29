@@ -26,6 +26,7 @@ TRANSIENT_TRANSPORT = 75
 VERIFY_FAILED = 65
 ROLE_STOPPED = 76
 BACKEND_OVERLOADED = 77
+TURN_BUDGET = 78
 ROLE_LIMITS = {"lead": (6, 12, 240), "worker1": (16, 40, 900), "worker2": (8, 20, 480)}
 TEST_TIMEOUT = 600
 BASALT_WAKE_TIMEOUT_SEC = 60
@@ -38,6 +39,10 @@ class RoleBudget:
         self.turns = 0
         self.reason = None
         self.lock = threading.Lock()
+
+    @property
+    def exhausted(self):
+        return self.reason == "turn ceiling"
 
     def marked(self, name):
         try:
@@ -213,6 +218,18 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
         def log_message(self, *_):
             pass
 
+        def deny(self, budget):
+            # Never 429: a client would take that for throttling and retry.
+            body = json.dumps({"error": {
+                "type": "turn_budget_exhausted" if budget.exhausted else "role_stopped",
+                "message": f"Role stopped: {budget.stopped()}. Do not retry.",
+            }}).encode()
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -229,7 +246,7 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
                 self.send_error(400)
                 return
             if budget is not None and not budget.permit_turn():
-                self.send_error(429)
+                self.deny(budget)
                 return
             upstream = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
             try:
@@ -639,7 +656,7 @@ def launch(profile, smoke, *, system_prompt=None, lead_strict=False, prompt=None
             try:
                 if prompt is not None:
                     exit_code = run_headless(argv, budget, rate_limited)
-                    if exit_code == ROLE_STOPPED:
+                    if exit_code in {ROLE_STOPPED, TURN_BUDGET}:
                         return exit_code
                     if exit_code and refused.is_set() and not connected.is_set():
                         return TRANSIENT_TRANSPORT
@@ -702,7 +719,7 @@ def run_headless(argv, budget, rate_limited=None):
         reason = "time ceiling" if expired.is_set() else budget.stopped()
         if reason:
             print(f"Role stopped: {reason}", file=sys.stderr)
-            return ROLE_STOPPED
+            return TURN_BUDGET if reason == "turn ceiling" else ROLE_STOPPED
         if rc == 0 and last_stop == "stop" and budget.turns:
             return 0
         if rate_limited is not None and rate_limited.is_set():

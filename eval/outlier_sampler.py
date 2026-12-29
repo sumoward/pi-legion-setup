@@ -152,6 +152,7 @@ def select_outliers(records: list[tuple], seed: int = 0,
 def queue_entry(score: float, source: str, line: int, rec: dict) -> dict:
     """Queue row for Brian's trace pass: signals only, never a label."""
     return {
+        "trace_id": f"{source}:{line}",   # the annotation page needs one
         "source": source,
         "line": line,
         "task": rec.get("task"),
@@ -186,7 +187,7 @@ def main(argv=None) -> int:
     parser.add_argument("--limit", type=int, default=15,
                         help="desired picks, clamped to 10-20")
     parser.add_argument("--out", required=True,
-                        help="queue file to write (jsonl)")
+                        help="queue file to write (JSON, for the annotation page)")
     args = parser.parse_args(argv)
 
     paths = trace_paths(Path(args.results_dir), args.trace_file)
@@ -201,7 +202,7 @@ def main(argv=None) -> int:
                for score, src, line, rec in selected]
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    out.write_text(json.dumps(entries, indent=1) + "\n")
     print(f"selected {len(entries)} of {len(records)} traces "
           f"(seed {args.seed}) -> {out}")
     return 0

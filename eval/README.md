@@ -182,5 +182,7 @@ with Brian's 20–50 trace pass; the sampler never labels traces for him.
 # Weekly run (rotate the seed, e.g. by date):
 python3 -m eval.outlier_sampler --results-dir eval/results \
     --seed $(date +%Y%m%d) --limit 15 \
-    --out eval/results/outlier-queue-$(date +%F).jsonl
+    --out eval/results/outlier-queue-$(date +%F).json
 ```
+
+Open <http://127.0.0.1:8790/annotation> and load that file to mark each trace.

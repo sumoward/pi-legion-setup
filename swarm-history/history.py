@@ -173,6 +173,26 @@ def load_headless_logs(root):
     out.extend(finish(s) for s in groups.values())
     return out
 
+# Where a job broke, by the reason the supervisor recorded.
+FAILED_STAGE = {
+    'invalid_payload': 'dispatch', 'worktree_error': 'claim',
+    'transient_transport': 'work', 'backend_overloaded': 'work',
+    'role_stopped': 'work', 'turn_budget_exhausted': 'work',
+    'deterministic_test_failure': 'review',
+    'role_verdict_failed': 'review', 'role_verdict_missing': 'review',
+}
+
+
+def failed_stage(state, d):
+    """Stage a failed job broke at, 'unknown' if not recorded, else ''."""
+    if state == 'rejected':
+        return 'dispatch'
+    if state != 'failed':
+        return ''
+    result = d.get('result') if isinstance(d.get('result'), dict) else {}
+    return FAILED_STAGE.get(str(result.get('reason')), 'unknown')
+
+
 def load_queue(root):
     root = Path(os.path.expanduser(str(root))); out = []
     for state in ('queued', 'claimed', 'done', 'failed', 'needs_review', 'cancelled', 'rejected'):
@@ -184,6 +204,7 @@ def load_queue(root):
             if not isinstance(d, dict):
                 d = {'rejected_payload': d}
             out.append({'id': str(d.get('id', p.stem)), 'state': state,
+                        'failedStage': failed_stage(state, d),
                         'summary': trunc(d.get('prompt') or d.get('task') or d.get('title') or p.stem),
                         'detail': dumps(d)[:3000]})
     return out
@@ -192,7 +213,11 @@ def data(sessions_root='~/.pi/agent/sessions', queue_root='~/pi-queue', logs_roo
     s = load_sessions(sessions_root) + load_headless_logs(logs_root)
     s.sort(key=lambda x: x['started'], reverse=True)
     q = load_queue(queue_root)
-    return {'sessions': s, 'queue': q,
+    failures = dict.fromkeys(('dispatch', 'claim', 'work', 'review', 'unknown'), 0)
+    for job in q:
+        if job['failedStage']:
+            failures[job['failedStage']] += 1
+    return {'sessions': s, 'queue': q, 'failures': failures,
             'summary': {'sessions': len(s), 'events': sum(len(x['events']) for x in s),
                         'queue': len(q), 'agents': sorted({x['agent'] for x in s})}}
 

@@ -51,12 +51,23 @@ class T(unittest.TestCase):
             self.assertEqual(out['freshness'], 'unknown')
             self.assertFalse(out['stale'])
 
+    def test_hidden_files_are_skipped_and_secrets_redacted(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / '.git').mkdir()
+            (root / '.git' / 'config').write_text('needle\n')
+            (root / '.env').write_text('needle=1\n')
+            (root / 'job.log').write_text('needle password is hunter2\n')
+            hits = retrieval.search('needle', [d])['hits']
+            self.assertEqual([Path(h['path']).name for h in hits], ['job.log'])
+            self.assertNotIn('hunter2', hits[0]['text'])
+
     def test_source_labels(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             names = {'cost-ledger.jsonl': 'ledger', 'build-ledger.jsonl': 'ledger',
                      'job.log': 'log', 'pr-42.md': 'pr', 'diary.md': 'diary',
-                     'code.py': 'repo'}
+                     'code.py': 'repo', 'prompt.md': 'repo'}
             for name, kind in names.items():
                 (root / name).write_text('needle\n')
                 self.assertEqual(retrieval._source_kind(root / name), kind, name)

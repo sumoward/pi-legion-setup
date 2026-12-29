@@ -12,10 +12,14 @@ Honesty rules:
 - Nothing is invented: no matches means an empty result labelled
   unknown, never a guess. Unreadable files or missing mtimes are
   'unknown', not 'fresh'.
+- Hidden files and folders (``.git``, ``.env``) are never read, and
+  secrets in a matching line are redacted.
 """
-import argparse, json, os
+import argparse, json, os, re
 from datetime import datetime, timezone
 from pathlib import Path
+
+from redaction import redact_line
 
 STALE_AFTER_SECONDS = 6 * 3600  # ledger/log freshness horizon
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -28,7 +32,7 @@ def _source_kind(path):
         return 'ledger'
     if name.endswith('.log'):
         return 'log'
-    if name.startswith('pr') or 'pull-request' in name:
+    if re.match(r'pr[-_]?\d', name) or 'pull-request' in name:
         return 'pr'
     if 'diary' in name or 'journal' in name:
         return 'diary'
@@ -63,9 +67,11 @@ def _iter_files(roots):
         if p.is_file():
             yield p
         elif p.is_dir():
-            for q in sorted(p.rglob('*')):
-                if q.is_file():
-                    yield q
+            for folder, folders, names in os.walk(p):
+                folders[:] = sorted(f for f in folders if not f.startswith('.'))
+                for name in sorted(names):
+                    if not name.startswith('.'):
+                        yield Path(folder) / name
 
 
 def search(query, roots, max_hits=20, now=None,
@@ -85,7 +91,7 @@ def search(query, roots, max_hits=20, now=None,
             for i, line in enumerate(text.splitlines(), 1):
                 if q in line.lower():
                     hits.append({'path': str(path), 'line': i,
-                                 'text': line.strip()[:MAX_LINE],
+                                 'text': redact_line(line.strip())[:MAX_LINE],
                                  'source': _source_kind(path),
                                  'freshness': fr})
                     if len(hits) >= max_hits:

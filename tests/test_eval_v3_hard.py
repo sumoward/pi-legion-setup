@@ -298,8 +298,7 @@ class OutlierSamplerTests(unittest.TestCase):
             rc = sampler_main(["--results-dir", str(tmp), "--seed", "5",
                                "--limit", "14", "--out", str(out)])
             self.assertEqual(rc, 0)
-            entries = [json.loads(line)
-                       for line in out.read_text().splitlines() if line]
+            entries = json.loads(out.read_text())
             self.assertEqual(len(entries), 14)
             self.assertTrue(any(e["signals"].get("retry_or_429")
                                 for e in entries))
@@ -313,6 +312,9 @@ class OutlierSamplerTests(unittest.TestCase):
                                "--limit", "14", "--out", str(out2)])
             self.assertEqual(rc, 0)
             self.assertEqual(out.read_text(), out2.read_text())
+            # What the annotation page checks before it loads a queue.
+            ids = [e["trace_id"] for e in json.loads(out.read_text())]
+            self.assertEqual(len(set(ids)), len(ids))
 
     def test_cli_no_traces_fails(self):
         import tempfile

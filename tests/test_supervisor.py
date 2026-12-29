@@ -59,6 +59,9 @@ if key == "role-cap":
     sys.exit(76)
 if key.startswith("overload"):
     sys.exit(77)
+if key.startswith("turns"):
+    again = "earlier attempt ran out of turns" in sys.stdin.read()
+    sys.exit(0 if again and key == "turns-once" else 78)
 if key == "mixed-retries":
     attempts = sum(json.loads(line) == [key, "start", profile]
                    for line in pathlib.Path(os.environ["TEST_EVENTS"]).read_text().splitlines())
@@ -118,6 +121,16 @@ class SupervisorTest(SupervisorFixture, unittest.TestCase):
         self.command("once")
         self.assertEqual(self.event_list().count(["completed", "start", "basalt"]), 1)
         self.assertEqual(len(list((self.queue / "duplicates").glob("*.json"))), 1)
+
+    def test_out_of_turns_continues_once_then_stops(self):
+        self.submit("turns-once")    # not idempotent: still one more go
+        self.submit("turns-twice")
+        self.command("once")
+        self.assertEqual([(a["status"], a["reason"]) for a in self.receipt("needs_review", "turns-once")["attempts"]],
+                         [("retry", "turn_budget_exhausted"), ("needs_review", "not_reviewed")])
+        failed = self.receipt("failed", "turns-twice")
+        self.assertEqual([(a["status"], a["reason"]) for a in failed["attempts"]],
+                         [("retry", "turn_budget_exhausted"), ("failed", "turn_budget_exhausted")])
 
     def test_role_stop_is_a_single_acknowledged_handoff_without_retry(self):
         self.submit("role-cap", idempotent=True)

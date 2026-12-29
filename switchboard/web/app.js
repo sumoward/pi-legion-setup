@@ -42,6 +42,7 @@ const conversationEmpty = el("conversation-empty");
 const messageForm = el("message-form");
 const messageInput = el("message");
 const stopButton = el("stop");
+const callButton = el("call");
 const taskList = el("task-list");
 const tasksEmpty = el("tasks-empty");
 const waitingList = el("waiting-list");
@@ -59,6 +60,19 @@ let pending = []; // messages not yet answered, oldest first
 let clientCounter = 0;
 const heardClientIds = new Set();
 const seenSayIds = new Set();
+
+/* -- call audio (SB-12) ---------------------------------------------
+ *
+ * The audio module is preloaded early, but the AudioContext is never
+ * reached through this promise: it is created and resumed inside the
+ * tap that starts the call, synchronously, or phones stay silent.
+ */
+const audioModulePromise = import("./audio.js").catch(() => null);
+let callActive = false;
+let callEpoch = 0; // bumped by every start and every end
+let callCtx = null;
+let callStopMic = null;
+let speaker = null;
 
 function storedToken() {
   try {
@@ -389,6 +403,7 @@ function connect() {
     return;
   }
   socket = ws;
+  ws.binaryType = "arraybuffer";
   setCallState("connecting");
   setStatus("Connecting…", false);
   updateControls();
@@ -405,7 +420,13 @@ function connect() {
   });
 
   ws.addEventListener("message", (event) => {
-    if (socket !== ws || typeof event.data !== "string") return;
+    if (socket !== ws) return;
+    if (event.data instanceof ArrayBuffer) {
+      // Streamed 44.1 kHz PCM16 for the last "say": play it, no gaps.
+      if (speaker) speaker.playPcm16(event.data);
+      return;
+    }
+    if (typeof event.data !== "string") return;
     let frame;
     try {
       frame = JSON.parse(event.data);
@@ -418,6 +439,10 @@ function connect() {
   ws.addEventListener("close", (event) => {
     if (socket !== ws) return;
     socket = null;
+    // The socket closing ends the call, even while the browser is
+    // still asking for the microphone: the epoch guard in startCall
+    // then releases the microphone and resets the button.
+    if (callActive) endCall(false);
     failedAttempts += 1;
     const current = pending[0];
     if (current && current.sent) {
@@ -546,10 +571,132 @@ messageInput.addEventListener("keydown", (event) => {
 });
 
 stopButton.addEventListener("click", () => {
+  if (speaker) speaker.stop(); // drop queued speech at once
   if (isConnected()) {
     socket.send(JSON.stringify({ type: "stop" }));
   }
 });
+
+/* -- the call: microphone in, streamed speech out (SB-12) ---------- */
+
+function micErrorText(err) {
+  const name = err && err.name ? String(err.name) : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "The browser refused the microphone. Allow microphone access " +
+      "for this page, then tap Start call again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone was found. Plug one in, or open this page in " +
+      "a browser with a microphone.";
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return "The microphone is busy in another app. Close it and tap " +
+      "Start call again.";
+  }
+  return "The microphone could not be started. Check the microphone " +
+    "settings and try again.";
+}
+
+async function endCall(sendStop) {
+  // Bumping the epoch ends any start still waiting for the browser:
+  // a second tap, or the socket closing mid-prompt.
+  callEpoch += 1;
+  const wasActive = callActive;
+  callActive = false;
+  if (sendStop && isConnected()) {
+    socket.send(JSON.stringify({ type: "audio_stop" }));
+  }
+  if (callStopMic) { callStopMic(); callStopMic = null; }
+  if (speaker) { speaker.stop(); speaker = null; }
+  const ctx = callCtx;
+  callCtx = null;
+  if (ctx) {
+    try { await ctx.close(); } catch (err) { /* already closed */ }
+  }
+  if (wasActive) {
+    callButton.textContent = "Start call";
+    setCallState(isConnected() ? "idle" : "disconnected");
+  }
+  updateControls();
+}
+
+callButton.addEventListener("click", () => {
+  if (callActive) {
+    // Second tap ends the call, even while the browser is still
+    // asking for the microphone.
+    endCall(true);
+    return;
+  }
+  if (!isConnected()) {
+    setStatus("Connect with the device token first, then tap Start call.",
+      true);
+    return;
+  }
+  // Sound starts inside the tap: create and resume the context here,
+  // synchronously, before any await or promise, or phones stay silent.
+  let ctx;
+  try {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    ctx = new Ctor();
+    ctx.resume();
+  } catch (err) {
+    setStatus("This browser cannot record or play audio.", true);
+    return;
+  }
+  startCall(ctx);
+});
+
+async function startCall(ctx) {
+  callActive = true;
+  callCtx = ctx;
+  const epoch = ++callEpoch;
+  // Any later await ends here unless nothing took the call over.
+  const stale = () => epoch !== callEpoch || !callActive;
+
+  callButton.textContent = "Stop call";
+  updateControls();
+  setStatus("Starting the call…", false);
+
+  // The gateway is told before the microphone starts sending.
+  if (isConnected()) {
+    socket.send(JSON.stringify({ type: "audio_start" }));
+  }
+
+  const audio = await audioModulePromise;
+  if (stale()) { await endCall(false); return; }
+  if (!audio) {
+    await endCall(false);
+    setStatus("Audio files could not load. Reload the page and try again.",
+      true);
+    return;
+  }
+  speaker = audio.createSpeaker(ctx);
+
+  try {
+    callStopMic = await audio.startMicrophone(ctx, {
+      onPcm: (samples) => {
+        if (stale() || !isConnected()) return;
+        socket.send(samples);
+      },
+    });
+  } catch (err) {
+    if (stale()) { await endCall(false); return; }
+    await endCall(false);
+    setStatus(micErrorText(err), true);
+    return;
+  }
+
+  // The prompt is answered: the tap may meanwhile have been stopped,
+  // or the socket may have closed while the browser asked.
+  if (stale()) { await endCall(false); return; }
+  if (!isConnected()) {
+    await endCall(false);
+    setStatus("The connection closed while the microphone was starting. " +
+      "Reconnect, then tap Start call again.", true);
+    return;
+  }
+  setCallState("listening");
+}
 
 function effectiveDark() {
   const theme = document.documentElement.getAttribute("data-theme");

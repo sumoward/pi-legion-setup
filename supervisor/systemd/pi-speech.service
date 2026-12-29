@@ -1,0 +1,20 @@
+[Unit]
+Description=pi-speech speech engine (loopback listen and speak)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=-%h/.config/switchboard/switchboard.env
+# The engine CLI is verified against the installed binary; the
+# installer skips enabling this unit when pi-speech is not on PATH.
+ExecStart=/usr/bin/env pi-speech serve
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/pi-logs/pi-speech.log
+StandardError=append:%h/pi-logs/pi-speech.log
+
+[Install]
+WantedBy=default.target

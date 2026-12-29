@@ -34,8 +34,22 @@ API decisions (the contract leaves these open; later jobs rely on them):
   the first line is spoken, ``next`` advances, ``repeat`` repeats.
   ``stop`` stops speaking and never cancels work or a pending
   dispatch; the report is kept, so ``next`` / ``repeat`` still work.
-- ``connect``, ``talk`` and ``ask_all`` answer "not available yet"
-  and change nothing. An ``approval`` route only shows a card
+- Live conversation (SB-15): ``connect`` puts a live lane on the line
+  per session and says who is on the line; while connected, everything
+  that is not a reserved control phrase goes to that lane through
+  ``lane.converse``. The answer streams in a background thread (so a
+  barge-in can interrupt it), its pieces are data: passed through
+  ``speaker.speakable``, spoken and stored as ledger turns, never
+  routed. ``switchboard`` and ``hang_up`` leave the conversation; a
+  new question or "stop" cuts off a running answer, and the interrupted
+  answer is marked "[cut off]" on its ledger turns row. "Give that to
+  Paul" reads the last answer back and turns it into a task for Paul
+  after the usual 2-second "no" window. A lane with ``live=False`` is
+  said to answer later, and the next utterance is offered as a message
+  (an async task). Two sessions never share a connection, history or
+  turns: the lane gets the session key as its conversation token.
+- ``ask_all`` still answers "not available yet" (SB-19 builds it).
+  An ``approval`` route only shows a card
   (``Out(kind="card", data={"approval": ref})``); it executes
   nothing, approves nothing and touches no lane.
 - Text coming back from a lane is data: it is spoken (through
@@ -56,6 +70,9 @@ from .speaker import speakable
 __all__ = ["DISPATCH_DELAY", "Out", "Switchboard"]
 
 DISPATCH_DELAY = 2.0
+# The exact words a lane uses when the local model is busy (SB-13);
+# core says them verbatim instead of a generic failure.
+BUSY_MESSAGE = "the local model is busy"
 _OUT_KINDS = ("say", "show", "card", "state")
 _SPOKEN_NAMES = {"codex": "ChatGPT", "pi": "Pi"}
 _NO_WORDS = {"no", "nope", "don't", "dont", "do not", "never mind", "nevermind"}
@@ -94,6 +111,23 @@ class _Session:
     last_say: str = ""
     task_ids: list = field(default_factory=list)
     last_batch: list = field(default_factory=list)
+    connected: str | None = None    # live lane on the line (SB-15)
+    active: object = None           # running answer (_Active), or None
+    message_for: str | None = None  # lane offered a message (live=False)
+    last_answer: str = ""           # last live answer, for "give that to"
+    response_outs: list = field(default_factory=list)
+
+
+@dataclass
+class _Active:
+    """One live answer being streamed in a background thread."""
+
+    lane_id: str
+    name: str
+    token: object
+    pieces: list = field(default_factory=list)
+    cut: bool = False
+    thread: object = None
 
 
 @dataclass
@@ -140,6 +174,7 @@ class Switchboard:
         self._pending = {}          # task id -> _Pending, not yet sent
         self._outbox = []           # (session, Out) from async sends
         self._seen_events = set()   # (task id, lane event key)
+        self._threads = {}          # session key -> live answer threads
 
     # -- clock -----------------------------------------------------------
 
@@ -191,9 +226,10 @@ class Switchboard:
             except Exception:
                 pass  # the transcript must never break the call
 
-    def _finish(self, session_key, state, outs):
+    def _finish(self, session_key, state, outs, pre_logged=()):
+        skip = {id(out) for out in pre_logged}
         for out in outs:
-            if out.kind == "say":
+            if out.kind == "say" and id(out) not in skip:
                 self._log_turn(session_key, "switchboard", out.text, lane=out.lane)
         return outs
 
@@ -208,10 +244,13 @@ class Switchboard:
             # "no" at/after 2s cancels sent work through its lane and
             # "no" inside 2s still finds the dispatch pending.
             self._flush_due()
+            ready = state.response_outs
+            state.response_outs = []
             outs = self._drain_outbox(session_key)
+            outs.extend(ready)
             self._log_turn(session_key, "user", text)
             outs.extend(self._route(session_key, state, text))
-            return self._finish(session_key, state, outs)
+            return self._finish(session_key, state, outs, pre_logged=ready)
 
     def tick(self, session=None):
         """Send due dispatches; return spoken failures etc. waiting.
@@ -225,8 +264,32 @@ class Switchboard:
             if session is None:
                 outs = [out for _key, out in self._outbox]
                 self._outbox.clear()
+                for state in self._sessions.values():
+                    outs.extend(state.response_outs)
+                    state.response_outs = []
                 return outs
-            return self._drain_outbox(str(session))
+            session_key = str(session)
+            outs = self._drain_outbox(session_key)
+            state = self._sessions.get(session_key)
+            if state is not None:
+                outs.extend(state.response_outs)
+                state.response_outs = []
+            return outs
+
+    def settle(self, session=None, timeout=None):
+        """Wait for running live answers to finish (tests, clean shutdown).
+
+        Joins the background stream threads; each has logged its turn
+        and queued what was heard by the time its join returns. A
+        ``timeout`` bounds the wait; threads are daemons either way.
+        """
+        with self._lock:
+            if session is None:
+                threads = [t for group in self._threads.values() for t in group]
+            else:
+                threads = list(self._threads.get(str(session), []))
+        for thread in threads:
+            thread.join(timeout)
 
     def _drain_outbox(self, session_key):
         outs = [out for key, out in self._outbox if key == session_key]
@@ -246,8 +309,17 @@ class Switchboard:
         if not words:
             return [self._say(state, "I didn't catch that. Who is it for?")]
 
-        route = parse(text, focus=state.focus)
+        route = parse(text, focus=state.focus, connected=state.connected)
         kind = route.kind
+        # A message offered for a lane that answers later: the next
+        # ordinary utterance is the message and becomes an async task.
+        # Control phrases still work and leave the offer standing.
+        if (state.message_for is not None and state.connected is None
+                and kind == "hold"):
+            lane_id = state.message_for
+            state.message_for = None
+            return self._dispatch(session_key, state, (lane_id,),
+                                  route.text or text)
         if kind == "dispatch":
             return self._dispatch(session_key, state, route.lanes, route.text)
         if kind == "hold":
@@ -258,18 +330,27 @@ class Switchboard:
             return self._cancel(state, route)
         if kind == "stop":
             # Stop speaking only: work, pending dispatches and the
-            # unspoken report all survive.
+            # unspoken report all survive. A running live answer is
+            # interrupted and marked cut off in the ledger.
+            self._cut_active(state)
             return [Out("state", "stop", data={"action": "stop"})]
         if kind == "next":
             return self._next(state)
         if kind == "repeat":
             return self._repeat(state)
         if kind == "switchboard":
+            leaving = self._disconnect(state)
             state.focus = None
             state.held = ""
-            return [self._say(state, "Switchboard. Who would you like?"),
-                    Out("state", "switchboard", data={"focus": None})]
+            state.message_for = None
+            outs = []
+            if leaving is not None:
+                outs.append(self._say(state, f"Leaving {leaving}."))
+            outs.append(self._say(state, "Switchboard. Who would you like?"))
+            outs.append(Out("state", "switchboard", data={"focus": None}))
+            return outs
         if kind == "hang_up":
+            self._disconnect(state)
             state.focus = None
             state.held = ""
             state.report = []
@@ -285,15 +366,9 @@ class Switchboard:
                     data={"approval": route.ref}),
             ]
         if kind == "connect":
-            lane_id = route.lanes[0] if route.lanes else None
-            name = _spoken_name(lane_id, self.lanes.get(lane_id)) if lane_id else "That lane"
-            return [self._say(state, f"Connecting to {name} is not available yet.",
-                              lane=lane_id)]
+            return self._connect(state, route)
         if kind == "talk":
-            lane_id = route.lanes[0] if route.lanes else None
-            name = _spoken_name(lane_id, self.lanes.get(lane_id)) if lane_id else "That lane"
-            return [self._say(state, f"Talking to {name} is not available yet.",
-                              lane=lane_id)]
+            return self._talk_route(session_key, state, route)
         if kind == "ask_all":
             return [self._say(state, "Asking everyone is not available yet.")]
         return [self._say(state, "That is not available yet.")]
@@ -322,6 +397,183 @@ class Switchboard:
                 break
         names = {**{lane: lane for lane in LANES}, **ALIASES}
         return names.get(words)
+
+    # -- live conversation (SB-15) -------------------------------------------
+
+    def _connect(self, state, route):
+        lane_id = route.lanes[0] if route.lanes else None
+        lane = self.lanes.get(lane_id) if lane_id is not None else None
+        name = _spoken_name(lane_id, lane) if lane_id is not None else "That lane"
+        if lane is None:
+            return [self._say(state, f"{name} is not available.", lane=lane_id)]
+        if not getattr(lane, "live", False):
+            # No live conversation possible: say it answers later and
+            # offer to leave a message (the next utterance is it).
+            self._disconnect(state)
+            state.message_for = lane_id
+            return [self._say(
+                state,
+                f"{name} isn't live right now and answers later. "
+                "Want to leave a message?",
+                lane=lane_id,
+                data={"lane": lane_id, "message_for": lane_id})]
+        if state.connected == lane_id:
+            return [self._say(state, f"{name} is already on the line.",
+                              lane=lane_id)]
+        self._cut_active(state)
+        state.connected = lane_id
+        state.message_for = None
+        state.focus = None
+        return [self._say(state, f"{name} is on the line.", lane=lane_id),
+                Out("state", "listening", data={"connected": lane_id})]
+
+    def _disconnect(self, state):
+        """End the live conversation; return the spoken name, if any."""
+        if state.connected is None:
+            return None
+        name = _spoken_name(state.connected, self.lanes.get(state.connected))
+        state.connected = None
+        self._cut_active(state)
+        return name
+
+    def _cut_active(self, state):
+        """Interrupt a running answer; its ledger turn is marked cut off."""
+        active = state.active
+        if active is None:
+            return False
+        state.active = None
+        active.cut = True
+        lane = self.lanes.get(active.lane_id)
+        if lane is not None:
+            try:
+                lane.interrupt(active.token)
+            except Exception:
+                pass  # interrupt never raises, but never trust a lane
+        return True
+
+    def _talk_route(self, session_key, state, route):
+        lane_id = route.lanes[0] if route.lanes else state.connected
+        name = _spoken_name(lane_id, self.lanes.get(lane_id))
+        if state.connected is None or lane_id != state.connected:
+            return [self._say(state, f"I'm not talking to {name} right now.",
+                              lane=lane_id)]
+        target = self._give_target(route.text)
+        if target is not None:
+            return self._give_that(session_key, state, target)
+        return self._talk(session_key, state, route.text)
+
+    @staticmethod
+    def _give_target(text):
+        """"give/hand/send/pass that to <lane>" -> lane id, else None."""
+        words = _normalise(text)
+        match = re.match(r"^(?:give|hand|send|pass) that(?: over)? to (.+)$",
+                         words)
+        if match is None:
+            return None
+        names = {**{lane: lane for lane in LANES}, **ALIASES}
+        return names.get(match.group(1).strip())
+
+    def _give_that(self, session_key, state, target):
+        answer = state.last_answer
+        name = _spoken_name(target, self.lanes.get(target))
+        if not answer:
+            return [self._say(state, "There is no answer to give yet.",
+                              lane=target)]
+        if target == state.connected:
+            return [self._say(state, f"{name} is already on the line.",
+                              lane=target)]
+        readback = " ".join(speakable(answer)).rstrip(".") or answer
+        from_name = _spoken_name(state.connected, self.lanes.get(state.connected))
+        outs = [self._say(
+            state, f"Right, from {from_name}: {readback}. "
+                   f"I'll give that to {name}.",
+            lane=state.connected)]
+        # The task goes through the usual dispatch: 2 seconds to say
+        # "no" before the lane ever sees it.
+        outs.extend(self._dispatch(session_key, state, (target,), answer))
+        return outs
+
+    def _talk(self, session_key, state, text):
+        lane_id = state.connected
+        lane = self.lanes.get(lane_id)
+        name = _spoken_name(lane_id, lane)
+        if lane is None or not getattr(lane, "live", False):
+            return [self._say(state, f"{name} cannot talk right now.",
+                              lane=lane_id)]
+        # Barge-in: a new question cuts off whatever was streaming.
+        self._cut_active(state)
+        token = session_key  # the lane keeps history per session token
+        try:
+            stream = lane.converse(token, text)
+        except Exception:
+            return [self._say(state, f"{name} could not answer.",
+                              lane=lane_id)]
+        active = _Active(lane_id=lane_id, name=name, token=token)
+        state.active = active
+        worker = threading.Thread(target=self._stream,
+                                  args=(session_key, state, active, stream),
+                                  daemon=True)
+        active.thread = worker
+        self._threads.setdefault(session_key, []).append(worker)
+        worker.start()
+        return [Out("state", "thinking", data={"lane": lane_id})]
+
+    def _stream(self, session_key, state, active, stream):
+        """Consume one live answer in the background; pieces are data."""
+        error = None
+        try:
+            for piece in stream:
+                with self._lock:
+                    # A piece the lane already produced is heard, even
+                    # if the cut landed just before it arrived.
+                    active.pieces.append(piece)
+                    if active.cut:
+                        break
+        except Exception as exc:
+            error = exc
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            with self._lock:
+                threads = self._threads.get(session_key)
+                if threads is not None and active.thread in threads:
+                    threads.remove(active.thread)
+                self._finalize_talk(session_key, state, active, error)
+
+    def _finalize_talk(self, session_key, state, active, error):
+        """End one live answer: log the turn, queue what was heard.
+
+        An interrupted or failed answer is marked "[cut off]" on its
+        ledger turns row (the mark is on the turn; live answers have
+        no task id, so no events row is used). The words that were
+        heard are still spoken, through ``speakable``.
+        """
+        if state.active is active:
+            state.active = None
+        text = "".join(active.pieces)
+        cut = active.cut or error is not None
+        if text:
+            stored = text if not cut else text.rstrip() + " [cut off]"
+            self._log_turn(session_key, active.lane_id, stored,
+                           lane=active.lane_id)
+            state.last_answer = text
+        elif active.cut:
+            # Interrupted before anything was heard: still marked.
+            self._log_turn(session_key, active.lane_id, "[cut off]",
+                           lane=active.lane_id)
+        outs = []
+        if text:
+            outs = [Out("say", sentence, lane=active.lane_id)
+                    for sentence in speakable(text)]
+        elif error is not None:
+            if str(error).strip() == BUSY_MESSAGE:
+                outs = [Out("say", BUSY_MESSAGE, lane=active.lane_id)]
+            else:
+                outs = [Out("say", f"{active.name} could not answer.",
+                            lane=active.lane_id)]
+        state.response_outs.extend(outs)
 
     # -- dispatch ------------------------------------------------------------
 

@@ -622,8 +622,10 @@ class AcpLane(Lane):
 
     def _converse(self, session: Any, text: str) -> Iterator[str]:
         key = _session_key(session)
+        self._wait_for_last_turn(key)
         self._ensure_ready()
         with self._lock:
+            proc = self._proc
             ctx = self._sessions.get(key)
             if ctx is None:
                 ctx = _Session(None)
@@ -638,11 +640,13 @@ class AcpLane(Lane):
             if not isinstance(session_id, str) or not session_id:
                 raise LaneError(f"{self.name} did not open a session")
             with self._lock:
+                if self._proc is not proc:
+                    raise LaneError(f"{self.name} agent died opening a session")
                 ctx.session_id = session_id
                 self._sessions_by_id[session_id] = ctx
         request_id = self._new_request_id()
         with self._lock:
-            self._pending[request_id] = {"turn": turn}
+            self._pending[request_id] = {"turn": turn, "session": ctx}
         try:
             self._send_line({"jsonrpc": "2.0", "id": request_id,
                              "method": "session/prompt",
@@ -655,6 +659,20 @@ class AcpLane(Lane):
                 self._pending.pop(request_id, None)
             raise
         return self._stream(ctx, turn)
+
+    def _wait_for_last_turn(self, key: Any) -> None:
+        """Let an interrupted turn end first; its late text has no turn to reach."""
+        deadline = time.monotonic() + self.request_timeout
+        while True:
+            with self._lock:
+                ctx = self._sessions.get(key)
+                if ctx is None or not any(entry.get("session") is ctx
+                                          for entry in self._pending.values()):
+                    return
+                ctx.turn = None
+            if time.monotonic() > deadline:
+                raise LaneError(f"{self.name} has not stopped its last answer")
+            time.sleep(0.01)
 
     def _stream(self, ctx: _Session, turn: _Turn) -> Iterator[str]:
         cancel = ctx.cancel

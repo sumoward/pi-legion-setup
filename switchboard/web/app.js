@@ -674,6 +674,7 @@ async function endCall(sendStop) {
   callEpoch += 1;
   const wasActive = callActive;
   callActive = false;
+  releaseWakeLock(); // the screen may sleep once the call is over
   if (sendStop && isConnected()) {
     socket.send(JSON.stringify({ type: "audio_stop" }));
   }
@@ -714,6 +715,10 @@ callButton.addEventListener("click", () => {
     setStatus("This browser cannot record or play audio.", true);
     return;
   }
+  // Keep the screen awake for the length of the call. Asked, not
+  // awaited: the tap's sound must start synchronously, and the
+  // helper guards itself when the browser has no wake lock.
+  requestWakeLock();
   startCall(ctx);
 });
 
@@ -791,6 +796,55 @@ themeButton.addEventListener("click", () => {
   paintThemeButton();
 });
 
+/* -- phone app (SB-21) ---------------------------------------------
+ *
+ * Installable page, screen awake during the call, and plain words
+ * when the switchboard cannot be reached. The manifest link is added
+ * at runtime so the page markup keeps exactly its two resource
+ * files; the service worker (sw.js) caches the page files only,
+ * never a message, and never the /ws socket.
+ */
+
+let wakeLock = null;
+
+async function requestWakeLock() {
+  // Some browsers have no wake lock at all: the call still works,
+  // the screen may simply sleep. Denied or failing degrades too.
+  if (!("wakeLock" in navigator) || wakeLock) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (err) {
+    wakeLock = null; // unavailable here; nothing to say, nothing to do
+  }
+}
+
+function releaseWakeLock() {
+  if (!wakeLock) return;
+  const lock = wakeLock;
+  wakeLock = null;
+  lock.release().catch(() => { /* already released */ });
+}
+
+function registerPageApp() {
+  const link = document.createElement("link");
+  link.rel = "manifest";
+  link.href = "manifest.webmanifest";
+  document.head.appendChild(link);
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {
+      // Offline caching simply will not happen; the page still works.
+    });
+  }
+}
+
+window.addEventListener("offline", () => {
+  setStatus("You are offline — the switchboard cannot be reached." +
+    " Messages typed now wait below and send when it returns.", true);
+});
+
+registerPageApp();
+
 window.addEventListener("online", () => {
   if (wantConnected && socket === null) {
     if (reconnectTimer !== null) {
@@ -802,8 +856,11 @@ window.addEventListener("online", () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" &&
-      wantConnected && socket === null && reconnectTimer === null) {
+  if (document.visibilityState !== "visible") return;
+  // The browser drops the wake lock when the page is hidden: take
+  // it again while the call is still active.
+  if (callActive) requestWakeLock();
+  if (wantConnected && socket === null && reconnectTimer === null) {
     connect();
   }
 });

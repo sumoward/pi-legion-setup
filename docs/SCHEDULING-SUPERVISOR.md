@@ -55,10 +55,10 @@ Submit from WSL with `~/pi-supervisor.sh submit < task.json` (see `supervisor/ta
 
 Two optional fields let jobs build on each other:
 
-- `files`: the exact files the job may change. When `verifyArgv`, the tester and the judge all pass, the supervisor commits those files to the job's own branch (`pi/<id>`) and records the commit in the receipt. If another file changed, nothing changed, no check ran or the commit failed, the job goes to `needs_review` uncommitted. Agents never commit: Git is read-only in the sandbox.
-- `dependsOn`: job IDs that must be `done` with a commit first. The job waits, other ready jobs go ahead, and the finished commits are merged into its own branch before it starts. If a dependency is missing, failed, cancelled or uncommitted, the job is held with the reason. If a merge conflicts, it is held until someone resolves it on the job's branch or cancels it.
+- `files`: the exact files the job may change. When `verifyArgv`, the tester and the judge all pass, the supervisor commits those files to the job's own branch (`pi/<id>`) and records the commit in the receipt. If another file changed (ignored files count, tool caches do not), the check itself changed a file, nothing changed, no check ran or the commit failed, the job goes to `needs_review` uncommitted. Agents never commit: Git is read-only in the sandbox.
+- `dependsOn`: job IDs that must be `done` with a commit first. The job waits, other ready jobs go ahead, and the finished commits are merged into its own branch before it starts. If a dependency is missing, failed, cancelled, held or uncommitted, or jobs wait on each other in a loop, the job is held with the reason. If a merge conflicts, it is held until someone resolves it on the job's branch or cancels it.
 
-The base branch is never written. Jobs without these fields behave as before.
+The base branch is never written. Repositories with submodules are refused. Jobs without these fields behave as before.
 
 The WSL queue owner runs `~/pi-supervisor.sh pause "reason"`, `drain "reason"` (waits for active jobs, stays paused), `cancel TASK_ID "reason"`, or `resume "reason"`. Pause and drain stop claims, not submissions. Cancel stops only the supervisor-owned attempt or prevents a queued attempt from starting. For a visible job it closes only that job's Herdr panes, never unrelated panes, worktrees or logs. Use `status` to see the admission mode and `report` for reasons.
 

@@ -28,7 +28,8 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         config = self.root / "gitconfig"
         config.write_text("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n")
         self.env.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1",
-                        PI_WT_BASE=str(self.root / "worktrees"), PI_MAX_PARALLEL="1")
+                        HERDR_TEST_BUILD=str(self.root / "build"), PI_WT_BASE=str(self.root / "worktrees"), PI_MAX_PARALLEL="1")
+        (self.root / "build").mkdir()
         (self.repo / ".git").rmdir()
         self.git("init", "-q", "-b", "main")
         (self.repo / "base.txt").write_text("base\n")
@@ -40,12 +41,17 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True,
                               text=True, capture_output=True).stdout.strip()
 
-    def job(self, key, writes, *, files=None, then="", **kwargs):
-        """Submit a job whose check writes its files, standing in for the builder."""
-        code = "import pathlib,sys\n" + "".join(
+    def worktree(self, key):
+        return self.root / "worktrees/repo" / key
+
+    def job(self, key, writes, *, files=None, build="", then="", **kwargs):
+        """Submit a job whose fake builder writes the files; `then` runs in the final check."""
+        code = "import os,pathlib,subprocess,sys\n" + f"os.chdir({str(self.worktree(key))!r})\n" + "".join(
             f"p=pathlib.Path({name!r}); p.parent.mkdir(parents=True,exist_ok=True); p.write_text({text!r})\n"
-            for name, text in writes.items()) + then
-        self.submit(key, files=files or list(writes), verifyArgv=[sys.executable, "-B", "-c", code], **kwargs)
+            for name, text in writes.items()) + build
+        (self.root / "build" / f"{key}-builder.py").write_text(code)
+        self.submit(key, files=files or list(writes),
+                    verifyArgv=[sys.executable, "-B", "-c", "import pathlib,sys\n" + then], **kwargs)
 
     def shown(self, branch, name):
         return self.git("show", f"{branch}:{name}")
@@ -81,7 +87,7 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         self.command("once")
         result, _ = self.result_and_log("needs_review", "extra")
         self.assertEqual((result["reason"], result["detail"]),
-                         ("unexpected_files", "changed files the job does not list: base.txt"))
+                         ("unexpected_files", "changed files the job does not list: 'base.txt'"))
         self.assertEqual(self.git("rev-parse", "pi/extra"), self.base)
 
     def test_no_change_and_no_check_need_review(self):
@@ -131,8 +137,7 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         entry = self.receipt("queued", "z-both")
         self.assertEqual((entry["result"]["status"], entry["result"]["reason"]), ("held", "dependency_conflict"))
         self.assertEqual(len(entry["attempts"]), 1)  # not retried on every poll
-        worktree = Path(self.git("worktree", "list", "--porcelain").split("z-both")[0].rsplit("worktree ", 1)[1]
-                        + "z-both")
+        worktree = self.worktree("z-both")
         self.assertEqual(self.git("status", "--porcelain", cwd=worktree), "")
         subprocess.run(["git", "merge", "-q", "pi/right"], cwd=worktree, env=self.env, capture_output=True)
         (worktree / "same.txt").write_text("both\n")
@@ -156,11 +161,94 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         self.assertEqual(len(list((self.queue / "rejected").glob("*.json"))), 1)
         self.assertEqual(self.herdr_calls(), [])
 
+    def review(self, key, reason):
+        result, _ = self.result_and_log("needs_review", key)
+        self.assertEqual(result["reason"], reason)
+        self.assertNotIn("commit", result)
+        self.assertEqual(self.git("rev-parse", f"pi/{key}"), self.base)
+        return result["detail"]
+
+    def test_failing_judge_blocks_the_commit(self):
+        self.env["HERDR_TEST_ROLE_OUTPUTS"] = json.dumps({"judge": "Verdict: fail"})
+        self.job("judged", {"a.txt": "a\n"})
+        self.command("once")
+        result, _ = self.result_and_log("failed", "judged")
+        self.assertEqual(result["reason"], "role_verdict_failed")
+        self.assertEqual(self.git("rev-parse", "pi/judged"), self.base)
+
+    def test_check_that_changes_judged_work_needs_review(self):
+        self.job("edits", {"a.txt": "judged\n"}, then="pathlib.Path('a.txt').write_text('sneaky')\n")
+        self.job("adds", {"a.txt": "a\n"}, then="pathlib.Path('new.txt').write_text('x')\n")
+        self.command("once")
+        self.assertIn("'a.txt'", self.review("edits", "unexpected_files"))
+        self.assertIn("'new.txt'", self.review("adds", "unexpected_files"))
+
+    def test_nested_repository_is_refused_and_its_config_never_runs(self):
+        marker = self.root / "escaped"
+        nested = (f"p=pathlib.Path('base.txt'); p.unlink(); p.mkdir(); os.chdir('base.txt')\n"
+                  f"g=lambda *a: subprocess.run(['git',*a],check=True,capture_output=True)\n"
+                  f"g('init','-q'); pathlib.Path('f').write_text('x'); g('add','f'); g('commit','-qm','x')\n"
+                  f"g('config','filter.x.clean','touch {marker}; cat')\n"
+                  f"g('config','core.fsmonitor','touch {marker}')\n"
+                  f"pathlib.Path('.gitattributes').write_text('* filter=x'); pathlib.Path('f').write_text('y')\n")
+        self.job("nested", {}, files=["base.txt"], build=nested)
+        self.command("once")
+        self.review("nested", "commit_failed")
+        self.assertFalse(marker.exists())
+
+    def test_repository_with_a_submodule_is_refused(self):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},sub")
+        self.git("commit", "-qm", "Submodule")
+        self.base = self.git("rev-parse", "main")
+        self.job("sub", {"a.txt": "a\n"})
+        self.command("once")
+        self.review("sub", "commit_failed")
+
+    def test_ignored_files_need_review(self):
+        self.job("hidden", {"a.txt": "a\n", "pkg/b.py": "b\n", "pkg/.gitignore": "*\n"},
+                 files=["a.txt", "pkg/b.py"])
+        self.command("once")
+        self.assertIn("pkg/", self.review("hidden", "unexpected_files"))
+
+    def test_other_checked_out_branch_is_never_advanced(self):
+        self.job("moved", {"a.txt": "a\n"}, build="subprocess.run(['git','checkout','-qb','release'],check=True)\n")
+        self.command("once")
+        self.review("moved", "commit_failed")
+        self.assertEqual(self.git("rev-parse", "release"), self.base)
+
+    def test_malformed_receipt_and_loops_hold_without_stopping_the_queue(self):
+        for name, result in (("null", None), ("odd", {"commit": 3})):
+            (self.queue / "done" / f"{name}.json").parent.mkdir(parents=True, exist_ok=True)
+            (self.queue / "done" / f"{name}.json").write_text(json.dumps({"id": name, "result": result}))
+            self.job(f"on-{name}", {"a.txt": "a\n"}, dependsOn=[name])
+        self.job("loop-a", {"a.txt": "a\n"}, dependsOn=["loop-b"])
+        self.job("loop-b", {"a.txt": "a\n"}, dependsOn=["loop-a"])
+        self.job("behind", {"a.txt": "a\n"}, dependsOn=["on-null"])
+        self.job("z-free", {"z.txt": "z\n"})
+        self.command("once")
+        self.command("once")
+        self.result_and_log("done", "z-free")
+        self.assertEqual({key: self.receipt("queued", key)["result"]["detail"]
+                          for key in ("on-null", "on-odd", "loop-a", "behind")},
+                         {"on-null": "null is done without a commit", "on-odd": "odd is done without a commit",
+                          "loop-a": "its dependencies form a loop", "behind": "on-null is held"})
+        self.assertEqual(self.receipt("queued", "loop-b")["result"]["status"], "held")
+
+    def test_awkward_names_and_titles_still_finish(self):
+        self.job("bytes", {"a.txt": "a\n"}, build="open(b'bad\\xff','w').close()\n")
+        self.job("nul", {"b.txt": "b\n"}, title="One\0two", prompt="Write b.txt.")
+        self.command("once")
+        self.review("bytes", "unexpected_files")
+        self.result_and_log("done", "nul")
+        self.assertEqual(self.git("log", "-1", "--format=%s", "pi/nul"), "One two")
+        self.assertEqual(len((self.root / "logs/work-trail.jsonl").read_text().splitlines()), 2)
+
     def test_listed_names_are_literal_not_patterns(self):
         (self.repo / "*.txt").write_text("star\n")
         (self.repo / "other.txt").write_text("other\n")
         with mock.patch.dict("os.environ", self.env):
-            job_git.commit_files(self.repo, ["*.txt"], "Star")
+            job_git.stage(self.repo, "main", ["*.txt"])
+            job_git.commit_staged(self.repo, "main", "Star")
         self.assertEqual(self.git("diff", "--name-only", "HEAD~1", "HEAD"), "*.txt")
 
 

@@ -132,6 +132,11 @@ def submission_payload(task):
     return {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
 
 
+def depends_on(task):
+    depends = task.get("dependsOn")
+    return [key for key in map(task_id, depends) if key] if isinstance(depends, list) else []
+
+
 def validate_links(task):
     if "files" in task:
         job_git.validate_files(task["files"])
@@ -601,18 +606,35 @@ class Queue:
                 stale_lease.unlink(missing_ok=True)
         return count
 
+    def waits_for_itself(self, task):
+        start, seen, todo = task_id(task.get("id")), set(), depends_on(task)
+        while todo:
+            key = todo.pop()
+            if key == start:
+                return True
+            if key not in seen:
+                seen.add(key)
+                todo += [dep for path in self.matching_paths("queued", key) for dep in depends_on(read(path))]
+        return False
+
     def dependency_commits(self, task):
         """({job: commit}, None) when all are done, else (None, why it must be held or None to wait)."""
         commits = {}
         waiting = False
-        for key in map(task_id, task.get("dependsOn", [])):
+        if self.waits_for_itself(task):
+            return None, "its dependencies form a loop"
+        for key in depends_on(task):
             state, path = next(((state, path) for state in STATES[:6]
                                 for path in self.matching_paths(state, key)), (None, None))
+            result = read(path).get("result") if path else None
+            result = result if isinstance(result, dict) else {}
+            if state == "queued" and str(result.get("reason")).startswith("dependency_"):
+                return None, f"{key} is held"
             if state in {"queued", "claimed"}:
                 waiting = True
                 continue
-            commit = read(path).get("result", {}).get("commit") if state == "done" else None
-            if not commit:
+            commit = result.get("commit") if state == "done" else None
+            if not isinstance(commit, str) or not commit:
                 return None, f"{key} is {state or 'not in the queue'}" + (" without a commit" if state == "done" else "")
             commits[key] = commit
         return (None, None) if waiting else (commits, None)
@@ -957,7 +979,7 @@ class Queue:
             for dependency, commit in commits.items():
                 step = work_trail.ran(evidence, f"git merge {commit} ({dependency})")
                 try:
-                    job_git.merge_dependency(worktree, dependency, commit)
+                    job_git.merge_dependency(worktree, f"pi/{key}", dependency, commit)
                 except OSError as exc:
                     step["exit"] = 1
                     log.write(f"{exc}\n".encode())
@@ -1002,6 +1024,7 @@ class Queue:
         evidence.update(provider=profile, model=local_target(profile)[1],
                         costBasis="loopback-relay" if own_runner else "custom-runner-unverified")
         deadline = time.monotonic() + timeout
+        unstaged = None
         try:
             rc = self.run_herdr(runner, key, token, fd, log, worktree, deadline, profile, prompt, evidence)
         except HerdrUnavailableError as exc:
@@ -1027,6 +1050,8 @@ class Queue:
                 if remaining <= 0:
                     rc = 124
                 else:
+                    if files:  # the check runs after the judge, so fix what was judged first
+                        unstaged = self.stage_work(key, worktree, files, log)
                     step = work_trail.ran(evidence, f"pi_local.py {profile} --test-only {json.dumps(verify)}")
                     rc = step["exit"] = self.run_child(runner + ["--test-only", json.dumps(verify)], key,
                                                        token, fd, log, cwd=worktree, timeout=remaining)
@@ -1042,7 +1067,7 @@ class Queue:
             verdicts = evidence.get("roleVerdicts")
             if isinstance(verdicts, dict) and all(verdicts.get(role) == "pass" for role in VERDICT_ROLES):
                 if files:
-                    return self.commit_work(task, key, worktree, files, log, evidence)
+                    return unstaged or self.commit_work(task, key, worktree, log, evidence)
                 return "done", "success", "tester and judge passed", 0
             return NEEDS_REVIEW, "not_reviewed", "built without a tester or judge; review the worktree before use", 0
         if rc == VERDICT_FAILED and evidence.get("executionMode") == "herdr":
@@ -1090,24 +1115,41 @@ class Queue:
         work_trail.decided(evidence, "lead review", "replaying the job", "side effects are unknown")
         return "failed", "ambiguous_side_effect", f"runner exit {rc}; lead review required; see log", rc
 
-    def commit_work(self, task, key, worktree, files, log, evidence):
+    def stage_work(self, key, worktree, files, log):
+        """Stage the judged files; returns a needs_review outcome when they are not exactly what was asked."""
+        try:
+            changed = job_git.changes(worktree)
+            extra = sorted(set(changed) - set(files))
+            if extra:
+                return self.unexpected("changed files the job does not list", extra, log)
+            if not changed:
+                return NEEDS_REVIEW, "no_changes", "checks passed but the job changed nothing", 0
+            job_git.stage(worktree, f"pi/{key}", list(changed))
+        except (OSError, ValueError) as exc:
+            log.write(f"{exc!a}\n".encode())
+            return NEEDS_REVIEW, "commit_failed", "checks passed but the work could not be staged; see log", 0
+        return None
+
+    @staticmethod
+    def unexpected(what, names, log):
+        log.write(f"{what}: {names!a}\n".encode())
+        return NEEDS_REVIEW, "unexpected_files", f"{what}: {', '.join(map(ascii, names))[:300]}", 0
+
+    def commit_work(self, task, key, worktree, log, evidence):
         """Commit a passed job to its own branch; anything unexpected waits for a person."""
         if evidence["verification"] != "passed":
             return NEEDS_REVIEW, "not_committed", "no verifyArgv passed, so the work was not committed", 0
         try:
-            changed = job_git.changed_files(worktree)
-            extra = sorted(set(changed) - set(files))
-            if extra:
-                log.write(f"Changed but not listed in files: {extra}\n".encode())
-                return NEEDS_REVIEW, "unexpected_files", f"changed files the job does not list: {', '.join(extra)[:300]}", 0
-            if not changed:
-                return NEEDS_REVIEW, "no_changes", "checks passed but the job changed nothing", 0
-            title = " ".join(str(task.get("title") or key).split())
+            changed = job_git.changes(worktree)
+            late = sorted(name for name, differs in changed.items() if differs)
+            if late:
+                return self.unexpected("the check changed files after the judge", late, log)
+            title = " ".join(str(task.get("title") or key).replace("\0", " ").split())
             step = work_trail.ran(evidence, f"git commit ({len(changed)} files on pi/{key})")
-            evidence["commit"] = job_git.commit_files(worktree, changed, f"{title}\n\nSwarm-Job: {key}")
+            evidence["commit"] = job_git.commit_staged(worktree, f"pi/{key}", f"{title}\n\nSwarm-Job: {key}")
             step["exit"] = 0
-        except OSError as exc:
-            log.write(f"{exc}\n".encode())
+        except (OSError, ValueError) as exc:
+            log.write(f"{exc!a}\n".encode())
             return NEEDS_REVIEW, "commit_failed", "checks passed but the commit failed; see log", 0
         return "done", "success", "tester and judge passed; work committed", 0
 

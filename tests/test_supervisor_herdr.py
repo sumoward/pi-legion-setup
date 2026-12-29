@@ -25,7 +25,7 @@ class HerdrFixture(SupervisorFixture):
         binary = self.root / "herdr"
         self.calls = self.root / "herdr-calls"
         binary.write_text("""#!/usr/bin/env python3
-import json, os, pathlib, sys, time
+import json, os, pathlib, subprocess, sys, time
 
 args = sys.argv[1:]
 with open(os.environ["HERDR_TEST_CALLS"], "a") as calls:
@@ -55,6 +55,9 @@ elif command == ["agent", "get"]:
         status = "done" if len(calls) - prompts[-1] in (2, 6, 7, 8, 9, 10, 11, 12) else "working"
     result = {"agent": {"agent": "pi", "agent_status": status}}
 elif command == ["agent", "prompt"]:
+    build = pathlib.Path(os.environ.get("HERDR_TEST_BUILD", "/nonexistent"), args[2] + ".py")
+    if build.exists():
+        subprocess.run([sys.executable, "-B", str(build)], check=True)
     if mode == "judge-wait" and args[2].endswith("-judge"):
         time.sleep(30)
     if mode == "tester-error" and args[2].endswith("-tester"):

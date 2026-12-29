@@ -92,12 +92,15 @@ class Watcher:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            self._stop_flag.clear()
-            self._checked.clear()
+            # New for each start: a loop told to stop, but still waiting
+            # for a slow lane, must not be revived by this one.
+            stop = self._stop_flag = threading.Event()
+            checked = self._checked = threading.Event()
             self._thread = threading.Thread(
-                target=self._run, name="switchboard-watcher", daemon=True)
+                target=self._run, args=(stop, checked),
+                name="switchboard-watcher", daemon=True)
             self._thread.start()
-        self._checked.wait(wait)   # checked before work is accepted
+        checked.wait(wait)   # checked before work is accepted
 
     def stop(self, timeout=None):
         """Stop the loop and join its thread; stored events are kept."""
@@ -107,20 +110,20 @@ class Watcher:
         if thread is not None and thread.is_alive():
             thread.join(timeout)
 
-    def _run(self):
+    def _run(self, stop, checked):
         try:
             self.recover()
         except Exception:
             logger.warning("the first check of open tasks failed")
         finally:
-            self._checked.set()
-        while not self._stop_flag.is_set():
+            checked.set()
+        while not stop.is_set():
             try:
                 self.tick()
             except Exception:   # a busy ledger must not end the loop
                 logger.warning("watcher pass failed; trying again")
-                self._stop_flag.wait(1.0)
-            self._stop_flag.wait(self._sleep_for())
+                stop.wait(1.0)
+            stop.wait(self._sleep_for())
 
     def _sleep_for(self):
         if not self._next_due:

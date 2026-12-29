@@ -322,7 +322,16 @@ class TestNews(WatcherCase):
         began = time.monotonic()
         self.watcher.stop(0.05)
         self.assertLess(time.monotonic() - began, 2)
+        # Started again meanwhile: the old loop still ends, one remains.
+        old = [t for t in threading.enumerate()
+               if t.name == "switchboard-watcher"]
+        self.watcher.start(wait=0.05)
         gate.set()
+        for thread in old:
+            if thread is not self.watcher._thread:
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+        self.assertTrue(self.watcher._thread.is_alive())
 
     def test_a_cancelled_task_is_not_reopened(self):
         task = self.add_task()
@@ -357,12 +366,13 @@ class TestNews(WatcherCase):
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError("database is locked")
-            self.watcher._stop_flag.set()
+            stop.set()
 
+        stop = threading.Event()
         self.watcher.tick = tick
-        with mock.patch.object(self.watcher._stop_flag, "wait"), \
+        with mock.patch.object(stop, "wait"), \
                 self.assertLogs("switchboard.watcher"):
-            self.watcher._run()
+            self.watcher._run(stop, threading.Event())
         self.assertEqual(len(calls), 2)
 
     def test_words_in_a_report_never_act_as_a_command(self):

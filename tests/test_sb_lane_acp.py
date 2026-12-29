@@ -224,6 +224,38 @@ class TestCrash(AcpLaneTestCase):
         self.assertIn("could not start", str(caught.exception).lower())
 
 
+class TestAfterTheTurn(AcpLaneTestCase):
+    SCRIPT = {"turns": [
+        {"match": "doomed", "actions": [{"crash": True}]},
+        {"match": "break", "actions": [{"error": "the model is unavailable"}]},
+    ], "default": [{"chunk": "ok"}]}
+
+    def test_finished_task_stays_finished(self):
+        lane = self.make_lane(self.SCRIPT)
+        external = lane.dispatch({"client_id": "f1", "title": "easy",
+                                  "prompt": "easy"})
+        self.assertTrue(wait_for(lambda: any(
+            event.kind == "completion" for event in lane.poll(external))))
+        self.assertFalse(lane.cancel(external))
+        with self.assertRaises(LaneError):
+            list(lane.converse("s1", "doomed"))
+        self.assertFalse(any(event.kind == "failure"
+                             for event in lane.poll(external)))
+
+    def test_same_session_works_after_the_restart(self):
+        lane = self.make_lane(self.SCRIPT)
+        with self.assertRaises(LaneError):
+            list(lane.converse("s1", "doomed"))
+        self.assertEqual(list(lane.converse("s1", "hello")), ["ok"])
+        self.assertEqual(len(self.records("session_new")), 2)
+
+    def test_agent_error_reaches_a_live_conversation(self):
+        lane = self.make_lane(self.SCRIPT)
+        with self.assertRaises(LaneError) as caught:
+            list(lane.converse("s1", "break"))
+        self.assertIn("unavailable", str(caught.exception))
+
+
 class TestPermissions(AcpLaneTestCase):
     @staticmethod
     def permission_script(kind: str) -> dict:

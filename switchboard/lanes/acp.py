@@ -452,7 +452,13 @@ class AcpLane(Lane):
         stop = str(result.get("stopReason") or "")
         if task is not None:
             self._finish_task(task, stop, error)
-        turn.queue.put(("stop", stop or "end_turn"))
+        if error is not None:
+            detail = _clean(error.get("message")
+                            if isinstance(error, dict) else error)
+            turn.queue.put(("error", f"{self.name} reported: "
+                                     f"{detail or 'an error'}"))
+        else:
+            turn.queue.put(("stop", stop))
 
     def _finish_task(self, task: _Task, stop: str, error: Any) -> None:
         with self._lock:
@@ -468,6 +474,7 @@ class AcpLane(Lane):
                     summary=f"{self.name} failed {title}: "
                             f"{detail or 'the agent reported an error'}"))
             elif stop == "end_turn":
+                task.state = "done"
                 task.events.append(LaneEvent(
                     key=f"{task.external_id}:completion",
                     kind="completion",
@@ -484,6 +491,7 @@ class AcpLane(Lane):
                     summary=f"{self.name} refused {title}"))
             else:
                 # An unknown stop reason is not success (contract).
+                task.state = "unknown"
                 task.events.append(LaneEvent(
                     key=f"{task.external_id}:unknown-stop", kind="unknown",
                     summary=f"{self.name} cannot confirm the outcome of "
@@ -598,6 +606,9 @@ class AcpLane(Lane):
             for session in list(self._sessions.values()):
                 if session.turn is not None:
                     session.turn.queue.put(("crash", detail))
+                # A restarted agent does not know the old session.
+                session.session_id = None
+            self._sessions_by_id.clear()
             for task in self._tasks.values():
                 if task.state != "running":
                     continue
@@ -657,7 +668,7 @@ class AcpLane(Lane):
                     continue
                 if kind == "chunk":
                     yield payload
-                elif kind == "crash":
+                elif kind in ("crash", "error"):
                     raise LaneError(payload)
                 else:  # "stop"
                     return

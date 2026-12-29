@@ -10,6 +10,8 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- Queue jobs can list `files` and `dependsOn`. The supervisor commits a passed
+  job to its own branch, and runs dependent jobs in order on top of that work.
 - `wsl/update-legion.sh`: updates the Legion checkout and job scripts, runs one
   disposable job to prove the role verdicts count, then restarts the queue.
 

@@ -17,7 +17,7 @@ else:
     from test_supervisor import SupervisorFixture
 
 
-class SupervisorHerdrTest(SupervisorFixture, unittest.TestCase):
+class HerdrFixture(SupervisorFixture):
     def setUp(self):
         super().setUp()
         self.run_ledger = self.root / "run-ledger.jsonl"
@@ -115,6 +115,8 @@ if mode == "--check":"""))
         result = self.receipt(state, key)["result"]
         return result, Path(result["logFile"]).read_text()
 
+
+class SupervisorHerdrTest(HerdrFixture, unittest.TestCase):
     def test_interactive_sandboxed_job_and_verification(self):
         key = "visible"
         verify = [sys.executable, "-c", 'print("verification in worktree")']

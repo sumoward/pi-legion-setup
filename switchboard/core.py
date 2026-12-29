@@ -113,7 +113,7 @@ class _Session:
     last_batch: list = field(default_factory=list)
     connected: str | None = None    # live lane on the line (SB-15)
     active: object = None           # running answer (_Active), or None
-    previous: object = None         # latest answer, perhaps still ending
+    previous: dict = field(default_factory=dict)  # lane -> latest answer, perhaps still ending
     message_for: str | None = None  # lane offered a message (live=False)
     last_answer: str = ""           # last live answer, for "give that to"
     response_outs: list = field(default_factory=list)
@@ -505,7 +505,8 @@ class Switchboard:
         self._cut_active(state)
         token = session_key  # the lane keeps history per session token
         active = _Active(lane_id=lane_id, name=name, token=token)
-        previous, state.previous = state.previous, active
+        previous = state.previous.get(lane_id)
+        state.previous[lane_id] = active
         state.active = active
         worker = threading.Thread(target=self._stream,
                                   args=(session_key, state, active, lane,
@@ -517,9 +518,9 @@ class Switchboard:
         return [Out("state", "thinking", data={"lane": lane_id})]
 
     def _end_previous(self, previous):
-        """Wait for the answer before this one, which was already cut.
+        """Wait for this lane's answer before this one, which was already cut.
 
-        One answer at a time per session, so the lane's token always
+        One answer at a time per lane and session, so the lane's token always
         means the running one. The interrupt is repeated because a cut
         can land before the lane has started listening for it.
         """
@@ -590,7 +591,7 @@ class Switchboard:
         if text:
             outs = [Out("say", sentence, lane=active.lane_id)
                     for sentence in speakable(text)]
-        elif error is not None:
+        elif error is not None and not active.cut:
             if str(error).strip() == BUSY_MESSAGE:
                 outs = [Out("say", BUSY_MESSAGE, lane=active.lane_id)]
             else:

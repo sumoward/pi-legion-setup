@@ -538,6 +538,36 @@ class RealLaneTest(unittest.TestCase):
         go.set()
         self.assertEqual(self.spoken(), [])
 
+    def test_an_error_after_stop_is_not_spoken(self):
+        entered, go = threading.Event(), threading.Event()
+
+        def broken(token, text):
+            entered.set()
+            go.wait(5)
+            raise LaneError("gone")
+
+        self.lane.converse = broken
+        self.quick("first question")
+        self.assertTrue(entered.wait(5))
+        self.quick("stop")
+        go.set()
+        self.assertEqual(self.spoken(), [])
+
+    def test_a_stuck_lane_does_not_hold_up_another(self):
+        self.board.lanes["claude"] = FakeTalkLane("claude", "Claude", reply="Here.")
+        self.quick("first question")  # Qwen is still thinking
+        self.wait_asked(1)
+        self.lane.interrupt = lambda token: None  # and cannot be stopped
+        self.quick("switchboard")
+        self.quick("connect me to Claude")
+        self.quick("are you there")
+        deadline = time.monotonic() + 3
+        said = []
+        while "Here." not in said and time.monotonic() < deadline:
+            said += [out.text for out in self.board.tick("s")]
+            time.sleep(0.01)
+        self.assertIn("Here.", said)
+
     def test_a_busy_model_says_so(self):
         self.status = 429
         self.quick("are you there")

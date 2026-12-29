@@ -61,9 +61,15 @@ Text protocol (JSON text frames; see the contract).  Client:
 ``audio_stop``, ``stop``.  Server: ``state {call}``,
 ``say {id, lane, text}``, ``show {lane, text}``,
 ``card {approval}``, ``heard {text}``, ``error {message}``.
-Audio frames are answered "not available yet" until SB-11 joins
-the call loop; binary frames are refused the same way and are
-never stored.
+SB-11 joins the call loop (``switchboard/call.py``): with a speech
+engine configured (``Gateway(..., speech=...)``) the mic direction
+feeds the call, speech start while speaking stops the sound at once,
+and while speaking and for 300 ms after only stop words act unless
+the client reports headphones (``hello {headphones: true}``).  A lost
+engine falls back to typing with a plain message.  Without an engine,
+``audio_start``/``audio_stop`` are still answered "not available
+yet"; binary upload frames are refused either way and are never
+stored.
 
 ``client_id`` is the idempotency key for a ``text`` frame.  The
 gateway remembers the reply for recent client_ids: reconnecting
@@ -90,6 +96,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+
+from .call import Call
 import hmac
 import ipaddress
 import json
@@ -106,6 +114,7 @@ __all__ = [
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "TOKEN_ENV",
+    "EngineSpeakSink",
     "Gateway",
     "GatewayError",
     "build_gateway",
@@ -286,6 +295,66 @@ def out_to_frame(out, say_id=None):
     return frame
 
 
+class EngineSpeakSink:
+    """Adapts an SB-10 speak stream to the call's sink interface.
+
+    ``speak(id, text, lane)`` awaits until the engine's ``done``
+    frame for that id; ``cancel(id)`` stops it at once.  A stream
+    that gives up fails every pending sentence, so the call loop
+    falls back to typing with the engine's plain message.
+    """
+
+    def __init__(self, engine):
+        self._stream = engine.speak()
+        self._pending = {}  # id -> asyncio.Future
+        self._stream.on_done = self._finished
+        self._stream.on_error = self._failed
+        self._task = asyncio.ensure_future(self._stream.run())
+        self._task.add_done_callback(self._run_over)
+
+    def _finished(self, id):
+        future = self._pending.pop(id, None)
+        if future is not None and not future.done():
+            future.set_result(None)
+
+    def _failed(self, id, message):
+        future = self._pending.pop(id, None)
+        if future is not None and not future.done():
+            future.set_exception(RuntimeError(str(message)))
+
+    def _run_over(self, task):
+        # The stream ended (gave up or cancelled): fail whoever waits.
+        if not task.cancelled() and task.exception() is not None:
+            error = task.exception()
+        else:
+            error = RuntimeError("the speech engine stream ended")
+        pending, self._pending = self._pending, {}
+        for future in pending.values():
+            if not future.done():
+                future.set_exception(error)
+
+    async def speak(self, id, text, lane=None):
+        future = asyncio.get_running_loop().create_future()
+        self._pending[id] = future
+        await self._stream.speak(id, text, lane)
+        await future
+
+    async def cancel(self, id):
+        future = self._pending.pop(id, None)
+        await self._stream.cancel(id)
+        if future is not None and not future.done():
+            future.set_result(None)
+
+    async def close(self):
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        leftover, self._pending = self._pending, {}
+        for future in leftover.values():  # fail anything still waiting
+            if not future.done():
+                future.set_exception(
+                    RuntimeError("the speech engine stream ended"))
+
+
 class Gateway:
     """Loopback HTTP + WebSocket front door for one switchboard core."""
 
@@ -301,6 +370,7 @@ class Gateway:
         allow_origins=(),
         lane_configs=None,
         session="gateway",
+        speech=None,
     ):
         self.switchboard = switchboard
         if not token or not str(token).strip():
@@ -317,6 +387,8 @@ class Gateway:
         self.allow_origins = _normalise_allow_origins(allow_origins)
         self.lane_configs = list(lane_configs) if lane_configs is not None else None
         self.session = str(session)
+        # Optional SB-10 speech engine; None keeps the call text-only.
+        self.speech = speech
         self._server = None
         self._bound_port = None
         self._active = None          # the one connected call, if any
@@ -691,7 +763,7 @@ class Gateway:
         for frame in encoded[len(early):]:
             await send(frame)
 
-    async def _handle_message(self, send, raw):
+    async def _handle_message(self, send, raw, call=None):
         if isinstance(raw, (bytes, bytearray)):
             await send({
                 "type": "error",
@@ -708,11 +780,17 @@ class Gateway:
             return
         kind = message.get("type")
         if kind == "hello":
+            # Optional additive field: the client reports headphones,
+            # which lifts the echo guard (SB-11).
+            if call is not None:
+                call.set_headphones(bool(message.get("headphones", False)))
             await send(self._state_frame("listening"))
         elif kind == "text":
             await self._handle_text(send, message)
         elif kind == "stop":
             # Stop speaking only; the core keeps work and reports.
+            if call is not None:
+                await call.stop_speaking()
             try:
                 outs = await asyncio.to_thread(
                     self.switchboard.handle, self.session, "stop")
@@ -724,10 +802,15 @@ class Gateway:
                 await send(frame)
             await send(self._state_frame("listening"))
         elif kind in ("audio_start", "audio_stop"):
-            await send({
-                "type": "error",
-                "message": "Audio is not available yet; please type.",
-            })
+            if self.speech is not None:
+                # The engine's /listen is the mic; acknowledge the
+                # state and let the call loop drive from there.
+                await send(self._state_frame("listening"))
+            else:
+                await send({
+                    "type": "error",
+                    "message": "Audio is not available yet; please type.",
+                })
         else:
             await send({
                 "type": "error",
@@ -767,16 +850,25 @@ class Gateway:
                     await send(self._state_frame(final_call))
 
         poller = asyncio.ensure_future(poll_outbox())
+        sink = (EngineSpeakSink(self.speech)
+                if self.speech is not None else None)
+        call = Call(self.switchboard, session=self.session,
+                    speak_sink=sink, emit=send)
+        if self.speech is not None:
+            call.attach_listen(self.speech.listen())
         try:
             await send(self._state_frame("listening"))
             async for raw in connection:
-                await self._handle_message(send, raw)
+                await self._handle_message(send, raw, call)
         except Exception:
             # A dropped call is ordinary; the slot frees below and
             # the session (focus, held text, report) is kept.
             logger.info("call connection closed")
         finally:
             poller.cancel()
+            await call.close()
+            if sink is not None:
+                await sink.close()
             if self._active is connection:
                 self._active = None
 
@@ -853,6 +945,7 @@ def build_gateway(
     web_root=None,
     allow_hosts=(),
     allow_origins=(),
+    speech=None,
 ):
     """Build a gateway with lanes from the lane file and a real ledger."""
     from .core import Switchboard
@@ -874,6 +967,7 @@ def build_gateway(
         allow_hosts=allow_hosts,
         allow_origins=allow_origins,
         lane_configs=configs,
+        speech=speech,
     )
     gateway._owned_ledger = ledger
     return gateway

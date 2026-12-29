@@ -1,0 +1,11 @@
+{
+  "name": "Switchboard",
+  "short_name": "Switchboard",
+  "description": "One tap on the phone starts a call.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fff1e5",
+  "theme_color": "#990f3d"
+}

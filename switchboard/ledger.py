@@ -15,6 +15,7 @@ folder is not an importable package (hyphenated name, modules import each
 other top-level), so it is loaded by file path. If it cannot be loaded the
 ledger refuses to store text rather than store it unredacted.
 """
+import hashlib
 import importlib.util
 import sqlite3
 import threading
@@ -27,7 +28,7 @@ TASK_STATES = (
     "done", "failed", "cancelled", "unknown",
 )
 TERMINAL_STATES = ("done", "failed", "cancelled")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _UNSET = object()
 _redact_line = None
@@ -107,8 +108,18 @@ CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state, lane);
 CREATE INDEX IF NOT EXISTS turns_created ON turns(created);
 """
 
+# v2 adds the event-key table (SB-18): a lane event is stored once per
+# (task id, key). Only a sha256 of the key is stored, never its text.
+_SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS event_keys (
+    task_id INTEGER NOT NULL REFERENCES tasks(id),
+    key_hash TEXT NOT NULL,
+    PRIMARY KEY (task_id, key_hash)
+);
+"""
+
 # Migration scripts keyed by the version they produce.
-_MIGRATIONS = {1: _SCHEMA_V1}
+_MIGRATIONS = {1: _SCHEMA_V1, 2: _SCHEMA_V2}
 
 
 class Ledger:
@@ -229,16 +240,37 @@ class Ledger:
 
     # -- events ----------------------------------------------------------
 
-    def add_event(self, task_id, kind, summary, link=None):
+    def add_event(self, task_id, kind, summary, link=None, key=None):
+        """Store an event; with ``key``, store it at most once per task.
+
+        ``key`` identifies the happening (a lane event's stable key):
+        its sha256 is stored, never its text, and the key row is written
+        in the same transaction as the event, so a failed write leaves
+        no key behind and the event is not lost. Returns None when that
+        (task_id, key) was already stored. Without a key the behaviour
+        is exactly as before: every call stores a row.
+        """
         if not kind:
             raise ValueError("event kind is required")
+        key_hash = (hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+                    if key is not None else None)
         with self._lock, self._write():
+            if key_hash is not None:
+                seen = self._conn.execute(
+                    "SELECT 1 FROM event_keys WHERE task_id=? AND key_hash=?",
+                    (task_id, key_hash)).fetchone()
+                if seen is not None:
+                    return None
             cur = self._conn.execute(
                 "INSERT INTO events (task_id, kind, summary, link, created)"
                 " VALUES (?,?,?,?,?)",
                 (task_id, str(kind), _redact(summary), _redact(link), time.time()))
             row = self._conn.execute(
                 "SELECT * FROM events WHERE id=?", (cur.lastrowid,)).fetchone()
+            if key_hash is not None:
+                self._conn.execute(
+                    "INSERT INTO event_keys (task_id, key_hash) VALUES (?,?)",
+                    (task_id, key_hash))
         return dict(row)
 
     def pending_events(self, limit=None):

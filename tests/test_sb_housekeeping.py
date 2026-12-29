@@ -111,6 +111,13 @@ class TestFailedCopyKeepsOldOnes(HousekeepingCase):
         self.assertEqual(self.stamps(), old)
         self.assertEqual(len(list(self.backup_dir.iterdir())), 2)
 
+    def test_new_copy_survives_a_clock_that_went_back(self):
+        for i in range(KEEP_BACKUPS):
+            backup(self.ledger, backup_dir=self.backup_dir, now=hour(10 + i))
+        path = backup(self.ledger, backup_dir=self.backup_dir, now=hour(1))
+        self.assertTrue(path.exists())
+        self.assertEqual(len(self.stamps()), KEEP_BACKUPS)
+
     def test_failure_in_the_same_second_keeps_the_first_copy(self):
         old = self.make_good_backups(1)
         with mock.patch.object(housekeeping, "_integrity_check",
@@ -227,6 +234,29 @@ class TestCommand(HousekeepingCase):
         with mock.patch.object(housekeeping, "_copy",
                                side_effect=sqlite3.OperationalError("boom")):
             self.assertEqual(self.call(self.ledger.path), 1)
+
+    def test_a_file_that_is_not_a_ledger_is_left_alone(self):
+        other = Path(self.tmp.name) / "other.db"
+        conn = sqlite3.connect(other)
+        conn.execute("CREATE TABLE mine (x)")
+        conn.commit()
+        conn.close()
+        empty = Path(self.tmp.name) / "empty.db"
+        empty.touch()
+        text = Path(self.tmp.name) / "notes.txt"
+        text.write_text("not a database, just some longer words" * 40)
+        for path in (other, empty, text):
+            before = path.read_bytes()
+            self.assertEqual(self.call(path), 1, path.name)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_unusable_backup_folder_is_reported_and_clean_up_still_runs(self):
+        old = self.ledger.add_turn("s", "brian", "old")
+        self.backdate_turn(old, hour(0) - TURN_RETENTION_SEC - 1)
+        self.backup_dir.write_text("a file, not a folder")
+        summary = run(self.ledger, backup_dir=self.backup_dir, now=hour(0))
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["turns_pruned"], 1)
 
     def test_wrong_path_fails_and_creates_nothing(self):
         wrong = Path(self.tmp.name) / "typo.db"

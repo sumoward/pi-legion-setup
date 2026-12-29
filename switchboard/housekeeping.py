@@ -60,13 +60,16 @@ def _integrity_check(path):
         conn.close()
 
 
-def _rotate(backup_dir):
-    """Keep the newest KEEP_BACKUPS copies. Only backup-pattern files go."""
+def _rotate(backup_dir, new):
+    """Keep ``new`` and the newest others, KEEP_BACKUPS in all.
+
+    ``new`` is named because its stamp sorts early if the clock went back.
+    Only backup-pattern files go.
+    """
     copies = sorted(p for p in backup_dir.glob(f"{BACKUP_PREFIX}*.db")
-                    if p.is_file())
-    for stale in copies[:-KEEP_BACKUPS]:
+                    if p.is_file() and p != new)
+    for stale in copies[:-(KEEP_BACKUPS - 1)]:
         stale.unlink()
-    return len(copies) if len(copies) <= KEEP_BACKUPS else KEEP_BACKUPS
 
 
 def backup(ledger, backup_dir=None, now=None):
@@ -80,7 +83,10 @@ def backup(ledger, backup_dir=None, now=None):
         raise BackupError("cannot back up an in-memory ledger")
     now = time.time() if now is None else now
     backup_dir = _backup_dir_for(ledger, backup_dir)
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BackupError(f"cannot use {backup_dir}: {exc}") from exc
     stamp = datetime.datetime.fromtimestamp(
         now, datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     dest = backup_dir / f"{BACKUP_PREFIX}{stamp}.db"
@@ -102,7 +108,7 @@ def backup(ledger, backup_dir=None, now=None):
     except Exception as exc:
         _remove_partial(partial)
         raise BackupError(f"backup of {ledger.path} failed: {exc}") from exc
-    _rotate(backup_dir)
+    _rotate(backup_dir, dest)
     return dest
 
 
@@ -145,6 +151,21 @@ def run(ledger, backup_dir=None, now=None):
     return summary
 
 
+def _is_ledger(path):
+    """True for an existing ledger; looks without changing the file."""
+    if not Path(path).is_file():
+        return False
+    conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True)
+    try:
+        names = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        conn.close()
+    return {"tasks", "events", "approvals", "turns", "costs"} <= names
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Back up and clean up a switchboard ledger.")
@@ -152,7 +173,7 @@ def main(argv=None):
     parser.add_argument("--backup-dir", default=None,
                         help="where copies go (default: <ledger-dir>/backups)")
     args = parser.parse_args(argv)
-    if not Path(args.ledger_path).is_file():  # opening it would create an empty one
+    if not _is_ledger(args.ledger_path):  # Ledger() would create or alter it
         print(json.dumps({"ok": False, "error": f"no ledger at {args.ledger_path}"}))
         return 1
     from switchboard.ledger import Ledger

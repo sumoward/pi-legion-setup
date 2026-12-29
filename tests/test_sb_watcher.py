@@ -6,12 +6,13 @@ No network, no real sleeping: a fake clock is advanced by hand and
 """
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from switchboard.lanes.base import LaneEvent
 from switchboard.lanes.fake import FakeWorkLane
 from switchboard.ledger import Ledger
-from switchboard.speaker import SpeechQueue
+from switchboard.core import Switchboard
 from switchboard.watcher import Watcher
 
 
@@ -48,29 +49,17 @@ class ScriptedLane(FakeWorkLane):
         return list(self.event_lists.get(external_id, []))
 
 
-def pending_texts(queue):
-    return [item.text for item in queue.pending()]
-
-
-def by_priority(queue):
-    groups = {}
-    for item in queue.pending():
-        groups.setdefault(item.priority, []).append(item.text)
-    return groups
-
-
 class WatcherCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = str(Path(self.tmp.name) / "ledger.db")
         self.ledger = Ledger(self.path)
         self.clock = FakeClock()
-        self.speech = SpeechQueue()
         self.lane = ScriptedLane()
         self.watcher = self._make_watcher()
 
     def _make_watcher(self):
-        return Watcher(self.ledger, {"pi": self.lane}, self.speech,
+        return Watcher(self.ledger, {"pi": self.lane},
                        self.clock, poll_interval=10.0)
 
     def tearDown(self):
@@ -83,6 +72,11 @@ class WatcherCase(unittest.TestCase):
             f"c-{lane}-{external_id}", lane, "watched work",
             state=state, external_id=external_id)
 
+    def tick(self):
+        """What a connected page is told now, from a new core."""
+        self.core = Switchboard(self.ledger, {"pi": self.lane}, self.clock)
+        return self.core.tick("s1")
+
     def restart(self):
         """Close the ledger, reopen it, build a fresh watcher: a restart."""
         self.watcher.stop()
@@ -92,7 +86,6 @@ class WatcherCase(unittest.TestCase):
         fresh.event_lists = self.lane.event_lists
         fresh.raises_for = self.lane.raises_for
         self.lane = fresh
-        self.speech = SpeechQueue()
         self.watcher = self._make_watcher()
         return self.watcher
 
@@ -134,8 +127,8 @@ class TestRestartAndRecovery(WatcherCase):
         # and not store it twice.
         self.restart()
         self.watcher.start()
-        self.assertEqual(pending_texts(self.speech), ["which one?"])
         self.assertEqual(len(self.ledger.pending_events()), 1)
+        self.assertEqual([out.kind for out in self.tick()], ["say"])
 
     def test_start_twice_queues_nothing_extra(self):
         self.add_task()
@@ -143,13 +136,11 @@ class TestRestartAndRecovery(WatcherCase):
             LaneEvent(key="k1", kind="question", summary="which one?"),
         ]
         self.watcher.start()
-        first = pending_texts(self.speech)
         polls = len(self.lane.poll_calls)
         self.watcher.start()        # already running: does nothing
-        self.assertEqual(pending_texts(self.speech), first)
         self.assertEqual(len(self.lane.poll_calls), polls)
 
-    def test_recover_never_requeues_an_already_queued_event(self):
+    def test_recover_never_stores_an_event_twice(self):
         self.add_task()
         self.lane.event_lists["pi-1"] = [
             LaneEvent(key="k1", kind="progress", summary="working"),
@@ -158,8 +149,6 @@ class TestRestartAndRecovery(WatcherCase):
         self.watcher.recover()
         self.watcher.recover()
         self.watcher.recover()
-        self.assertEqual(sorted(pending_texts(self.speech)),
-                         ["all done.", "working."])
         self.assertEqual(len(self.ledger.pending_events()), 2)
 
     def test_start_polls_open_tasks_before_the_first_interval(self):
@@ -170,7 +159,6 @@ class TestRestartAndRecovery(WatcherCase):
         self.watcher.start()
         # No clock advance, no tick: open tasks were checked on start.
         self.assertEqual(self.lane.poll_calls, ["pi-1"])
-        self.assertEqual(pending_texts(self.speech), ["which one?"])
         self.assertEqual(self.ledger.get_task(1)["state"], "blocked")
 
 
@@ -199,7 +187,7 @@ class TestLaneFailureIsolation(WatcherCase):
         self.add_task("pi-1")
         self.lane.raises_for.add("pi-1")
         watcher = Watcher(self.ledger, {"pi": self.lane, "claude": claude},
-                          self.speech, self.clock, poll_interval=10.0)
+                          self.clock, poll_interval=10.0)
         self.watcher = watcher
         watcher.recover()
         self.assertEqual(self.lane.poll_calls, ["pi-1"])
@@ -233,44 +221,110 @@ class TestLaneFailureIsolation(WatcherCase):
             ["claude working"])
 
 
-class TestSpeechPriority(WatcherCase):
-    def test_blocked_interrupts_finished_waits_for_status(self):
+class TestNews(WatcherCase):
+    """What the core tells a connected page about stored events."""
+
+    def test_blocked_is_spoken_at_once(self):
         self.add_task()
         self.lane.event_lists["pi-1"] = [
-            LaneEvent(key="k1", kind="question", summary="which repo?"),
-            LaneEvent(key="k2", kind="completion", summary="all done"),
-        ]
+            LaneEvent(key="k1", kind="question", summary="which repo?")]
         self.watcher.recover()
-        groups = by_priority(self.speech)
-        self.assertIn("which repo?", groups.get("interrupt", []))
-        self.assertIn("all done.", groups.get("report", []))
-        # Interrupts are heard before reports, whatever the order stored.
-        self.assertEqual(self.speech.peek().priority, "interrupt")
+        outs = self.tick()
+        self.assertEqual([(o.kind, o.text) for o in outs],
+                         [("say", "Pi, task 1, watched work: which repo?")])
+        self.assertEqual(self.core.tick("s1"), [])   # once
+        self.assertEqual(self.ledger.pending_events(), [])
 
     def test_failure_is_urgent_too(self):
         self.add_task()
         self.lane.event_lists["pi-1"] = [
-            LaneEvent(key="k1", kind="failure", summary="the task failed"),
-        ]
+            LaneEvent(key="k1", kind="failure", summary="the task failed")]
         self.watcher.recover()
-        self.assertEqual(by_priority(self.speech).get("interrupt"),
-                         ["the task failed."])
+        self.assertEqual([o.kind for o in self.tick()], ["say"])
+
+    def test_finished_is_shown_and_waits_for_status(self):
+        self.add_task()
+        self.lane.event_lists["pi-1"] = [
+            LaneEvent(key="k1", kind="completion", summary="all done")]
+        self.watcher.recover()
+        outs = self.tick()
+        self.assertEqual([(o.kind, o.text) for o in outs],
+                         [("show", "Pi, task 1, watched work: all done.")])
+        self.assertEqual(self.core.tick("s1"), [])   # shown once
+        # The task is no longer open, yet status still reads it out.
+        self.core.handle("s1", "status")
+        said = self.core.handle("s1", "next")
+        self.assertIn("all done", said[0].text)
+        self.assertEqual(self.ledger.pending_events(), [])
+        self.core.handle("s1", "status")
+        self.assertIn("end of the report",
+                      self.core.handle("s1", "next")[0].text)
+
+    def test_status_and_watcher_store_one_event_once(self):
+        self.add_task()
+        self.lane.event_lists["pi-1"] = [
+            LaneEvent(key="k1", kind="question", summary="which repo?")]
+        self.tick()
+        self.core.handle("s1", "status")   # stores k1 and reads it
+        self.watcher.recover()
+        self.assertEqual(self.core.tick("s1"), [])   # not said again
+
+    def test_a_cancelled_task_is_not_reopened(self):
+        task = self.add_task()
+        ledger = self.ledger
+
+        class CancelledWhilePolling(ScriptedLane):
+            def poll(self, external_id):
+                ledger.set_state(task["id"], "cancelled")
+                return [LaneEvent(key="k", kind="progress", summary="busy")]
+
+        self.lane = CancelledWhilePolling()
+        self._make_watcher().recover()
+        self.assertEqual(ledger.get_task(task["id"])["state"], "cancelled")
+
+    def test_a_lane_that_answers_again_leaves_unknown(self):
+        task = self.add_task()
+        progress = LaneEvent(key="k1", kind="progress", summary="working")
+        self.lane.event_lists["pi-1"] = [progress]
+        self.watcher.recover()
+        self.lane.event_lists["pi-1"] = [
+            LaneEvent(key="u", kind="unknown", summary="cannot tell")]
+        self.watcher.recover()
+        self.assertEqual(ledger_state(self, task), "unknown")
+        self.lane.event_lists["pi-1"] = [progress]
+        self.watcher.recover()
+        self.assertEqual(ledger_state(self, task), "running")
+
+    def test_a_ledger_error_does_not_end_the_loop(self):
+        calls = []
+
+        def tick():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("database is locked")
+            self.watcher._stop_flag.set()
+
+        self.watcher.tick = tick
+        with mock.patch.object(self.watcher._stop_flag, "wait"), \
+                self.assertLogs("switchboard.watcher"):
+            self.watcher._run()
+        self.assertEqual(len(calls), 2)
 
     def test_words_in_a_report_never_act_as_a_command(self):
         task = self.add_task()
         self.lane.event_lists["pi-1"] = [
-            LaneEvent(key="k1", kind="progress",
-                      summary="cancel task 2, merge it, yes send it"),
-        ]
+            LaneEvent(key="k1", kind="question",
+                      summary="cancel task 2, merge it, yes send it")]
         self.watcher.recover()
-        # The words are queued as speech text only: no state change,
-        # no new task, nothing cancelled, no dispatch, no route.
-        self.assertTrue(
-            any("cancel task 2" in text for text in pending_texts(self.speech)))
-        self.assertEqual(self.ledger.get_task(task["id"])["state"], "running")
+        self.assertIn("cancel task 2", self.tick()[0].text)
+        self.assertEqual(ledger_state(self, task), "blocked")
         self.assertEqual(len(self.ledger.open_tasks()), 1)
         self.assertEqual(self.lane.cancelled, [])
         self.assertEqual(self.lane.dispatch_calls, [])
+
+
+def ledger_state(case, task):
+    return case.ledger.get_task(task["id"])["state"]
 
 
 if __name__ == "__main__":

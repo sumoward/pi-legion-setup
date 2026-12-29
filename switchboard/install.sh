@@ -5,10 +5,10 @@
 #
 # Installs and enables:
 #   - pi-switchboard.service (gateway, loopback 8793)
-#   - pi-speech.service (speech engine; enable skipped when the binary
-#     is not on PATH)
-# The device token is generated once into
-# ~/.config/switchboard/switchboard.env (chmod 600) and kept afterwards.
+#   - pi-speech.service (speech engine, loopback 8794; enable skipped
+#     until ~/.local/bin/pi-speech and ~/.local/share/pi-speech exist)
+# The device token and the engine's own token are generated once into
+# ~/.config/switchboard/ (chmod 600) and kept afterwards.
 #
 # Usage:
 #   bash switchboard/install.sh [--dry-run]
@@ -21,6 +21,7 @@ UNIT_SRC="${REPO_DIR}/supervisor/systemd"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/switchboard"
 ENV_FILE="${CONFIG_DIR}/switchboard.env"
+SPEECH_ENV_FILE="${CONFIG_DIR}/pi-speech.env"
 LOG_DIR="$HOME/pi-logs"
 UNITS=("pi-switchboard.service" "pi-speech.service")
 
@@ -31,10 +32,33 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+# Why a service cannot run yet, or nothing when it can.
+missing_for() {
+  case "$1" in
+    pi-switchboard.service)
+      /usr/bin/python3 -c 'import websockets' >/dev/null 2>&1 ||
+        echo "python3-websockets is missing: sudo apt-get install python3-websockets" ;;
+    pi-speech.service)
+      [[ -x "$HOME/.local/bin/pi-speech" && -d "$HOME/.local/share/pi-speech" ]] ||
+        echo "speech engine not linked: see docs/SWITCHBOARD.md" ;;
+  esac
+}
+
+make_token() {
+  local file="$1" name="$2"
+  if [[ -f "$file" ]]; then
+    echo "ENV_FILE=${file} exists (token kept)"
+    return
+  fi
+  (umask 077; python3 -c 'import secrets, sys; print(sys.argv[1] + "=" + secrets.token_urlsafe(32))' "$name" > "$file")
+  chmod 600 "$file"
+  echo "ENV_FILE=${file} created (token generated, not shown)"
+}
 
 has_user_systemd() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user list-units >/dev/null 2>&1
@@ -43,7 +67,7 @@ has_user_systemd() {
 if (( UNINSTALL )); then
   if (( DRY_RUN )); then
     echo "DRY_RUN=1 UNINSTALL would remove from ${UNIT_DST}: ${UNITS[*]}"
-    echo "DRY_RUN=1 would keep: ${ENV_FILE} and ${LOG_DIR}"
+    echo "DRY_RUN=1 would keep: ${ENV_FILE}, ${SPEECH_ENV_FILE} and ${LOG_DIR}"
     exit 0
   fi
   for u in "${UNITS[@]}"; do
@@ -56,7 +80,7 @@ if (( UNINSTALL )); then
   if has_user_systemd; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
-  echo "TOKEN_KEPT=${ENV_FILE}"
+  echo "TOKEN_KEPT=${ENV_FILE} ${SPEECH_ENV_FILE}"
   echo "LOGS_KEPT=${LOG_DIR}"
   echo "LINGER=PRESERVED (unchanged so other user services keep running)"
   exit 0
@@ -71,28 +95,28 @@ done
 
 if (( DRY_RUN )); then
   echo "DRY_RUN=1 UNIT_DST=${UNIT_DST} UNITS=${UNITS[*]} REPO_DIR=${REPO_DIR}"
-  if [[ -f "$ENV_FILE" ]]; then
-    echo "DRY_RUN=1 ENV_FILE=${ENV_FILE} exists (token kept)"
-  else
-    echo "DRY_RUN=1 would create ${ENV_FILE} with a fresh token (chmod 600)"
-  fi
+  for f in "$ENV_FILE" "$SPEECH_ENV_FILE"; do
+    if [[ -f "$f" ]]; then
+      echo "DRY_RUN=1 ENV_FILE=${f} exists (token kept)"
+    else
+      echo "DRY_RUN=1 would create ${f} with a fresh token (chmod 600)"
+    fi
+  done
+  for u in "${UNITS[@]}"; do
+    why="$(missing_for "$u")"
+    [[ -z "$why" ]] || echo "DRY_RUN=1 would not enable ${u}: ${why}"
+  done
   exit 0
 fi
 
 mkdir -p "$UNIT_DST" "$CONFIG_DIR" "$LOG_DIR"
 
-if [[ -f "$ENV_FILE" ]]; then
-  echo "ENV_FILE=${ENV_FILE} exists (token kept)"
-else
-  token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-  (umask 077; printf 'SWITCHBOARD_DEVICE_TOKEN=%s\nVOICE_TOKEN=%s\n' "$token" "$token" > "$ENV_FILE")
-  chmod 600 "$ENV_FILE"
-  unset token
-  echo "ENV_FILE=${ENV_FILE} created (token generated, not shown)"
-fi
+make_token "$ENV_FILE" SWITCHBOARD_DEVICE_TOKEN
+make_token "$SPEECH_ENV_FILE" VOICE_TOKEN
 
 # Copy each unit with the checkout path substituted. A cmp guard keeps
 # the second run from rewriting identical files (mtime and bytes stay).
+changed=" "
 for u in "${UNITS[@]}"; do
   dst="${UNIT_DST}/${u}"
   tmp="${dst}.tmp"
@@ -102,6 +126,7 @@ for u in "${UNITS[@]}"; do
     echo "UNIT=${u} unchanged (skipped)"
   else
     mv "$tmp" "$dst"
+    changed+="${u} "
     echo "UNIT=${u} installed"
   fi
 done
@@ -113,11 +138,15 @@ fi
 
 systemctl --user daemon-reload
 for u in "${UNITS[@]}"; do
-  if [[ "$u" == "pi-speech.service" ]] && ! command -v pi-speech >/dev/null 2>&1; then
-    echo "UNIT=${u} enable skipped (pi-speech binary not on PATH)"
+  why="$(missing_for "$u")"
+  if [[ -n "$why" ]]; then
+    echo "UNIT=${u} enable skipped (${why})"
     continue
   fi
   systemctl --user enable --now "$u" >/dev/null 2>&1 || true
+  if [[ "$changed" == *" ${u} "* ]]; then   # a running service needs the new unit
+    systemctl --user restart "$u" >/dev/null 2>&1 || true
+  fi
   st="$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
   echo "UNIT=${u} active=${st}"
 done
@@ -133,7 +162,7 @@ if command -v loginctl >/dev/null 2>&1; then
 fi
 
 if command -v curl >/dev/null 2>&1; then
-  if curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:8793/health" >/dev/null 2>&1; then
+  if curl --noproxy '*' -fsS --max-time 2 --retry 8 --retry-delay 1 --retry-connrefused "http://127.0.0.1:8793/health" >/dev/null 2>&1; then
     echo "HEALTH_GATEWAY=OK"
   else
     echo "HEALTH_GATEWAY=DOWN"

@@ -5,11 +5,29 @@ One page. Two user services, installed by `switchboard/install.sh`
 
 - `pi-switchboard.service` — the gateway: page, `/health` and `/ws`,
   bound to `127.0.0.1:8793` only.
-- `pi-speech.service` — the speech engine (enable is skipped while the
-  `pi-speech` binary is not on PATH).
+- `pi-speech.service` — the speech engine, bound to `127.0.0.1:8794`.
 
-The device token lives only in `~/.config/switchboard/switchboard.env`
-(chmod 600). It is generated once, never printed, never committed.
+Two private files in `~/.config/switchboard/` (chmod 600), generated once,
+never printed, never committed: `switchboard.env` holds the device token
+you type into the page, and `pi-speech.env` holds the engine's own token.
+
+## Before the first start
+
+```sh
+sudo apt-get install python3-websockets     # the gateway needs it
+```
+
+For voice, link the speech engine and its model folder (typing works
+without them):
+
+```sh
+mkdir -p ~/.local/bin ~/.local/share
+ln -s /path/to/pi-speech ~/.local/bin/pi-speech
+ln -s /path/to/its/data ~/.local/share/pi-speech
+```
+
+The installer does not enable a service whose needs are missing, and says
+which. Run it again after adding them.
 
 ## Start
 
@@ -52,9 +70,15 @@ tailscale serve status        # shows the hostname Serve gave you
 ```
 
 Serve checks your tailnet login first; nothing is public. The gateway
-only accepts exact Host values, so add the hostname Serve printed to
-`SWITCHBOARD_ALLOWED_HOSTS=` in `~/.config/switchboard/switchboard.env`
-and restart the service. Never paste a tailnet or machine name into
+only accepts exact names, so add the hostname Serve printed to
+`~/.config/switchboard/switchboard.env`, twice, and restart the service:
+
+```sh
+SWITCHBOARD_ALLOWED_HOSTS=<hostname>
+SWITCHBOARD_ALLOWED_ORIGINS=https://<hostname>
+```
+
+ Never paste a tailnet or machine name into
 any file in this repository.
 
 ## Moving to the Dell
@@ -63,8 +87,7 @@ any file in this repository.
    `bash switchboard/install.sh`. The units record the checkout path
    at install time (`__REPO_DIR__` is substituted by the installer),
    so nothing machine-specific is baked into the files.
-2. Bring the token: copy `~/.config/switchboard/switchboard.env`
-   (chmod 600), or let the installer make a fresh one and retype it
+2. Bring the tokens: copy `~/.config/switchboard/` (files chmod 600), or let the installer make a fresh one and retype it
    into the page.
 3. The ledger (task history) lives in `~/.local/share/switchboard/`;
    copy it too if you want the old tasks.
@@ -72,5 +95,5 @@ any file in this repository.
 ## Going back
 
 On the old machine, run `bash switchboard/install.sh --uninstall`.
-The units are removed and disabled; the token file and `~/pi-logs`
+The units are removed and disabled; the token files and `~/pi-logs`
 are kept, so returning is just an install run again.

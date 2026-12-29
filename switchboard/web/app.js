@@ -20,10 +20,10 @@
  * shown from that reply are not shown twice.
  */
 
-/* Approval cards (SB-20). A tap opens the target page only when the
- * address matches the allowed list, the card has not expired and has
- * not been used. The page opens the URL in the browser; the switchboard
- * executes nothing and the tap never sends an approval to the server.
+/* Approval cards (SB-20). A tap tells the gateway which card, as
+ * shown, was tapped. The gateway checks and records it once and
+ * answers with the address, which this page then opens in the browser;
+ * the switchboard executes nothing.
  * The list mirrors approvals.ALLOWED_TARGETS: https scheme, allowed
  * host only (github.com pull requests). */
 const APPROVAL_HOSTS = ["github.com"];
@@ -36,7 +36,8 @@ function allowedApprovalTarget(url) {
     return false;
   }
   if (parsed.protocol !== "https:") return false;
-  return APPROVAL_HOSTS.includes(parsed.hostname);
+  if (parsed.username || parsed.password) return false;
+  return APPROVAL_HOSTS.includes(parsed.host); // host includes any port
 }
 
 function approvalTap(card) {
@@ -63,12 +64,49 @@ function approvalTap(card) {
       + " list. Nothing was opened.", "error");
     return;
   }
-  // Open the real page; Brian acts there under his own sign-in.
-  window.open(detail.target, "_blank", "noopener");
+  if (!isConnected()) {
+    addConversation("Approval", "Not connected, so the tap was not"
+      + " recorded. Nothing was opened.", "error");
+    return;
+  }
+  if (card.tab) return; // tapped already, waiting for the answer
+  // The tab is opened inside the tap, or the browser blocks it; it gets
+  // its address only when the gateway has accepted the tap.
+  card.tab = window.open("", "_blank");
+  if (!card.tab) {
+    addConversation("Approval", "The browser blocked the new tab. Allow"
+      + " pop-ups for this page, then tap again.", "error");
+    return;
+  }
+  card.tab.opener = null;
+  socket.send(JSON.stringify({ type: "tap", approval: detail.approval,
+    digest: String(detail.digest || "") }));
+}
+
+function closeApprovalTab(card) {
+  if (card.tab) card.tab.close();
+  card.tab = null;
+}
+
+// The gateway's answer to a tap: an address to open, or the reason.
+function approvalAnswer(frame) {
+  const card = cards.find((item) =>
+    String(item.approval) === String(frame.approval));
+  if (!card || !card.tab) return; // this page did not tap
   card.used = true;
-  addConversation("Approval", "Opened " + detail.target
-    + ". Act there under your own sign-in; the switchboard executed"
-    + " nothing.", "card");
+  if (frame.target && frame.target === card.detail.target &&
+      allowedApprovalTarget(frame.target)) {
+    // Open the real page; Brian acts there under his own sign-in.
+    card.tab.location.replace(frame.target);
+    card.tab = null;
+    addConversation("Approval", "Opened " + frame.target
+      + ". Act there under your own sign-in; the switchboard executed"
+      + " nothing.", "card");
+  } else {
+    closeApprovalTab(card);
+    addConversation("Approval", String(frame.text ||
+      "That approval was refused.") + " Nothing was opened.", "error");
+  }
   renderWaiting();
 }
 
@@ -341,6 +379,9 @@ function handleFrame(frame) {
 
   if (frame.type === "state") {
     if (CALL_STATES.includes(frame.call)) setCallState(frame.call);
+    // "Hang up", once goodbye has been said, ends the call here too:
+    // the microphone goes off. A named idle is not that moment.
+    if (callActive && frame.call === "idle" && !frame.action) endCall(true);
     if (Array.isArray(frame.lanes)) lanes = frame.lanes;
     if (Array.isArray(frame.tasks)) {
       tasks = frame.tasks;
@@ -384,6 +425,11 @@ function handleFrame(frame) {
     addConversation(
       held ? "Held — who is it for?" : (laneName(frame.lane) || "Switchboard"),
       String(frame.text), "");
+    return;
+  }
+
+  if (frame.type === "open") {
+    approvalAnswer(frame);
     return;
   }
 
@@ -514,6 +560,7 @@ function connect() {
     // still asking for the microphone: the epoch guard in startCall
     // then releases the microphone and resets the button.
     if (callActive) endCall(false);
+    cards.forEach(closeApprovalTab); // no answer will come now
     failedAttempts += 1;
     const current = pending[0];
     if (current && current.sent) {
@@ -739,32 +786,35 @@ async function startCall(ctx) {
   }
 
   const audio = await audioModulePromise;
-  if (stale()) { await endCall(false); return; }
+  if (stale()) return; // whoever ended this call has cleaned up
   if (!audio) {
-    await endCall(false);
+    await endCall(true);
     setStatus("Audio files could not load. Reload the page and try again.",
       true);
     return;
   }
   speaker = audio.createSpeaker(ctx);
 
+  let stopMic;
   try {
-    callStopMic = await audio.startMicrophone(ctx, {
+    stopMic = await audio.startMicrophone(ctx, {
       onPcm: (samples) => {
         if (stale() || !isConnected()) return;
         socket.send(samples);
       },
     });
   } catch (err) {
-    if (stale()) { await endCall(false); return; }
-    await endCall(false);
+    if (stale()) return;
+    await endCall(true);
     setStatus(micErrorText(err), true);
     return;
   }
 
   // The prompt is answered: the tap may meanwhile have been stopped,
-  // or the socket may have closed while the browser asked.
-  if (stale()) { await endCall(false); return; }
+  // or the socket may have closed while the browser asked. Only this
+  // call's microphone is released: a newer call may be running.
+  if (stale()) { stopMic(); return; }
+  callStopMic = stopMic;
   if (!isConnected()) {
     await endCall(false);
     setStatus("The connection closed while the microphone was starting. " +
@@ -846,6 +896,7 @@ window.addEventListener("offline", () => {
 registerPageApp();
 
 window.addEventListener("online", () => {
+  if (isConnected()) setStatus("Connected.", false);
   if (wantConnected && socket === null) {
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);

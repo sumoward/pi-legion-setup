@@ -15,9 +15,12 @@ Rules enforced here (the success criteria of the job):
   pending.
 - A changed target voids the card: ``check_target`` recomputes the
   digest of action and target; a mismatch moves the card to ``void``
-  and every later decision is refused.
+  and every later decision is refused. A tap also names the digest the
+  page showed, so a page showing something else voids the card.
 - An expired or used card is refused: expiry is checked against the
-  clock on every decision, and a card is ``pending`` exactly once.
+  clock on every decision, and a decision is taken once, under the
+  ledger's lock. ``held`` only means "not now": a held card may still
+  be tapped or rejected until it expires.
 - Text is data: a lane report that says "approved" is words, never a
   decision. Only this module's explicit calls decide anything.
 
@@ -65,6 +68,7 @@ DECISIONS = ("accept", "reject", "hold", "list")
 ALLOWED_TARGETS = ("https://github.com/",)
 
 _PENDING = "pending"
+_OPEN = (_PENDING, "held")   # states a card can still be decided from
 
 
 def target_digest(action, target):
@@ -117,14 +121,12 @@ class ApprovalStore:
         return self._row(approval_id)
 
     def pending(self, now=None):
-        """Cards still pending (not expired, not decided), oldest first."""
+        """Cards still open (pending or held, not expired), oldest first."""
         now = self._now() if now is None else float(now)
         rows = []
         for row in self.list():
-            if row["state"] == _PENDING and self._expired(row, now):
-                self._set_state(row["id"], "expired")
-                row = self._row(row["id"])
-            if row["state"] == _PENDING:
+            self._expire_if_due(row, now)
+            if row["state"] in _OPEN and not self._expired(row, now):
                 rows.append(row)
         return rows
 
@@ -144,13 +146,16 @@ class ApprovalStore:
         """
         if not action or not target:
             raise ValueError("an approval names an action and a target")
+        if (_redact(action), _redact(target)) != (action, target):
+            # The stored words must be the ones the digest was made from.
+            raise ValueError("an approval may not contain a secret")
         now = self._now()
         expiry = float(expires) if expires is not None else now + EXPIRY_SECONDS
         with self.ledger._lock, self.ledger._write():
             cur = self.ledger._conn.execute(
                 "INSERT INTO approvals (task_id, action, target, digest,"
                 " state, expires) VALUES (?,?,?,?,?,?)",
-                (task_id, _redact(action), _redact(target),
+                (task_id, action, target,
                  target_digest(action, target), _PENDING, expiry))
             row = self.ledger._conn.execute(
                 "SELECT * FROM approvals WHERE id=?",
@@ -164,7 +169,7 @@ class ApprovalStore:
         return expires is not None and now >= float(expires)
 
     def _expire_if_due(self, row, now):
-        if row["state"] == _PENDING and self._expired(row, now):
+        if row["state"] in _OPEN and self._expired(row, now):
             self._set_state(row["id"], "expired")
 
     def _set_state(self, approval_id, state, device=None, now=None):
@@ -188,7 +193,7 @@ class ApprovalStore:
         row = self._row(approval_id)
         if row is None:
             return False
-        if row["state"] != _PENDING:
+        if row["state"] not in _OPEN:
             return row["state"] != "void"
         fresh = target_digest(action, target)
         if fresh != row["digest"]:
@@ -205,6 +210,10 @@ class ApprovalStore:
         card decides anything, and an accepted card is used once.
         ``list`` changes nothing and always returns the card.
         """
+        with self.ledger._lock:   # two taps at once: only one decides
+            return self._decide(approval_id, decision, device, now)
+
+    def _decide(self, approval_id, decision, device, now):
         if decision not in DECISIONS:
             return None, f"unknown decision: {decision!r}"
         row = self.get(approval_id)
@@ -217,7 +226,7 @@ class ApprovalStore:
             if row["state"] != "expired":
                 self._set_state(approval_id, "expired")
             return None, f"approval {approval_id} has expired"
-        if row["state"] != _PENDING:
+        if row["state"] not in _OPEN:
             return None, (f"approval {approval_id} is {row['state']};"
                           " it has already been used")
         if decision == "accept":
@@ -227,18 +236,30 @@ class ApprovalStore:
             if not allowed_target(row["target"]):
                 return None, ("that target is not on the allowed list;"
                               " the card stays pending")
+            if not self.check_target(approval_id, row["action"], row["target"]):
+                return None, f"approval {approval_id} changed; it is now void"
         state = {"accept": "approved", "reject": "rejected",
                  "hold": "held"}[decision]
         self._set_state(approval_id, state, device=device, now=now)
         return self._row(approval_id), ""
 
-    def accept_by_tap(self, approval_id):
+    def accept_by_tap(self, approval_id, digest=None):
         """The tap path: returns ``(url_or_None, reason)``.
 
         On success the url is the target address for the page to open;
         this module opens nothing itself. The card is used once: a
-        second tap is refused.
+        second tap is refused. ``digest`` is what the page showed; one
+        that differs from the stored card voids it.
         """
+        with self.ledger._lock:
+            row = self.get(approval_id)
+            if (row is not None and digest is not None
+                    and digest != row["digest"] and row["state"] in _OPEN):
+                self._set_state(approval_id, "void")
+                return None, f"approval {approval_id} changed; it is now void"
+            return self._accept(approval_id)
+
+    def _accept(self, approval_id):
         row, reason = self.decide(approval_id, "accept", TAP_DEVICE)
         if row is None:
             return None, reason

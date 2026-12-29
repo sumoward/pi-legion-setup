@@ -1,26 +1,23 @@
 """Watcher and recovery (SB-18, see switchboard/CONTRACT.md).
 
-One loop polls every open task through its lane, stores new events in
-the ledger and queues what must be spoken, so answers come back on
-their own, even after a restart:
+One loop polls every open task through its lane and stores new events
+in the ledger, so answers come back on their own, even after a restart.
+``core.Switchboard.tick`` announces what is stored: a question or a
+failure is spoken at once, a finished task is shown and waits for
+"status". Nothing is spoken from here:
 
 - ``start()`` checks open tasks (``recover``) before the loop accepts
   work, then polls on a daemon thread with a per-lane interval. A lane
   whose poll raises backs off (its interval doubles, capped) while the
   other lanes keep their schedule; one task whose poll raises never
   stops the other tasks on the same lane. ``start()`` while the loop
-  is already running does nothing, and ``recover()`` never queues an
-  event that is already queued.
+  is already running does nothing.
 - Repeats are recognised only by ``(task id, event key)``, never by
   the event's words: the ledger stores each key once (a sha256 of the
   key, never its text), so two different events with the same words
   are both kept, and a restart neither repeats nor loses an event.
-- Speech priority: ``question`` and ``failure`` interrupt (a blocked
-  task, or a failure that needs Brian, interrupts now); ``progress``,
-  ``completion`` and ``unknown`` are reports (a finished task waits
-  for status unless it is urgent).
-- Lane text is data: summaries go through ``SpeechQueue.enqueue``
-  (``speaker.speakable``) and are never parsed or routed. The watcher
+- A task that was finished or cancelled meanwhile is never reopened.
+- Lane text is data: it is stored, never parsed or routed. The watcher
   never touches the router or the core.
 
 The clock follows ``core.Switchboard``: ``None`` (real monotonic
@@ -31,12 +28,15 @@ drive the loop without sleeping.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
-from .speaker import SpeechQueue
+from .ledger import TERMINAL_STATES
 
 __all__ = ["Watcher"]
+
+logger = logging.getLogger("switchboard.watcher")
 
 # Lane event kind -> task state, the same mapping the core uses.
 _EVENT_STATES = {
@@ -46,29 +46,24 @@ _EVENT_STATES = {
     "failure": "failed",
     "unknown": "unknown",
 }
-# A blocked task, or a failure that needs Brian, interrupts; the rest
-# are reports and wait for status.
-_INTERRUPT_KINDS = ("question", "failure")
 
 
 class Watcher:
-    """Poll open tasks through their lanes; store events, queue speech."""
+    """Poll open tasks through their lanes and store their events."""
 
-    def __init__(self, ledger, lanes, speech=None, clock=None,
+    def __init__(self, ledger, lanes, clock=None,
                  poll_interval=10.0, max_interval=600.0):
         self.ledger = ledger
         if hasattr(lanes, "items"):
             self.lanes = dict(lanes)
         else:
             self.lanes = {lane.id: lane for lane in lanes}
-        self.speech = speech if speech is not None else SpeechQueue()
         self.clock = clock
         self.poll_interval = float(poll_interval)
         self.max_interval = float(max_interval)
         self._intervals = {lane_id: self.poll_interval
                            for lane_id in self.lanes}
         self._next_due: dict = {}
-        self._queued_ids = set()   # event ids already given to speech
         self._lock = threading.RLock()
         self._stop_flag = threading.Event()
         self._thread = None
@@ -92,8 +87,7 @@ class Watcher:
     def start(self):
         """Check open tasks, then run the poll loop.
 
-        Does nothing when the loop is already running: a second
-        ``start()`` must not queue every unspoken event again.
+        Does nothing when the loop is already running.
         """
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -114,7 +108,11 @@ class Watcher:
 
     def _run(self):
         while not self._stop_flag.is_set():
-            self.tick()
+            try:
+                self.tick()
+            except Exception:   # a busy ledger must not end the loop
+                logger.warning("watcher pass failed; trying again")
+                self._stop_flag.wait(1.0)
             self._stop_flag.wait(self._sleep_for())
 
     def _sleep_for(self):
@@ -125,27 +123,19 @@ class Watcher:
     # -- polling -----------------------------------------------------------
 
     def recover(self):
-        """Poll every open task now and queue anything unspoken.
-
-        Called by ``start()`` before the loop runs; also useful on its
-        own after a restart. Events already queued are not queued
-        again, and events stored by an earlier run are re-queued here
-        so a restart loses nothing.
-        """
+        """Poll every open task now; ``start()`` calls this first."""
         now = self._now()
         for lane_id in self.lanes:
             self._next_due.setdefault(lane_id, now + self._intervals[lane_id])
         for lane_id in list(self.lanes):
             self._poll_lane(lane_id)
-        self._queue_unspoken()
 
     def tick(self):
-        """One pass: poll the lanes whose interval has come, queue speech."""
+        """One pass: poll the lanes whose interval has come."""
         now = self._now()
         for lane_id in list(self._next_due):
             if self._next_due[lane_id] <= now:
                 self._poll_lane(lane_id)
-        self._queue_unspoken()
 
     def _poll_lane(self, lane_id):
         """Poll one lane's open tasks; a broken lane backs off.
@@ -156,6 +146,8 @@ class Watcher:
         """
         failed = False
         for task in self.ledger.open_tasks(lane=lane_id):
+            if self._stop_flag.is_set():
+                return
             try:
                 self._poll_task(task)
             except Exception:
@@ -171,59 +163,20 @@ class Watcher:
         lane = self.lanes.get(task["lane"])
         if lane is None or not task.get("external_id"):
             return   # nothing dispatched, or no lane to ask: no news
+        state = None
         for event in lane.poll(task["external_id"]) or []:
-            self._handle_event(task, event)
-
-    def _handle_event(self, task, event):
-        """Store one lane event once, move the task, queue what is spoken.
-
-        The ledger stores the event and its key in one transaction and
-        returns None for a key already saved, so a failed write loses
-        neither the event nor the key, and repeats are recognised only
-        by ``(task id, key)`` -- never by the event's words.
-        """
-        try:
-            stored = self.ledger.add_event(
+            # Stored once per (task id, key), never judged by its words;
+            # a write that fails leaves no key, so it is stored next time.
+            self.ledger.add_event(
                 task["id"], event.kind, event.summary,
                 link=getattr(event, "link", None),
                 key=getattr(event, "key", None))
-        except Exception:
-            return   # nothing stored, nothing remembered
-        if stored is None:
-            return   # this (task id, key) was already stored
-        self._set_state(task["id"], event.kind)
-        priority = ("interrupt" if event.kind in _INTERRUPT_KINDS
-                    else "report")
-        self._queue(stored, event.summary, priority)
+            state = _EVENT_STATES.get(event.kind, state)
+        if state is not None:   # the newest event says where it stands
+            self._set_state(task["id"], state)
 
-    def _set_state(self, task_id, kind):
-        state = _EVENT_STATES.get(kind)
-        if state is None:
-            return
-        try:
-            self.ledger.set_state(task_id, state)
-        except Exception:
-            pass   # the event is stored; the state move is best effort
-
-    # -- speech ----------------------------------------------------------------
-
-    def _queue_unspoken(self):
-        """Queue pending events not yet queued; a restart re-queues them."""
-        try:
-            pending = self.ledger.pending_events()
-        except Exception:
-            return
-        for event in pending:
-            if event["id"] in self._queued_ids:
-                continue   # already queued: never queue it twice
-            priority = ("interrupt" if event["kind"] in _INTERRUPT_KINDS
-                        else "report")
-            self._queue(event, event["summary"], priority)
-
-    def _queue(self, stored, text, priority):
-        """Queue one event's summary as speech; data only, never routed."""
-        try:
-            self.speech.enqueue(text, priority)
-        except Exception:
-            return   # still pending in the ledger: a later pass re-queues it
-        self._queued_ids.add(stored["id"])
+    def _set_state(self, task_id, state):
+        with self.ledger._lock:   # it may have been cancelled meanwhile
+            now = self.ledger.get_task(task_id)["state"]
+            if now != state and now not in TERMINAL_STATES:
+                self.ledger.set_state(task_id, state)

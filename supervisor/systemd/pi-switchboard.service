@@ -7,7 +7,9 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory=__REPO_DIR__
+Environment=SWITCHBOARD_SPEECH_URL=http://127.0.0.1:8794
 EnvironmentFile=-%h/.config/switchboard/switchboard.env
+EnvironmentFile=-%h/.config/switchboard/pi-speech.env
 ExecStart=/usr/bin/python3 -m switchboard.gateway --host 127.0.0.1 --port 8793
 Restart=always
 RestartSec=5

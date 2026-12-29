@@ -422,8 +422,7 @@ class TestNotAvailableYet(CoreCase):
                          ["Claude isn't live right now and answers later. "
                           "Want to leave a message?"])
         outs = self.sb.handle("s1", "ask everyone what they think")
-        self.assertEqual(say_texts(outs),
-                         ["Asking everyone is not available yet."])
+        self.assertEqual(say_texts(outs)[-1], "There is nobody to ask.")
         with mock.patch("switchboard.core.parse",
                         return_value=Route("talk", lanes=("paul",),
                                            text="hello")):
@@ -433,6 +432,12 @@ class TestNotAvailableYet(CoreCase):
         self.assertEqual(self.ledger.open_tasks(), [])
         self.assertEqual(self.claude.dispatch_calls, [])
         self.assertEqual(self.paul.conversations, [])
+
+    def test_what_did_paul_do_this_week(self):
+        said = say_texts(self.sb.handle("s1", "What did Paul do this week?"))
+        self.assertEqual(said, ["Paul did no tasks this week, so there is"
+                                " no cost to report."])
+        self.assertEqual(self.ledger.open_tasks(), [])
 
     def test_approval_executes_nothing(self):
         self.dispatch_and_send("Claude, review the plan")

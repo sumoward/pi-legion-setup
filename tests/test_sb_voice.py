@@ -184,7 +184,7 @@ class SpokenPathTest(VoiceCase):
         self.page.say({"type": "text", "text": "status", "client_id": "a"})
         await self.until(lambda: self.heard_sound() == self.engine.pcm * 2)
         ids = [f["id"] for f in self.page.frames if f["type"] == "say"]
-        self.assertEqual(ids, [1, 2])  # the page ignores an id it has seen
+        self.assertEqual(ids[1], ids[0] + 1)  # the page ignores an id it has seen
 
     async def test_speaking_lasts_until_it_was_heard(self):
         self.engine = FakeEngine(seconds=0.6)

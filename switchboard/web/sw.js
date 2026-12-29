@@ -4,7 +4,7 @@
  *
  * It caches the page files only, so the page opens on a phone even
  * when the switchboard cannot be reached. A conversation is never
- * cached: only GET requests for files in PAGE_FILES are stored, the
+ * cached: only good answers for files in PAGE_FILES are stored, the
  * /ws socket is left untouched, and nothing else is written anywhere.
  *
  * An update replaces the old page on the next open: the cache is
@@ -53,11 +53,15 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === "/ws") return; // the call socket is never cached
+  const isPageFile = !url.search && PAGE_FILES.some(
+    (name) => new URL(name, self.location.href).href === url.href);
   event.respondWith((async () => {
     try {
       const fresh = await fetch(request);
-      const cache = await caches.open(VERSION);
-      cache.put(request, fresh.clone());
+      if (isPageFile && fresh.ok) { // an error never replaces the page
+        const cache = await caches.open(VERSION);
+        await cache.put(request, fresh.clone());
+      }
       return fresh;
     } catch (err) {
       const cached = await caches.match(request, { ignoreSearch: true });

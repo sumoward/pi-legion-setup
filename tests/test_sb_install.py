@@ -116,6 +116,10 @@ class TestSecondRunChangesNothing(TmpHomeCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(snapshot(self.home), snap1)  # md5 + mtime identical
         self.assertEqual(token_of(self.home), token1)  # token preserved
+        speech = (self.home / ".config/switchboard/pi-speech.env")
+        self.assertEqual(stat.S_IMODE(speech.stat().st_mode), 0o600)
+        self.assertRegex(speech.read_text(), r"^VOICE_TOKEN=\S{20,}\n$")
+        self.assertNotIn(token1, speech.read_text())  # two separate secrets
         for u in ("pi-switchboard.service", "pi-speech.service"):
             self.assertIn(f"UNIT={u} unchanged (skipped)", second.stdout)
 
@@ -147,7 +151,24 @@ class TestShape(TmpHomeCase):
         for text in (gateway, speech):
             self.assertIn("WantedBy=default.target", text)
             self.assertIn("EnvironmentFile=-%h/.config/switchboard/"
-                          "switchboard.env", text)
+                          "pi-speech.env", text)
+        self.assertIn("switchboard.env", gateway)
+        self.assertNotIn("switchboard.env", speech)  # not its business
+        # Both sides name the same loopback port, and the engine its data.
+        self.assertIn("SWITCHBOARD_SPEECH_URL=http://127.0.0.1:8794", gateway)
+        self.assertIn("HOST=127.0.0.1 PORT=8794", speech)
+        self.assertIn("serve --data %h/.local/share/pi-speech", speech)
+
+    def test_dry_run_says_what_is_missing_for_voice(self):
+        proc = run_install(self.home, self.stub, "--dry-run")
+        self.assertIn("would not enable pi-speech.service", proc.stdout)
+        binary = self.home / ".local/bin/pi-speech"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        (self.home / ".local/share/pi-speech").mkdir(parents=True)
+        proc = run_install(self.home, self.stub, "--dry-run")
+        self.assertNotIn("would not enable pi-speech.service", proc.stdout)
 
     def test_env_file_is_private_and_token_stays_out_of_the_repo(self):
         proc = run_install(self.home, self.stub)

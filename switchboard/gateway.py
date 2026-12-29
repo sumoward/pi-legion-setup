@@ -105,6 +105,7 @@ import logging
 import mimetypes
 import os
 import sys
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -148,6 +149,7 @@ _SOUND_BYTES = 44100 * 2     # one second of 44.1 kHz mono PCM16
 _PIECE_BYTES = 4410          # 50 ms of it
 SOUND_WAIT = 15.0            # longest silence from the engine mid-sentence
 _MAX_MIC_BYTES = 64 * 1024   # two seconds of 16 kHz mono PCM16
+WATCHER_WAIT = 10.0          # longest the first check may delay the page
 _NO_AUDIO = {"type": "error",
              "message": "Audio is not available yet; please type."}
 _DEFAULT_WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -462,6 +464,7 @@ class Gateway:
         lane_configs=None,
         session="gateway",
         speech=None,
+        watcher=None,
     ):
         self.switchboard = switchboard
         if not token or not str(token).strip():
@@ -480,10 +483,12 @@ class Gateway:
         self.session = str(session)
         # Optional SB-10 speech engine; None keeps the call text-only.
         self.speech = speech
+        self.watcher = watcher       # optional SB-18 watcher
         self._server = None
         self._bound_port = None
         self._active = None          # the one connected call, if any
-        self._say_counter = 0
+        # Never repeats after a restart: the page skips ids it has seen.
+        self._say_counter = int(time.time() * 1000)
         self._replies = OrderedDict()   # client_id -> (text, [frame json])
         self._inflight = {}             # client_id -> (text, asyncio.Task)
         self._owned_ledger = None
@@ -904,12 +909,33 @@ class Gateway:
             await voice.start()
         elif kind == "audio_stop":
             await voice.stop()
-            await send(self._state_frame("idle"))
+            # Named, so the page can tell it from a spoken hang up.
+            await send({**self._state_frame("idle"), "action": "audio_stop"})
+        elif kind == "tap":
+            await self._handle_tap(send, message)
         else:
             await send({
                 "type": "error",
                 "message": f"Unknown message type: {kind!r}",
             })
+
+    async def _handle_tap(self, send, message):
+        """A tap on an approval card: the only way one is accepted.
+
+        The answer carries the address for the page to open, or the
+        reason there is none. Nothing is executed here.
+        """
+        ref, digest = message.get("approval"), message.get("digest")
+        store = getattr(self.switchboard, "approvals", None)
+        url, reason = None, "That approval is not available."
+        if store is not None and type(ref) is int and isinstance(digest, str):
+            try:
+                url, reason = await asyncio.to_thread(
+                    store.accept_by_tap, ref, digest)
+            except Exception:
+                logger.warning("could not record a tap on an approval")
+        await send({"type": "open", "approval": ref, "target": url,
+                    "text": reason})
 
     async def handler(self, connection):
         """Serve the one active call; refuse a second before reading it."""
@@ -1003,6 +1029,15 @@ class Gateway:
         ws_logger.handlers = [logging.NullHandler()]
         ws_logger.propagate = False
         ws_logger.setLevel(logging.CRITICAL)
+        if self.watcher is not None:
+            # Open tasks are checked before work is accepted, but a
+            # slow service may not keep the page away for long.
+            starting = asyncio.ensure_future(
+                asyncio.to_thread(self.watcher.start))
+            await asyncio.wait([starting], timeout=WATCHER_WAIT)
+            if starting.done() and starting.exception() is not None:
+                logger.warning("the watcher could not start; ask for "
+                               "status to check on tasks")
         self._server = await websockets.serve(
             self.handler,
             self.host,
@@ -1028,6 +1063,8 @@ class Gateway:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        if self.watcher is not None:
+            await asyncio.to_thread(self.watcher.stop, 5)
         if self._owned_ledger is not None:
             self._owned_ledger.close()
             self._owned_ledger = None
@@ -1060,9 +1097,11 @@ def build_gateway(
     speech=None,
 ):
     """Build a gateway with lanes from the lane file and a real ledger."""
+    from .approvals import ApprovalStore
     from .core import Switchboard
     from .lanes import registry
     from .ledger import Ledger
+    from .watcher import Watcher
 
     if token is None:
         token = token_from_env(environ)
@@ -1071,7 +1110,7 @@ def build_gateway(
     ledger = Ledger(str(ledger_path) if ledger_path is not None
                     else str(_DEFAULT_LEDGER))
     gateway = Gateway(
-        Switchboard(ledger, lanes),
+        Switchboard(ledger, lanes, approvals=ApprovalStore(ledger)),
         token=token,
         host=host,
         port=port,
@@ -1080,6 +1119,7 @@ def build_gateway(
         allow_origins=allow_origins,
         lane_configs=configs,
         speech=speech,
+        watcher=Watcher(ledger, lanes),
     )
     gateway._owned_ledger = ledger
     return gateway

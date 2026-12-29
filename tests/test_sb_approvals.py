@@ -13,6 +13,7 @@ address matches the allowed list, and the switchboard executes nothing.
 """
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from switchboard.approvals import (
@@ -125,7 +126,41 @@ class TestChangedTargetVoids(ApprovalsCase):
         self.assertIn("void", reason)
 
 
+    def test_a_tap_on_something_else_voids_the_card(self):
+        card = self.card()
+        url, reason = self.store.accept_by_tap(
+            card["id"], target_digest("merge", OTHER))
+        self.assertIsNone(url)
+        self.assertEqual(self.store.get(card["id"])["state"], "void")
+
+    def test_a_row_changed_in_storage_is_refused(self):
+        card = self.card()
+        self.ledger._conn.execute(
+            "UPDATE approvals SET target=? WHERE id=?",
+            ("https://github.com/other/repo/pull/1", card["id"]))
+        url, _ = self.store.accept_by_tap(card["id"])
+        self.assertIsNone(url)
+        self.assertEqual(self.store.get(card["id"])["state"], "void")
+
+
 class TestExpiredOrUsedRefused(ApprovalsCase):
+    def test_a_held_card_can_be_tapped_later_until_it_expires(self):
+        card, other = self.card(), self.card()
+        self.store.hold(card["id"])
+        self.store.hold(other["id"])
+        self.assertEqual(len(self.store.pending()), 2)
+        self.assertEqual(self.store.accept_by_tap(card["id"])[0], PR)
+        self.clock.advance(EXPIRY_SECONDS + 1)
+        self.assertIsNone(self.store.accept_by_tap(other["id"])[0])
+        self.assertEqual(self.store.get(other["id"])["state"], "expired")
+
+    def test_many_taps_at_once_accept_once(self):
+        card = self.card()
+        with ThreadPoolExecutor(8) as pool:
+            urls = list(pool.map(
+                lambda _: self.store.accept_by_tap(card["id"])[0], range(16)))
+        self.assertEqual([u for u in urls if u], [PR])
+
     def test_expired_card_is_refused(self):
         card = self.card()
         self.clock.advance(EXPIRY_SECONDS + 1)   # 601s: past ten minutes
@@ -257,6 +292,27 @@ class TestCoreIntegration(ApprovalsCase):
         self.assertEqual(self.store.get(card["id"])["state"], "pending")
         self.assertEqual(self.lane.cancelled, [])
 
+    def test_spoken_numbers_and_the_list(self):
+        self.card()
+        self.card(action="send")
+        outs = self.sb.handle("s1", "show approvals")
+        self.assertEqual([o.data["approval"] for o in outs
+                          if o.kind == "card"], [1, 2])
+        self.sb.handle("s1", "reject approval two")
+        self.assertEqual(self.store.get(2)["state"], "rejected")
+        self.assertIn("Only a tap",
+                      say_texts(self.sb.handle("s1", "accept one"))[0])
+        self.assertIn("Only a tap", say_texts(self.sb.handle("s1", "yes"))[0])
+        self.assertEqual(self.store.get(1)["state"], "pending")
+
+    def test_ordinary_words_still_reach_whoever_is_addressed(self):
+        self.card()
+        self.sb._sessions.clear()
+        _key, state = self.sb._session("s1")
+        state.connected = "claude"   # "yes" answers Claude, not the card
+        self.assertIsNone(self.sb._approval_phrase("yes", "claude"))
+        self.assertIsNone(self.sb._approval_phrase("hold the line", None))
+
     def test_unknown_ref_shows_the_old_card_wording(self):
         outs = self.sb.handle("s1", "approve 9")  # router shows the card
         self.assertIn("needs a tap on its card", say_texts(outs)[0])
@@ -273,7 +329,7 @@ class TestTapRuleOnThePage(unittest.TestCase):
         self.js = path.read_text(encoding="utf-8")
 
     def test_tap_opens_only_allowed_unexpired_unused_targets(self):
-        self.assertIn("window.open(detail.target", self.js)
+        self.assertIn("card.tab.location.replace(frame.target)", self.js)
         self.assertIn("allowedApprovalTarget(detail.target)", self.js)
         # The JS list mirrors the Python allowed list (https, github.com).
         self.assertIn("APPROVAL_HOSTS", self.js)
@@ -285,11 +341,12 @@ class TestTapRuleOnThePage(unittest.TestCase):
         self.assertIn("Date.now() / 1000 >= detail.expires", self.js)
         self.assertIn("card.used", self.js)
 
-    def test_the_page_never_sends_an_approval_to_the_server(self):
-        # The tap only opens the page; no frame carries an approval.
-        segment = self.js.split("function approvalTap", 1)[1]
-        segment = segment.split("const TOKEN_KEY", 1)[0]
-        self.assertNotIn("socket.send", segment)
+    def test_the_tab_gets_its_address_only_from_the_gateway(self):
+        tap = self.js.split("function approvalTap", 1)[1]
+        tap = tap.split("function closeApprovalTab", 1)[0]
+        self.assertIn('window.open("", "_blank")', tap)
+        self.assertIn('type: "tap"', tap)
+        self.assertNotIn("location", tap)
 
 
 if __name__ == "__main__":

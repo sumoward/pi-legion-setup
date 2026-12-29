@@ -89,7 +89,7 @@ A dispatch waits 2 seconds before it is sent, so "no" or "cancel that" can stop 
 
 ## WebSocket, `/ws`
 
-JSON text frames. Client: `hello`, `text {text, client_id}`, `audio_start`, `audio_stop`, `stop`. Server: `state {call}`, `say {id, lane, text}`, `show {lane, text}`, `card {approval}`, `heard {text}`, `error {message}`.
+JSON text frames. Client: `hello`, `text {text, client_id}`, `audio_start`, `audio_stop`, `stop`, `tap {approval, digest}`. Server: `state {call}`, `say {id, lane, text}`, `show {lane, text}`, `card {approval}`, `heard {text}`, `open {approval, target, text}`, `error {message}`.
 Binary frames: client sends 16 kHz mono PCM16; server sends 44.1 kHz mono PCM16 for the last `say`.
 Call states: `idle listening thinking speaking`.
 Checks, before anything else: exact `Host`, exact `Origin`, device token, one active call.
@@ -98,3 +98,4 @@ Checks, before anything else: exact `Host`, exact `Origin`, device token, one ac
 
 An approval names one exact action and target, and stores a SHA-256 of both. It expires in 10 minutes.
 Voice may list, reject or hold. Only a tap on the card may accept, and accepting only opens the real page (for a merge, the GitHub pull request) where Brian acts under his own sign-in.
+The page sends the tap with the digest it showed; the gateway records it once and answers `open` with the address, or with no address and the reason.

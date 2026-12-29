@@ -21,11 +21,13 @@ try:
 except ImportError:  # system python without the package
     websockets = None
 
+from switchboard.approvals import ApprovalStore
 from switchboard.core import Out, Switchboard
 from switchboard.gateway import (
     TOKEN_ENV,
     Gateway,
     GatewayError,
+    build_gateway,
     ensure_loopback_host,
     main,
     out_to_frame,
@@ -397,6 +399,49 @@ class GatewayWireTest(unittest.IsolatedAsyncioTestCase):
         status, _headers, _body = await self.http_get(
             "/health", headers={"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
+
+
+    async def test_only_a_tap_accepts_and_only_once(self):
+        target = "https://github.com/some/repo/pull/7"
+        store = ApprovalStore(self.ledger)
+        self.spy.approvals = self.spy.inner.approvals = store
+        task = self.ledger.create_task("c", "pi", "merge it")
+        card = store.request(task["id"], "merge", target)
+        async with self.connect() as ws:
+            for words in ("accept approval 1", "approve 1", "yes"):
+                await ws.send(json.dumps({"type": "text", "text": words}))
+                await self.recv_until(ws, lambda f: f["type"] == "heard")
+                await self.recv_until(
+                    ws, lambda f: f["type"] == "state" and "tasks" in f)
+            self.assertEqual(store.get(1)["state"], "pending")
+
+            async def tap(**kwargs):
+                await ws.send(json.dumps({"type": "tap", **kwargs}))
+                return (await self.recv_until(
+                    ws, lambda f: f["type"] == "open"))[-1]
+
+            for bad in ({}, {"approval": 1}, {"approval": "1", "digest": "x"},
+                        {"approval": True, "digest": card["digest"]},
+                        {"approval": 99, "digest": card["digest"]}):
+                self.assertIsNone((await tap(**bad))["target"])
+            self.assertEqual(store.get(1)["state"], "pending")
+            good = {"approval": 1, "digest": card["digest"]}
+            self.assertEqual((await tap(**good))["target"], target)
+            second = await tap(**good)
+            self.assertIsNone(second["target"])
+            self.assertIn("already been used", second["text"])
+        self.assertEqual(store.get(1)["decided_by"], "tap")
+        self.assertEqual(self.pi.dispatch_calls, [])
+
+    async def test_the_real_gateway_has_the_watcher_and_approvals(self):
+        gateway = build_gateway(token=TOKEN, port=0,
+                                ledger_path=Path(self.tmp.name) / "real.db")
+        self.assertIsNotNone(gateway.switchboard.approvals)
+        await gateway.start()
+        thread = gateway.watcher._thread
+        self.assertTrue(thread.is_alive())
+        await gateway.close()
+        self.assertFalse(thread.is_alive())
 
 
 if __name__ == "__main__":

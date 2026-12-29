@@ -10,6 +10,7 @@ below zero at a join, frames[-1] was read, NaN was written as a
 click); this catches it as non-finite output, a wrong count, a wrong
 amplitude or a jump at a join.
 """
+import asyncio
 import http.client
 import json
 import math
@@ -300,14 +301,17 @@ class GatewaySmokeTest(unittest.IsolatedAsyncioTestCase):
             try:
                 port = gateway.effective_port
                 for name in ("audio.js", "mic-worklet.js"):
-                    conn = http.client.HTTPConnection(
-                        "127.0.0.1", port, timeout=5)
-                    try:
-                        conn.request("GET", "/" + name)
-                        response = conn.getresponse()
-                        body = response.read()
-                    finally:
-                        conn.close()
+                    def fetch(name=name):  # off the loop the server runs on
+                        conn = http.client.HTTPConnection(
+                            "127.0.0.1", port, timeout=5)
+                        try:
+                            conn.request("GET", "/" + name)
+                            response = conn.getresponse()
+                            return response, response.read()
+                        finally:
+                            conn.close()
+
+                    response, body = await asyncio.to_thread(fetch)
                     self.assertEqual(response.status, 200, name)
                     self.assertEqual(body, (WEB / name).read_bytes(), name)
             finally:

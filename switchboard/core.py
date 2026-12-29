@@ -226,6 +226,7 @@ class Switchboard:
         self._seen_events = set()   # (task id, lane event key)
         self._threads = {}          # session key -> live answer threads
         self._asks = {}             # ask key -> _Ask, running (SB-19)
+        self._shown_news = set()    # finished events already on the page
 
     # -- clock -----------------------------------------------------------
 
@@ -331,7 +332,37 @@ class Switchboard:
             if state is not None:
                 outs.extend(state.response_outs)
                 state.response_outs = []
+            outs.extend(self._news())
             return outs
+
+    # -- news the watcher stored (SB-18) -----------------------------------
+
+    def _pending_events(self, lane_ids=None):
+        pending = getattr(self.ledger, "pending_events", None)
+        return [e for e in (pending() if callable(pending) else [])
+                if not lane_ids or e["lane"] in lane_ids]
+
+    def _event_line(self, event):
+        name = _spoken_name(event["lane"], self.lanes.get(event["lane"]))
+        words = " ".join(speakable(event["summary"]))
+        return f"{name}, task {event['task_id']}, {event['task_title']}: {words}"
+
+    def _news(self):
+        """A question or failure is spoken now; a finished task is only
+        shown, and stays unspoken until "status" reads it."""
+        outs = []
+        for event in self._pending_events():
+            if event["kind"] in ("question", "failure"):
+                outs.append(Out("say", self._event_line(event),
+                                lane=event["lane"],
+                                data={"task_id": event["task_id"]}))
+                self.ledger.mark_spoken(event["id"])
+            elif (event["kind"] == "completion"
+                    and event["id"] not in self._shown_news):
+                self._shown_news.add(event["id"])
+                outs.append(Out("show", self._event_line(event),
+                                lane=event["lane"]))
+        return outs
 
     def settle(self, session=None, timeout=None):
         """Wait for running live answers to finish (tests, clean shutdown).
@@ -363,9 +394,12 @@ class Switchboard:
             sent = [self._send(task_id) for task_id in self._pending_batch(state)]
             return [out for out in sent if out is not None] or [
                 self._say(state, "Sent.")]
-        decision = self._approval_phrase(words)
+        decision = self._approval_phrase(words, state.connected)
         if decision is not None:
             return decision(state)
+        costs = self._cost_question(state, words)
+        if costs is not None:
+            return costs
         if not words:
             return [self._say(state, "I didn't catch that. Who is it for?")]
 
@@ -428,42 +462,74 @@ class Switchboard:
             return self._ask_all(session_key, state, route.text)
         return [self._say(state, "That is not available yet.")]
 
+    # -- cost and use (SB-23) ------------------------------------------------
+
+    _COST_QUESTION = re.compile(
+        r"(?:what did|how much did) (.+) (?:do|cost|spend) this week")
+
+    def _cost_question(self, state, words):
+        """"What did Paul do this week": read from the ledger, or None."""
+        match = self._COST_QUESTION.fullmatch(words)
+        lane_id = self._bare_lane(match.group(1)) if match else None
+        if lane_id is None:
+            return None
+        from .costs import report
+        name = _spoken_name(lane_id, self.lanes.get(lane_id))
+        return [self._say(state, sentence)
+                for sentence in report(self.ledger, lane_id, name=name)["sentences"]]
+
     # -- approvals (SB-20): voice decides nothing except reject/hold ----
 
-    _APPROVAL_REJECT = re.compile(
-        r"^(?:reject|refuse|decline|deny) (?:approval |card )?#?(\d+)$")
-    _APPROVAL_HOLD = re.compile(r"^(?:hold|defer) (?:approval |card )?#?(\d+)$")
+    _APPROVAL_LIST = re.compile(
+        r"(?:(?:list|show)(?: me)? )?(?:the |my )?approvals")
     # "approve N" is the router's card-showing phrase and is never
-    # intercepted here; these are explicit accept attempts only.
-    _APPROVAL_ACCEPT = re.compile(
-        r"^(?:accept|approved|yes|do it|send it)"
-        r"(?: (?:approval |card )?#?(\d+))?$")
+    # intercepted here; "accept N" is an explicit accept attempt.
+    _APPROVAL_DECISION = re.compile(
+        r"(reject|refuse|decline|deny|hold|defer|accept) "
+        r"(?:approval |card )?#?(.+)")
+    _APPROVAL_YES = ("accept", "approved", "yes", "do it", "send it")
 
-    def _approval_phrase(self, words):
+    def _approval_phrase(self, words, connected=None):
         """Voice decisions on approval cards, or None to keep routing.
 
         Only with an approvals store wired in. Voice may reject or
         hold (recorded with the voice device); every accept attempt is
-        refused here, because only a tap on the card may accept.
+        refused here, because only a tap on the card may accept. A bare
+        "yes" said to a connected AI is for that AI.
         """
         if self.approvals is None:
             return None
-        match = self._APPROVAL_REJECT.match(words)
+        refused = ("Only a tap on the card can accept."
+                   " I have not approved anything.")
+        if self._APPROVAL_LIST.fullmatch(words):
+            return self._list_approvals
+        match = self._APPROVAL_DECISION.fullmatch(words)
         if match is not None:
-            return lambda state: self._voice_decision(state, match, "reject")
-        match = self._APPROVAL_HOLD.match(words)
-        if match is not None:
-            return lambda state: self._voice_decision(state, match, "hold")
-        match = self._APPROVAL_ACCEPT.match(words)
-        if match is not None and (match.group(1) is not None
-                                  or self.approvals.pending()):
-            return lambda state: [
-                self._say(state, "Only a tap on the card can accept."
-                                 " I have not approved anything.")]
+            # The router reads the number, spoken or in digits.
+            route = parse("approve " + match.group(2))
+            if route.kind != "approval":
+                return None
+            if match.group(1) == "accept":
+                return lambda state: [self._say(state, refused)]
+            decision = ("hold" if match.group(1) in ("hold", "defer")
+                        else "reject")
+            return lambda state: self._voice_decision(
+                state, route.ref, decision)
+        if (words in self._APPROVAL_YES and connected is None
+                and self.approvals.pending()):
+            return lambda state: [self._say(state, refused)]
         return None
 
-    def _voice_decision(self, state, match, decision):
-        ref = int(match.group(1))
+    def _list_approvals(self, state):
+        rows = self.approvals.pending()
+        if not rows:
+            return [self._say(state, "No approvals are waiting.")]
+        outs = []
+        for row in rows:
+            outs.extend(self._show_approval(state, row["id"]))
+        return outs
+
+    def _voice_decision(self, state, ref, decision):
         row, reason = getattr(self.approvals, decision)(ref)
         if row is None:
             return [self._say(state, reason)]
@@ -880,9 +946,10 @@ class Switchboard:
                 lane.interrupt(ask.token)
             except Exception:
                 pass  # interrupt never raises, but never trust a lane
+        if state.report is not ask.report:
+            return None  # hung up, or another report: no longer wanted
         line = f"{ask.name} took too long; I skipped it."
-        if state.report is ask.report:
-            state.report.append(line)
+        state.report.append(line)
         return self._say(state, line, lane=ask.lane_id)
 
     # -- dispatch ------------------------------------------------------------
@@ -968,8 +1035,10 @@ class Switchboard:
             # A lane that raises is a spoken failure, not a crash; the
             # exception text itself is never spoken or stored raw.
             self._set_state(task_id, "failed")
-            self._add_event(task_id, "failure",
-                            f"{name} could not take task {task_id}")
+            failed = self._add_event(task_id, "failure",
+                                     f"{name} could not take task {task_id}")
+            if failed is not None and hasattr(self.ledger, "mark_spoken"):
+                self.ledger.mark_spoken(failed["id"])  # said just below
             _key, state = self._session(pending.session)
             return self._say(
                 state, f"{name} could not take task {task_id}. It has failed.",
@@ -985,9 +1054,11 @@ class Switchboard:
         except Exception:
             return None
 
-    def _add_event(self, task_id, kind, summary, link=None):
+    def _add_event(self, task_id, kind, summary, link=None, key=None):
+        extra = {} if key is None else {"key": key}  # shared with the watcher
         try:
-            return self.ledger.add_event(task_id, kind, summary, link=link)
+            return self.ledger.add_event(task_id, kind, summary, link=link,
+                                         **extra)
         except Exception:
             return None
 
@@ -1079,6 +1150,14 @@ class Switchboard:
         lines, spoken_event_ids = [], []
         for task in tasks:  # poll first, answer after
             lines.append(self._poll_task(task, spoken_event_ids))
+        # What the watcher stored since the last status, including
+        # tasks that have finished and so are no longer open.
+        finished, open_ids = {}, {task["id"] for task in tasks}
+        for event in self._pending_events(lane_ids):
+            spoken_event_ids.append(event["id"])
+            if event["task_id"] not in open_ids:
+                finished[event["task_id"]] = self._event_line(event)
+        lines.extend(finished.values())
         summary = self.ledger.summary(list(lane_ids) if lane_ids else None)
         header = self._status_header(summary, lane_ids)
         state.report = [header] + lines
@@ -1139,7 +1218,7 @@ class Switchboard:
                     self._seen_events.add((task_id, key))
                     stored = self._add_event(
                         task_id, kind, summary,
-                        link=getattr(event, "link", None))
+                        link=getattr(event, "link", None), key=key)
                     if stored is not None:
                         spoken_event_ids.append(stored["id"])
                 if kind in _EVENT_STATES:

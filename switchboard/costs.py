@@ -50,7 +50,7 @@ def _plural(count, singular, plural=None):
 
 def _sentences(report):
     """The report as two or three spoken sentences, each under 200 chars."""
-    name = report["lane"].capitalize()          # "paul" -> "Paul"
+    name = report["name"]
     total = report["tasks"]
     if total == 0:
         return [f"{name} did no tasks this week, so there is no cost to report."]
@@ -78,7 +78,7 @@ def _sentences(report):
     return lines
 
 
-def report(ledger, lane="paul", now=None) -> dict:
+def report(ledger, lane="paul", now=None, name=None) -> dict:
     """Tasks and costs for `lane` in the Dublin week containing `now`.
 
     `now` is epoch seconds (None means time.time()); tests pin it. Returns
@@ -108,6 +108,7 @@ def report(ledger, lane="paul", now=None) -> dict:
         by_state[row["state"]] = row["n"]
     result = {
         "lane": str(lane),
+        "name": name or str(lane).capitalize(),   # "paul" -> "Paul"
         "week_start": start,
         "week_end": end,
         "tasks": sum(by_state.values()),

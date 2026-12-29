@@ -922,10 +922,9 @@ class Queue:
         if not isinstance(criteria, list):
             return "failed", "invalid_payload", "acceptanceCriteria must be an array", 1
         body = task.get("prompt") or task.get("purpose") or task.get("title") or "Queued task"
-        prompt = f"Task ID: {key}\nInstructions: {body}\n"
+        prompt = f"Task ID: {key}\nInstructions: {body}\n" + unfinished_note(task)
         prompt += "".join(f"- {item}\n" for item in criteria)
         prompt += format_plan(task.get("plan"))
-        prompt += unfinished_note(task)
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
                    "secrets. Git history is read-only here, so nobody in this job can commit: leave changes "
                    "in the worktree for the operator to commit and review, and never fail the work only "

@@ -413,10 +413,10 @@ class Windows:
             return
         env = os.environ.copy()
         if engine == "basalt":
-            argv = [str(self.basalt), "serve", str(self.model), "--host", "127.0.0.1",
-                    "--port", "8080", "--kv", "nvfp4", "--max-context", "131072",
-                    "--drafter", "mtp", "--ple-io", "direct"]
+            # The config names the model "qwen4"; without it Basalt reports the file name.
             cwd = self.basalt.parents[1]
+            argv = [str(self.basalt), "serve", "--config", str(cwd / "basalt_config.json"),
+                    "--drafter", "mtp", "--ple-io", "direct"]
         else:
             argv = [str(self.ollama), "serve"]
             cwd = self.ollama.parent

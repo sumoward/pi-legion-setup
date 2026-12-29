@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -309,6 +310,14 @@ class BasaltListenerTest(unittest.TestCase):
         with patch.object(profile.os, "startfile", create=True) as start:
             self.io.start("whisper", lambda: None)
         start.assert_called_once_with(self.io.launcher, arguments="gpu")
+
+    def test_basalt_starts_from_its_config_which_names_the_model(self):
+        self.io.log = Path(self.enterContext(tempfile.TemporaryDirectory())) / "evidence.jsonl"
+        with (patch.object(profile.subprocess, "Popen") as popen,
+              patch.object(profile.subprocess, "CREATE_NO_WINDOW", 0, create=True)):
+            self.io.start("basalt", lambda: None)
+        config = self.io.basalt.parents[1] / "basalt_config.json"
+        self.assertEqual(popen.call_args.args[0][:4], [str(self.io.basalt), "serve", "--config", str(config)])
 
     def test_stop_ends_the_whole_tree_in_one_command(self):
         with patch.object(profile.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:

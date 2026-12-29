@@ -8,7 +8,7 @@ import subprocess
 
 
 # Tool leftovers that are never a job's work.
-CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".coverage", "node_modules"}
 
 
 class GitError(OSError):
@@ -63,13 +63,16 @@ def merge_dependency(worktree, branch, key, commit):
         raise
 
 
-def changes(worktree):
-    """{file: True if it differs from what is staged} for all changes, ignored files included."""
+def changes(worktree, files):
+    """{file: True if it differs from what is staged} for all changes, ignored files included.
+
+    Tool caches are left out unless the job lists them.
+    """
     data = git(worktree, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
                "--ignored=matching", "--ignore-submodules=dirty").stdout
     entries = [entry.decode(errors="surrogateescape") for entry in data.split(b"\0") if entry]
     return {entry[3:]: entry[1] != " " for entry in entries
-            if not (entry[:2] in {"??", "!!"} and CACHES & set(PurePosixPath(entry[3:]).parts))}
+            if entry[3:] in files or not (entry[:2] in {"??", "!!"} and CACHES & set(PurePosixPath(entry[3:]).parts))}
 
 
 def stage(worktree, branch, files):

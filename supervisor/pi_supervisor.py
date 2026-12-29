@@ -607,6 +607,14 @@ class Queue:
         return count
 
     def waits_for_itself(self, task):
+        waiting = {}
+        for path in (self.root / "queued").glob("*.json"):
+            try:
+                queued = read(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(queued, dict):
+                waiting.setdefault(task_id(queued.get("id")), []).extend(depends_on(queued))
         start, seen, todo = task_id(task.get("id")), set(), depends_on(task)
         while todo:
             key = todo.pop()
@@ -614,7 +622,7 @@ class Queue:
                 return True
             if key not in seen:
                 seen.add(key)
-                todo += [dep for path in self.matching_paths("queued", key) for dep in depends_on(read(path))]
+                todo += waiting.get(key, [])
         return False
 
     def dependency_commits(self, task):
@@ -971,6 +979,12 @@ class Queue:
             return "failed", "worktree_error", "could not prepare worktree; see log", rc
         worktree = data.splitlines()[-1]
         evidence.update(worktree=worktree, branch=f"pi/{key}")
+        if task.get("files") or task.get("dependsOn"):
+            try:
+                job_git.require_job_branch(worktree, f"pi/{key}")
+            except OSError as exc:
+                log.write(f"{exc!a}\n".encode())
+                return "failed", "worktree_error", f"the worktree cannot be committed: {exc!a}"[:300], 1
         if task.get("dependsOn"):
             with self.locked():
                 commits, blocked = self.dependency_commits(task)
@@ -1118,7 +1132,7 @@ class Queue:
     def stage_work(self, key, worktree, files, log):
         """Stage the judged files; returns a needs_review outcome when they are not exactly what was asked."""
         try:
-            changed = job_git.changes(worktree)
+            changed = job_git.changes(worktree, files)
             extra = sorted(set(changed) - set(files))
             if extra:
                 return self.unexpected("changed files the job does not list", extra, log)
@@ -1140,7 +1154,7 @@ class Queue:
         if evidence["verification"] != "passed":
             return NEEDS_REVIEW, "not_committed", "no verifyArgv passed, so the work was not committed", 0
         try:
-            changed = job_git.changes(worktree)
+            changed = job_git.changes(worktree, task["files"])
             late = sorted(name for name, differs in changed.items() if differs)
             if late:
                 return self.unexpected("the check changed files after the judge", late, log)

@@ -201,8 +201,32 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         self.git("commit", "-qm", "Submodule")
         self.base = self.git("rev-parse", "main")
         self.job("sub", {"a.txt": "a\n"})
+        long = "x" * 32 + "-worker1"  # the worktree helper shortens this branch name
+        self.job(long, {"a.txt": "a\n"})
         self.command("once")
-        self.review("sub", "commit_failed")
+        for key in ("sub", long):
+            result, _ = self.result_and_log("failed", key)
+            self.assertEqual((result["reason"], result["model"]), ("worktree_error", ""))
+        self.assertEqual(self.herdr_calls(), [])  # refused before any model ran
+
+    def test_wrong_branch_with_dependency_fails_once(self):
+        self.job("dep", {"a.txt": "a\n"})
+        self.command("once")
+        self.git("worktree", "add", "-q", "-b", "release", str(self.worktree("child")), "main")
+        self.job("child", {"b.txt": "b\n"}, dependsOn=["dep"])
+        self.command("once")
+        self.command("once")
+        self.assertEqual(self.receipt("failed", "child")["result"]["reason"], "worktree_error")
+        self.assertEqual(len(self.receipt("failed", "child")["attempts"]), 1)
+        self.assertEqual(self.git("rev-parse", "release"), self.base)
+
+    def test_caches_are_skipped_unless_listed(self):
+        self.job("cached", {"a.txt": "a\n", "node_modules/x.js": "x\n", "node_modules/y.js": "y\n"},
+                 files=["a.txt", "node_modules/x.js"], then="pathlib.Path('.coverage').write_text('c')\n")
+        (self.repo / ".git/info/exclude").write_text(".coverage\n")
+        self.command("once")
+        self.result_and_log("done", "cached")
+        self.assertEqual(self.git("diff", "--name-only", "main", "pi/cached"), "a.txt\nnode_modules/x.js")
 
     def test_ignored_files_need_review(self):
         self.job("hidden", {"a.txt": "a\n", "pkg/b.py": "b\n", "pkg/.gitignore": "*\n"},

@@ -161,13 +161,18 @@ class DevinLane(Lane):
     # -- credentials (environment only, never logged) --------------------
 
     def _credentials(self) -> tuple[str, str]:
-        key, org = os.environ.get(KEY_ENV, ""), os.environ.get(ORG_ENV, "")
+        key = os.environ.get(KEY_ENV, "").strip()
+        org = os.environ.get(ORG_ENV, "").strip()
         if not key:
             raise LaneError(f"{self.name} has no API key set "
                             f"({KEY_ENV} is empty)")
         if not org:
             raise LaneError(f"{self.name} has no organisation id set "
                             f"({ORG_ENV} is empty)")
+        # http.client would quote a key it cannot send in its error text.
+        if not all("!" <= char <= "~" for char in key):
+            raise LaneError(f"{self.name} has an API key with characters that "
+                            f"cannot be sent (check {KEY_ENV})")
         return key, org
 
     # -- HTTP (stdlib urllib only; no token ever logged) ------------------
@@ -208,6 +213,8 @@ class DevinLane(Lane):
                 if wait is not None:
                     body.setdefault("Retry-After", wait)
             return exc.code, body
+        except ValueError:
+            raise LaneError(f"{self.name} could not send the request") from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise LaneError(f"{self.name} could not reach the Devin API: "
                             f"{_clean(exc) or type(exc).__name__}") from exc
@@ -295,6 +302,9 @@ class DevinLane(Lane):
                 session_id = _session_id(item)
                 if session_id:
                     return session_id
+        if body.get("has_next_page"):
+            raise LaneError(f"{self.name} could not check every earlier session, "
+                            "so nothing was started")
         return None
 
     # -- poll -----------------------------------------------------------------

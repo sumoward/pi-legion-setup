@@ -248,7 +248,8 @@ class Criterion2TimeoutRetry(DevinFixture):
 
     def test_nothing_is_started_when_it_cannot_look_first(self):
         for answer in ((500, {"error": "boom"}, None), (429, {}, None),
-                       (200, ["not", "the", "documented", "shape"], None)):
+                       (200, ["not", "the", "documented", "shape"], None),
+                       (200, {"items": [], "has_next_page": True}, None)):
             with self.subTest(answer=answer):
                 self.behavior = self.behavior_fn(
                     lambda method, path, payload: answer if method == "GET"
@@ -259,6 +260,20 @@ class Criterion2TimeoutRetry(DevinFixture):
 
 
 class KeyStaysHome(DevinFixture):
+    def test_a_badly_saved_key_is_never_repeated(self):
+        self.behavior = self.behavior_fn(self.behavior_default)
+        lane = self.lane(api_key=_KEY + "\r\n")
+        self.assertTrue(lane.health().ok)  # a stray line ending is dropped
+        lane.poll("sess-1")
+        self.assertEqual(self.keys, [f"Bearer {_KEY}"])
+        for bad in (_KEY + "\rx", _KEY + "\u2019", "two words"):
+            with self.subTest(bad=ascii(bad)):
+                lane = self.lane(api_key=bad)
+                said = lane.health().detail + lane.poll("sess-2")[0].summary
+                self.assertFalse(lane.health().ok)
+                self.assertNotIn(bad[:9], said)
+        self.assertEqual(len(self.requests), 1)
+
     def test_a_redirect_is_not_followed_with_the_key(self):
         elsewhere = f"http://127.0.0.1:{self.server.server_port}/v3/organizations/{_ORG}/stolen"
         self.behavior = self.behavior_fn(

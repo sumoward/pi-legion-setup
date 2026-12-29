@@ -14,16 +14,16 @@ Automatically brings up Brian's entire Pi Legion bench when signing in to Window
 
 ## Install Unattended Boot (One UAC Admin Prompt)
 
-To bring up Ollama, WSL2, the self-healing `tmux` wall (`pi-swarm-wall.service`),
+To bring up the model (Basalt), WSL2, the self-healing `tmux` wall (`pi-swarm-wall.service`),
 the automatic Dell peer link timer (`pi-peer-link.timer`), and Tailscale at
 **power-on before anyone signs in**, run once in an elevated PowerShell window:
 
 ```powershell
 # Default AuthMode=S4U (no Windows password required; one UAC prompt)
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -BackendProfile ollama -RunNow
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -BackendProfile basalt -RunNow
 
 # Optional fallback if S4U hits a Windows 11 WSL2 token restriction (prompts on screen; never logged):
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -AuthMode Password -BackendProfile ollama -RunNow
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\install-autostart.ps1 -Unattended -AuthMode Password -BackendProfile basalt -RunNow
 ```
 
 In WSL, enable `ssh.service` once if you want WSL SSH on port 22 after every WSL restart:
@@ -31,6 +31,9 @@ In WSL, enable `ssh.service` once if you want WSL SSH on port 22 after every WSL
 ```bash
 sudo systemctl enable --now ssh
 ```
+
+This is how the Legion is set up. Windows hides what the boot task started from a normal
+PowerShell, so stopping Basalt or switching to Ollama needs an administrator one.
 
 ## Install Logon-Only (No Admin Needed)
 
@@ -68,9 +71,13 @@ Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest
 
 ## Verify After Reboot — Lenovo Legion (`gaming-1`)
 
-After signing back in to Windows (wait ~20–30 seconds for the 15s logon delay + WSL boot):
+After signing back in to Windows, wait about a minute. On 29 December 2026 Basalt was ready
+29 seconds after the task began and the task finished 4 seconds later:
 
 ```powershell
+# 0. See everything at a glance (Ctrl+C to close)
+wsl.exe -d Ubuntu -e bash -lc "~/pi-swarm.sh watch"
+
 # 1. Check the latest autostart log
 Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
 

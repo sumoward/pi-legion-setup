@@ -65,8 +65,8 @@ setsid ./.venv/Scripts/python.exe server.py --cpu > /tmp/whisper-cpu.log 2>&1 < 
 Note: WSL environment variables do not reach Windows executables
 without `WSLENV` — without it the service starts on CUDA :8765.
 
-The voice page tries :8765 (GPU) first, then :8766 (CPU), and shows
-which one answered. If neither is up it says so plainly and Win+H
+The voice page asks both :8765 (GPU) and :8766 (CPU), uses the first that
+is up, and shows which one answered. If neither is up it says so plainly and Win+H
 into the transcript box still works.
 
 ## Feedback states (2026-12-22)

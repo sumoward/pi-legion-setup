@@ -1,5 +1,10 @@
 # Local Whisper Dictation (`127.0.0.1:8765`) + Hold-to-Talk
 
+> **On the Legion today** Basalt fills the graphics card, so Whisper runs on the processor at
+> `127.0.0.1:8766`. The hotkey works the same; short clips take about 5 to 9 seconds. The
+> speeds, memory figures and `:8765` commands below are for GPU Whisper, which only runs when
+> Ollama is the model server.
+
 Pi Legion includes a **100% local, zero-cloud, CUDA-accelerated Whisper service** (`faster-whisper large-v3-turbo`) paired with a **Windows hold-to-talk hotkey** (`Right Ctrl` or `F13`, `Esc` to cancel) that works across **Pi Swarm Voice**, **Windows Terminal (`tmux`)**, **editors**, **browsers/Gmail**, and **Muse** — and is directly reachable from **WSL2 Ubuntu** over mirrored localhost networking.
 
 ---

@@ -19,7 +19,7 @@ Two kinds of option are distinguished honestly:
 
 ## Order
 
-1. `basalt` — local free default, `basalt/qwen4`, Whisper off while serving.
+1. `basalt` — local free default, `basalt/qwen4`, GPU Whisper off while serving.
 2. `ollama` — local free rollback, `ollama/qwen3.5:9b` (27B heavy alternative).
 3. `opencode-free` — DeepSeek V4.1 Flash Free default; Hy4 Flash Free
    alternative; Big Pickle may train, avoid private code.
@@ -59,3 +59,5 @@ models need no account; the Console account is optional.
 options first and stop before spend. Existing Pi fallback chains in
 `config/model-fallback.json` remain the in-Pi mechanism; this registry is the
 cross-agent selection layer above them.
+
+Nothing dispatches from this list yet. See the [agent failover plan](AGENT-FAILOVER-PLAN.md).

@@ -3,9 +3,9 @@ Brian Ward - Legion Pro 7 (Windows 11 + WSL2 Ubuntu 'sumow', host 'gaming')
 No secrets in this file. All commands are exact copy-paste.
 
 ========================================================================
-1. AUTOSTART ARCHITECTURE (NO ADMIN REQUIRED)
+1. AUTOSTART ARCHITECTURE
 ========================================================================
-- Scheduled Task: PiLegionAutostart (triggers at Windows logon + 15s delay)
+- Scheduled Task: PiLegionAutostart (runs at boot and at Windows sign-in)
 - Script: C:\Users\sumow\PycharmProjects\pi-legion-setup\scripts\legion-autostart.ps1
 - Logs:   C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
 - What it starts/verifies idempotently (zero duplicate panes or windows):
@@ -22,14 +22,17 @@ No secrets in this file. All commands are exact copy-paste.
 ========================================================================
 2. REBOOT TEST CHECKLIST (RUN AFTER REBOOTING WINDOWS)
 ========================================================================
-Wait ~30 seconds after logging into Windows, then run in PowerShell:
+Wait about a minute after signing in to Windows, then run in PowerShell:
+
+--- PowerShell (See everything at a glance; Ctrl+C to close) ---
+wsl -d Ubuntu -e bash -lc "~/pi-swarm.sh watch"
 
 --- PowerShell (Verify autostart ran and passed) ---
 Get-ScheduledTask -TaskName PiLegionAutostart | Select-Object TaskName, State
 Get-Content C:\Users\sumow\PycharmProjects\pi-legion-setup\logs\autostart-latest.log
 
 --- PowerShell (Verify the configured backend, not both) ---
-# Default Basalt:
+# Default Basalt (expect model qwen4 and loaded True):
 Invoke-RestMethod http://127.0.0.1:8080/health
 # Only for the explicit Ollama rollback profile:
 Invoke-RestMethod http://127.0.0.1:11434/api/ps | ConvertTo-Json -Depth 4

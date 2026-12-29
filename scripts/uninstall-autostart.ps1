@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Cleanly removes Pi Legion autostart (Scheduled Task and/or Startup folder shortcut).

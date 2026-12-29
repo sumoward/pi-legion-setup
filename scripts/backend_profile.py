@@ -266,6 +266,22 @@ def windows_argv(line):
         free(result)
 
 
+def basalt_children(processes, roots):
+    """Python processes below basalt.exe, parents first: one of them holds the port."""
+    by_pid = {item["ProcessId"]: item for item in processes}
+    children = []
+    level = set(roots)
+    seen = set(level)
+    while level:
+        # Windows reuses PIDs, so a parent must be older than its child.
+        level = {pid for pid, item in by_pid.items()
+                 if pid not in seen and item.get("ParentProcessId") in level and item.get("Created")
+                 and 0 < (by_pid[item["ParentProcessId"]].get("Created") or 0) <= item["Created"]}
+        seen |= level
+        children += sorted(pid for pid in level if by_pid[pid]["Name"].lower() == "python.exe")
+    return children
+
+
 class Windows:
     http = staticmethod(request)
     wait = staticmethod(wait_for)
@@ -304,7 +320,8 @@ class Windows:
     def scan(self, check_listeners=True):
         data = json.loads(command(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "$ErrorActionPreference='Stop'; "
-            "$p=@(Get-CimInstance Win32_Process | Select-Object Name,ProcessId,ExecutablePath,CommandLine); "
+            "$p=@(Get-CimInstance Win32_Process | Select-Object Name,ProcessId,ParentProcessId,ExecutablePath,"
+            "CommandLine,@{n='Created';e={$_.CreationDate.Ticks}}); "
             "$l=@(Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess); "
             "@{processes=$p;listeners=$l} | ConvertTo-Json -Depth 4 -Compress"]))
         found = {name: [] for name in PORTS}
@@ -328,12 +345,15 @@ class Windows:
                 ordered["basalt"].append((0, pid))
             elif self.whisper_scripts and name in {"python.exe", "pythonw.exe"} and item["CommandLine"]:
                 argv = windows_argv(item["CommandLine"])[1:]
+                if "--cpu" in argv:
+                    continue  # CPU Whisper on :8766 uses no VRAM, so it may run beside any engine.
                 for priority, script in enumerate(self.whisper_scripts):
                     if any(Path(arg) == script for arg in argv):
                         ordered["whisper"].append((priority, pid))
                         break
         for engine, procs in ordered.items():
             found[engine] = [pid for _, pid in sorted(procs)]
+        found["basalt"] += basalt_children(data["processes"], found["basalt"])
         names = {item["ProcessId"]: item["Name"] for item in data["processes"]}
         for listener in data["listeners"] if check_listeners else ():
             for engine, port in PORTS.items():
@@ -368,6 +388,15 @@ class Windows:
         def pids():
             return (self.scan(check_listeners=False)[0] if engine == "strata" else self.snapshot())[engine]
 
+        if engine == "basalt":
+            # Stop the whole tree at once: a child left without basalt.exe is an unrecognized listener.
+            # The caller waits for the processes to go, which also catches a failed taskkill.
+            running = pids()
+            if running:
+                before_change()
+                subprocess.run(["taskkill.exe", "/F", "/T", *(arg for pid in running for arg in ("/PID", str(pid)))],
+                               capture_output=True, timeout=30)
+            return
         for pid in pids():
             if pid not in pids():
                 continue
@@ -380,14 +409,14 @@ class Windows:
     def start(self, engine, before_change):
         if engine == "whisper":
             before_change()
-            os.startfile(self.launcher)
+            os.startfile(self.launcher, arguments="gpu")  # Without it the launcher exits, as at sign-in.
             return
         env = os.environ.copy()
         if engine == "basalt":
-            argv = [str(self.basalt), "serve", str(self.model), "--host", "127.0.0.1",
-                    "--port", "8080", "--kv", "nvfp4", "--max-context", "131072",
-                    "--drafter", "mtp", "--ple-io", "direct"]
+            # The config names the model "qwen4"; without it Basalt reports the file name.
             cwd = self.basalt.parents[1]
+            argv = [str(self.basalt), "serve", "--config", str(cwd / "basalt_config.json"),
+                    "--drafter", "mtp", "--ple-io", "direct"]
         else:
             argv = [str(self.ollama), "serve"]
             cwd = self.ollama.parent

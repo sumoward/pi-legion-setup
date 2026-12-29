@@ -170,6 +170,22 @@ await test("Whisper POST is binary FormData with exact fields", async () => {
   await assert.rejects(processTranscriptForOutput(audioPath, result, new OutputFormatter(), audioPath), /ENOTDIR/);
 });
 
+await test("Whisper falls back to the CPU copy when the GPU one is unreachable, but not on timeout", async () => {
+  const ports: string[] = [];
+  let failure: Error = new TypeError("fetch failed");
+  const fetchFn = (async (url: any) => {
+    ports.push(new URL(String(url)).port);
+    if (ports.length === 1) throw failure;
+    return new Response(JSON.stringify({ text: "from cpu" }), { status: 200 });
+  }) as typeof fetch;
+  assert.equal((await new WhisperProcessor({ fetchFn }).processFile(audioPath)).text, "from cpu");
+  assert.deepEqual(ports, ["8765", "8766"]);
+  ports.length = 0;
+  failure = new DOMException("timed out", "TimeoutError");
+  await assert.rejects(new WhisperProcessor({ fetchFn }).processFile(audioPath), /8765.*timed out/);
+  assert.deepEqual(ports, ["8765"]);
+});
+
 await test("Whisper uses the configured model and refuses an endpoint redirect", async () => {
   const requests: string[] = [];
   const server = createServer((request, response) => {

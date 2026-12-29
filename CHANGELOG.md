@@ -10,6 +10,8 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- Queue jobs can list `files` and `dependsOn`. The supervisor commits a passed
+  job to its own branch, and runs dependent jobs in order on top of that work.
 - `wsl/update-legion.sh`: updates the Legion checkout and job scripts, runs one
   disposable job to prove the role verdicts count, then restarts the queue.
 
@@ -32,6 +34,21 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- Autostart and profile switches start Basalt from `basalt_config.json`. Started
+  from the model file, it reported the file name instead of `qwen4`, so autostart
+  and the agent wall refused it, and it ran one request at a time.
+- `wsl/update-legion.sh` installs the Basalt model config and role limits that the
+  wall's agents need. Without the config every agent quit at once.
+- The agent wall waits until Basalt has loaded its model. Started while it was
+  still loading, every agent quit and the wall stayed empty.
+- Whisper runs beside Basalt: profile switches leave the CPU copy on port 8766
+  alone, and the meeting recorder and voice plugin use it when the GPU copy is
+  off. `backend_profile.py` now passes `gpu` to `LegionWhisperService.cmd`, which
+  must exit without it so that GPU Whisper no longer starts at sign-in.
+- Autostart and profile switches accept the Python child of `basalt.exe` that
+  holds port 8080, and stop Basalt as one process tree.
+- `wsl/update-legion.sh` exits 1 and says so when the start-up rehearsal fails,
+  instead of ending with `FINISHED`.
 - A dead job no longer blocks the queue for ever when Herdr does not answer.
 - The dashboards share one redaction list and cover more key formats.
 

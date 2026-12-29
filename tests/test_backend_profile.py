@@ -1,3 +1,7 @@
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -238,3 +242,86 @@ class BackendProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(profile.SwitchError, "whisper: need"):
             profile.switch(io, "basalt")
         self.assertFalse(any(event == "start" or event == "active" for event, *_ in io.events))
+
+
+class BasaltListenerTest(unittest.TestCase):
+    """The process tree seen on the Legion: basalt.exe > python > python (port 8080) > basalt.exe."""
+
+    def setUp(self):
+        self.io = object.__new__(profile.Windows)
+        self.io.basalt = Path("/basalt/bin/basalt.exe")
+        self.io.whisper_scripts = []
+        self.data = {
+            "processes": [self.process(1, 0, "basalt.exe", 100), self.process(2, 1, "python.exe", 101),
+                          self.process(3, 2, "python.exe", 102), self.process(4, 3, "basalt.exe", 103),
+                          self.process(9, 0, "python.exe", 90)],
+            "listeners": [{"LocalPort": 8080, "LocalAddress": "127.0.0.1", "OwningProcess": 3}]}
+        patcher = patch.object(profile, "command", side_effect=lambda _: json.dumps(self.data))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def process(self, pid, parent, name, created):
+        path = str(self.io.basalt) if name == "basalt.exe" else "/python/python.exe"
+        return {"Name": name, "ProcessId": pid, "ParentProcessId": parent, "ExecutablePath": path,
+                "CommandLine": "", "Created": created}
+
+    def refused(self):
+        with self.assertRaisesRegex(profile.SwitchError, "unrecognized listener"):
+            self.io.snapshot()
+
+    def test_accepts_the_python_child_that_holds_the_port(self):
+        self.assertEqual(self.io.snapshot()["basalt"], [1, 4, 2, 3])
+        self.assertTrue(self.io.listening("basalt"))
+
+    def test_refuses_an_unrelated_python(self):
+        self.data["listeners"][0]["OwningProcess"] = 9
+        self.refused()
+
+    def test_refuses_a_child_older_than_its_parent(self):
+        self.data["processes"][1]["Created"] = 50
+        self.data["processes"].pop(3)
+        self.refused()
+
+    def test_refuses_a_child_without_a_start_time(self):
+        self.data["processes"][1]["Created"] = None
+        self.data["processes"].pop(3)
+        self.refused()
+
+    def test_refuses_a_child_listening_beyond_loopback(self):
+        self.data["listeners"][0]["LocalAddress"] = "0.0.0.0"
+        self.refused()
+
+    def test_refuses_a_basalt_from_another_folder(self):
+        self.data["processes"][0]["ExecutablePath"] = "/elsewhere/basalt.exe"
+        with self.assertRaisesRegex(profile.SwitchError, "unrecognized Basalt process"):
+            self.io.snapshot()
+
+    def test_cpu_whisper_is_left_alone_and_gpu_whisper_is_found(self):
+        server = self.io.basalt.parent / "server.py"
+        self.io.whisper_scripts = [server]
+        for pid, extra in ((20, []), (21, ["--cpu"])):
+            self.data["processes"].append(self.process(pid, 0, "pythonw.exe", 90)
+                                          | {"CommandLine": json.dumps(["pythonw.exe", str(server), *extra])})
+        with patch.object(profile, "windows_argv", side_effect=json.loads):
+            self.assertEqual(self.io.snapshot()["whisper"], [20])
+
+    def test_gpu_whisper_is_started_with_the_argument_its_launcher_needs(self):
+        self.io.launcher = Path("/startup/LegionWhisperService.cmd")
+        with patch.object(profile.os, "startfile", create=True) as start:
+            self.io.start("whisper", lambda: None)
+        start.assert_called_once_with(self.io.launcher, arguments="gpu")
+
+    def test_basalt_starts_from_its_config_which_names_the_model(self):
+        self.io.log = Path(self.enterContext(tempfile.TemporaryDirectory())) / "evidence.jsonl"
+        with (patch.object(profile.subprocess, "Popen") as popen,
+              patch.object(profile.subprocess, "CREATE_NO_WINDOW", 0, create=True)):
+            self.io.start("basalt", lambda: None)
+        config = self.io.basalt.parents[1] / "basalt_config.json"
+        self.assertEqual(popen.call_args.args[0][:4], [str(self.io.basalt), "serve", "--config", str(config)])
+
+    def test_stop_ends_the_whole_tree_in_one_command(self):
+        with patch.object(profile.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.io.stop("basalt", lambda: None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], ["taskkill.exe", "/F", "/T", "/PID", "1", "/PID", "4",
+                                                 "/PID", "2", "/PID", "3"])

@@ -46,6 +46,7 @@ flowchart LR
    - Strips all `\r`/`\n` characters before pasting so dictating into `tmux`, Pi Swarm Voice, or chat boxes **never triggers an accidental `Enter` / auto-send**.
 5. **Non-Admin Reboot Autostart:**
    - Two user-scope `.cmd` launchers in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\` (`LegionWhisperService.cmd` -> windowless `pythonw.exe` watchdog, and `LegionWhisperDictation.cmd` -> `AutoHotkey64.exe`) bring both components back automatically ~2–3 seconds after Windows login.
+   - **Since 2026-12-29:** `LegionWhisperService.cmd` exits unless it is passed `gpu`, which only `scripts/backend_profile.py` does when it switches to Ollama. GPU Whisper cannot share the GPU with Basalt. At login `LegionWhisperCpu.cmd` starts the CPU copy on `127.0.0.1:8766` instead (`server.py --cpu`; the flag tells profile switches to leave it running). The hotkey tries `:8765`, then `:8766`.
 
 ---
 

@@ -88,7 +88,10 @@ if [[ -z "$SWARM_SCRIPT" ]]; then
 fi
 
 backend_ready() {
-  curl --noproxy '*' -fsS --max-time 3 "$BACKEND_URL" >/dev/null 2>&1
+  local body
+  body="$(curl --noproxy '*' -fsS --max-time 3 "$BACKEND_URL" 2>/dev/null)" || return 1
+  # Basalt answers /health while it loads. Agents started then are refused and leave an empty wall.
+  [[ "$BACKEND" != basalt ]] || grep -Eq '"loaded": *true' <<<"$body"
 }
 
 wait_for_backend() {

@@ -5,7 +5,8 @@
 #
 # Stops at the first problem and leaves the queue timer off. Never changes Windows tasks or
 # anything on GitHub. Last, it updates the Windows checkout and runs the PiLegionAutostart task once,
-# which starts what a boot would start. --no-test skips the disposable job.
+# which starts what a boot would start. If that fails, the queue stays on and this exits 1.
+# --no-test skips the disposable job.
 set -euo pipefail
 
 repo="${PI_REPO:-$HOME/code/pi-legion-setup}"
@@ -52,7 +53,10 @@ echo "$before -> $(git rev-parse HEAD)"
 step "3. Install the job scripts"
 mkdir -p "$share"
 cp -a "$share" "$share.bak-$(date +%Y%m%d-%H%M%S)"
-for file in wsl/pi_*.py; do install -m 0644 "$file" "$share/${file##*/}"; done
+# The agent wall runs from this copy, which also needs these two files.
+for file in wsl/pi_*.py wsl/pi_role_limits.mjs config/models.basalt.example.json; do
+  install -D -m 0644 "$file" "${share%/wsl}/$file"
+done
 if [[ ! -L "$HOME/pi-swarm.sh" ]] && ! cmp -s wsl/pi-swarm.sh "$HOME/pi-swarm.sh"; then
   [[ ! -f "$HOME/pi-swarm.sh" ]] || cp -a "$HOME/pi-swarm.sh" "$HOME/pi-swarm.sh.bak-$(date +%Y%m%d-%H%M%S)"
   install -m 0755 wsl/pi-swarm.sh "$HOME/pi-swarm.sh"
@@ -120,6 +124,7 @@ fi
 step "7. Restart the queue"
 if [[ $timer = 1 ]]; then systemctl --user start pi-supervisor.timer; echo "Timer on"; else echo "Timer was off before, left off"; fi
 step "8. Windows copy and a start-up rehearsal"
+rehearsed=1
 if ! command -v powershell.exe >/dev/null; then
   echo "Windows is not reachable from here, skipped"
 else
@@ -154,11 +159,19 @@ Start-ScheduledTask PiLegionAutostart -ErrorAction Stop
 do { Start-Sleep 5 } while (((Get-ScheduledTask PiLegionAutostart).State -eq 'Running') -and ((Get-Date) - $started).TotalMinutes -lt 10)
 if ((Get-Item $latest).LastWriteTime -lt $started) { throw 'the start-up rehearsal wrote no log' }
 Get-Content $latest
+$code = (Get-ScheduledTaskInfo PiLegionAutostart).LastTaskResult
+if ($code -ne 0) { throw "the start-up rehearsal failed (task result $code)" }
 PS
 )"
   windows="$(printf '%s' "${windows//@NEWEST@/"$newest"}" | iconv -t UTF-16LE | base64 -w0)"
-  (cd /mnt/c && powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$windows" </dev/null 2>/dev/null) \
-    | tr -d '\r' || echo "WARN: the Windows step failed. The queue is not affected."
+  (cd /mnt/c 2>/dev/null || cd /; powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand "$windows" </dev/null 2>/dev/null) \
+    | tr -d '\r' || rehearsed=0
+fi
+
+if [[ $rehearsed = 0 ]]; then
+  printf '\nUPDATED to %s, but the Windows step FAILED (see step 8). The queue is not affected. Log: %s\n' \
+    "$(git rev-parse --short HEAD)" "$log"
+  exit 1
 fi
 
 printf '\nFINISHED at %s. Log: %s\n' "$(git rev-parse --short HEAD)" "$log"

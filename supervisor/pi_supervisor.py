@@ -17,7 +17,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from supervisor import work_trail
+from supervisor import job_git, work_trail
 from supervisor.herdr_runner import (JOB_ROLES, VERDICT_ROLES, HerdrClient, HerdrUnavailableError,
                                      HerdrUnreachableError, agent_label, parse_verdict, role_prompt)
 from wsl.pi_handoff import TaskState, complete, handoff
@@ -132,7 +132,23 @@ def submission_payload(task):
     return {k: v for k, v in task.items() if not k.startswith("_") and k not in {"result", "attempts", "cancel"}}
 
 
+def depends_on(task):
+    depends = task.get("dependsOn")
+    return [key for key in map(task_id, depends) if key] if isinstance(depends, list) else []
+
+
+def validate_links(task):
+    if "files" in task:
+        job_git.validate_files(task["files"])
+    depends = task.get("dependsOn", [])
+    if not isinstance(depends, list) or not all(task_id(key) for key in depends):
+        raise ValueError("dependsOn must be an array of task IDs")
+    if task_id(task.get("id")) in map(task_id, depends):
+        raise ValueError("a job cannot depend on itself")
+
+
 def validate_pending_metadata(task):
+    validate_links(task)
     attempts = task.get("attempts", [])
     if not isinstance(attempts, list) or any(
             not isinstance(row, dict) or not isinstance(row.get("reason"), str) for row in attempts):
@@ -374,6 +390,7 @@ class Queue:
         errors = plan_gate_errors(task.get("plan"))
         if errors:
             raise ValueError(gate_message(errors))
+        validate_links(task)
         task = submission_payload(task)
         with self.locked():
             if any(next(self.matching_paths(state, key), None) for state in STATES[:6]):
@@ -589,6 +606,64 @@ class Queue:
                 stale_lease.unlink(missing_ok=True)
         return count
 
+    def waits_for_itself(self, task):
+        waiting = {}
+        for path in (self.root / "queued").glob("*.json"):
+            try:
+                queued = read(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(queued, dict):
+                waiting.setdefault(task_id(queued.get("id")), []).extend(depends_on(queued))
+        start, seen, todo = task_id(task.get("id")), set(), depends_on(task)
+        while todo:
+            key = todo.pop()
+            if key == start:
+                return True
+            if key not in seen:
+                seen.add(key)
+                todo += waiting.get(key, [])
+        return False
+
+    def dependency_commits(self, task):
+        """({job: commit}, None) when all are done, else (None, why it must be held or None to wait)."""
+        commits = {}
+        waiting = False
+        if self.waits_for_itself(task):
+            return None, "its dependencies form a loop"
+        for key in depends_on(task):
+            state, path = next(((state, path) for state in STATES[:6]
+                                for path in self.matching_paths(state, key)), (None, None))
+            result = read(path).get("result") if path else None
+            result = result if isinstance(result, dict) else {}
+            if state == "queued" and str(result.get("reason")).startswith("dependency_"):
+                return None, f"{key} is held"
+            if state in {"queued", "claimed"}:
+                waiting = True
+                continue
+            commit = result.get("commit") if state == "done" else None
+            if not isinstance(commit, str) or not commit:
+                return None, f"{key} is {state or 'not in the queue'}" + (" without a commit" if state == "done" else "")
+            commits[key] = commit
+        return (None, None) if waiting else (commits, None)
+
+    def dependencies_ready(self, path, task, key):
+        if not task.get("dependsOn"):
+            return True
+        commits, blocked = self.dependency_commits(task)
+        previous = task.get("result", {})
+        if blocked and previous.get("detail") != blocked:
+            self.finish(path, task, "held", "dependency_blocked", blocked)
+        if commits is None:
+            return False
+        if previous.get("reason") != "dependency_conflict":
+            return True
+        # Stay held until someone has resolved the merge on the job's own branch.
+        try:
+            return job_git.contains(Path(task["repo"]).expanduser(), f"pi/{key}", commits.values())
+        except (OSError, KeyError, TypeError):
+            return False
+
     def claim(self, seen):
         earliest = None
         pending = {}
@@ -644,6 +719,8 @@ class Queue:
             due = task.get("_notBefore", 0)
             if due > time.time():
                 earliest = due if earliest is None else min(earliest, due)
+                continue
+            if not self.dependencies_ready(path, task, key):
                 continue
             token = uuid.uuid4().hex
             lock = open_lock(self.lease_file(token))
@@ -902,6 +979,28 @@ class Queue:
             return "failed", "worktree_error", "could not prepare worktree; see log", rc
         worktree = data.splitlines()[-1]
         evidence.update(worktree=worktree, branch=f"pi/{key}")
+        if task.get("files") or task.get("dependsOn"):
+            try:
+                job_git.require_job_branch(worktree, f"pi/{key}")
+            except OSError as exc:
+                log.write(f"{exc!a}\n".encode())
+                return "failed", "worktree_error", f"the worktree cannot be committed: {exc!a}"[:300], 1
+        if task.get("dependsOn"):
+            with self.locked():
+                commits, blocked = self.dependency_commits(task)
+            if commits is None:
+                return "held", "dependency_blocked", blocked or "a dependency is no longer done", HELD
+            for dependency, commit in commits.items():
+                step = work_trail.ran(evidence, f"git merge {commit} ({dependency})")
+                try:
+                    job_git.merge_dependency(worktree, f"pi/{key}", dependency, commit)
+                except OSError as exc:
+                    step["exit"] = 1
+                    log.write(f"{exc}\n".encode())
+                    return ("held", "dependency_conflict",
+                            f"could not merge {dependency}; merge {commit} into pi/{key} by hand, or cancel", HELD)
+                step["exit"] = 0
+            evidence["dependencies"] = commits
         self.save_evidence(key, token, evidence)
         criteria = task.get("acceptanceCriteria") or []
         if not isinstance(criteria, list):
@@ -910,9 +1009,15 @@ class Queue:
         prompt = f"Task ID: {key}\nInstructions: {body}\n"
         prompt += "".join(f"- {item}\n" for item in criteria)
         prompt += format_plan(task.get("plan"))
+        files = task.get("files")
+        if task.get("dependsOn"):
+            prompt += f"Already merged into this branch: {', '.join(evidence['dependencies'])}.\n"
+        if files:
+            prompt += f"Change only these files: {', '.join(files)}.\n"
         prompt += ("Work only in /workspace and run relevant tests. Never push, merge, publish or access "
                    "secrets. Git history is read-only here, so nobody in this job can commit: leave changes "
-                   "in the worktree for the operator to commit and review, and never fail the work only "
+                   f"in the worktree for the {'supervisor' if files else 'operator'} to commit"
+                   f"{' once the checks pass' if files else ' and review'}, and never fail the work only "
                    "because it is uncommitted. Report changes and test receipts.\n")
         args = runner + ["--headless"]
         verify = task.get("verifyArgv")
@@ -933,6 +1038,7 @@ class Queue:
         evidence.update(provider=profile, model=local_target(profile)[1],
                         costBasis="loopback-relay" if own_runner else "custom-runner-unverified")
         deadline = time.monotonic() + timeout
+        unstaged = None
         try:
             rc = self.run_herdr(runner, key, token, fd, log, worktree, deadline, profile, prompt, evidence)
         except HerdrUnavailableError as exc:
@@ -958,6 +1064,8 @@ class Queue:
                 if remaining <= 0:
                     rc = 124
                 else:
+                    if files:  # the check runs after the judge, so fix what was judged first
+                        unstaged = self.stage_work(key, worktree, files, log)
                     step = work_trail.ran(evidence, f"pi_local.py {profile} --test-only {json.dumps(verify)}")
                     rc = step["exit"] = self.run_child(runner + ["--test-only", json.dumps(verify)], key,
                                                        token, fd, log, cwd=worktree, timeout=remaining)
@@ -972,6 +1080,8 @@ class Queue:
         if rc == 0:
             verdicts = evidence.get("roleVerdicts")
             if isinstance(verdicts, dict) and all(verdicts.get(role) == "pass" for role in VERDICT_ROLES):
+                if files:
+                    return unstaged or self.commit_work(task, key, worktree, log, evidence)
                 return "done", "success", "tester and judge passed", 0
             return NEEDS_REVIEW, "not_reviewed", "built without a tester or judge; review the worktree before use", 0
         if rc == VERDICT_FAILED and evidence.get("executionMode") == "herdr":
@@ -1018,6 +1128,44 @@ class Queue:
             return "failed", "transient_transport", "retry cap reached or work not marked idempotent; lead review required", rc
         work_trail.decided(evidence, "lead review", "replaying the job", "side effects are unknown")
         return "failed", "ambiguous_side_effect", f"runner exit {rc}; lead review required; see log", rc
+
+    def stage_work(self, key, worktree, files, log):
+        """Stage the judged files; returns a needs_review outcome when they are not exactly what was asked."""
+        try:
+            changed = job_git.changes(worktree, files)
+            extra = sorted(set(changed) - set(files))
+            if extra:
+                return self.unexpected("changed files the job does not list", extra, log)
+            if not changed:
+                return NEEDS_REVIEW, "no_changes", "checks passed but the job changed nothing", 0
+            job_git.stage(worktree, f"pi/{key}", list(changed))
+        except (OSError, ValueError) as exc:
+            log.write(f"{exc!a}\n".encode())
+            return NEEDS_REVIEW, "commit_failed", "checks passed but the work could not be staged; see log", 0
+        return None
+
+    @staticmethod
+    def unexpected(what, names, log):
+        log.write(f"{what}: {names!a}\n".encode())
+        return NEEDS_REVIEW, "unexpected_files", f"{what}: {', '.join(map(ascii, names))[:300]}", 0
+
+    def commit_work(self, task, key, worktree, log, evidence):
+        """Commit a passed job to its own branch; anything unexpected waits for a person."""
+        if evidence["verification"] != "passed":
+            return NEEDS_REVIEW, "not_committed", "no verifyArgv passed, so the work was not committed", 0
+        try:
+            changed = job_git.changes(worktree, task["files"])
+            late = sorted(name for name, differs in changed.items() if differs)
+            if late:
+                return self.unexpected("the check changed files after the judge", late, log)
+            title = " ".join(str(task.get("title") or key).replace("\0", " ").split())
+            step = work_trail.ran(evidence, f"git commit ({len(changed)} files on pi/{key})")
+            evidence["commit"] = job_git.commit_staged(worktree, f"pi/{key}", f"{title}\n\nSwarm-Job: {key}")
+            step["exit"] = 0
+        except (OSError, ValueError) as exc:
+            log.write(f"{exc!a}\n".encode())
+            return NEEDS_REVIEW, "commit_failed", "checks passed but the commit failed; see log", 0
+        return "done", "success", "tester and judge passed; work committed", 0
 
     def worker(self, key, token, fd):
         with self.locked():

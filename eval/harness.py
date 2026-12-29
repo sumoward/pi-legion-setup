@@ -397,6 +397,10 @@ def grade(spec: dict, root: Path, before: dict[str, str],
                      "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(root)})
             ok = exit_code == 0 and not timed_out
             detail = f"{' '.join(spec['argv'])} exit={exit_code}"
+            if spec.get("prints") and spec["prints"] not in stdout:
+                # Agent code can end the check early with exit 0.
+                ok = False
+                detail += " (did not reach its end)"
             detail += (" [bwrap sandbox: no host fs/net]"
                        if sandboxed else
                        " [host grading: bwrap unavailable]")

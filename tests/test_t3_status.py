@@ -399,6 +399,9 @@ class T(unittest.TestCase):
         long['timeoutSec'] = str(6 * 3600)   # the supervisor takes text too
         out = self.build(queue_files=[('claimed/long.json', long)])
         self.assertEqual(out['summary']['stale'], 0)
+        long['timeoutSec'] = 10 ** 400   # nonsense must not break the page
+        out = self.build(queue_files=[('claimed/long.json', long)])
+        self.assertEqual(out['summary']['stale'], 1)
 
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',

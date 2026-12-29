@@ -8,8 +8,8 @@ Meeting + batch transcription against the local Whisper service. No cloud, no au
    binary `FormData` to `http://127.0.0.1:8765/v1/audio/transcriptions` with
    `model=large-v3` (override with `MEETING_WHISPER_MODEL`), `response_format=verbose_json`,
    and `timestamp_granularities[]=word`. If you set `WHISPER_URL`, use a trusted local
-   endpoint. If nothing answers on the default address, the CPU copy on `:8766` is tried.
-   Redirects, other connection failures, and HTTP errors are rejected.
+   endpoint. If the request to the default address fails, the CPU copy on `:8766` is tried.
+   Timeouts and HTTP errors are rejected. So are redirects and connection failures on an address you set.
 2. `OutputFormatter` produces Markdown, plain text, and proper SRT
    (`HH:MM:SS,mmm --> HH:MM:SS,mmm` cues, no WEBVTT header) from the word timestamps.
 3. `BatchProcessor` scans watch folders and filters by audio extension. When enabled,

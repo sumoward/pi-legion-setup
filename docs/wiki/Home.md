@@ -2,9 +2,11 @@
 
 Welcome to the operational wiki for **Pi Legion Setup**, a Windows 11 + WSL2 multi-agent coding swarm with isolated worktrees, human-only merges and the bundled **Pi Swarm Voice** MCP App.
 
-Muse's 2026-12-20 evidence confirms a real Pi pane task on **Basalt** in **Herdr**; Ollama and tmux were retained for rollback. That is a dated observation, not a current health check. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] for what's merged, what's been exercised on the Legion, and what still needs a live run.
+**New here? Start with [[Using Pi Swarm|Using-Pi-Swarm]].**
 
-The walkthrough below describes the merged structured job path. It checks the resident Basalt or Ollama profile, runs headless stages in WSL, and leaves the interactive wall alone. The structured workflow and the Whisper launcher validation are mock-tested only.
+On 29 December 2026 the Legion rebooted and brought everything back by itself: Basalt, CPU Whisper, the queue and the agent wall. Queue jobs then ran from start to finish at $0. That is a dated result, not a current health check. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] for what's merged, what's been exercised on the Legion, and what still needs a live run.
+
+The walkthrough below describes the merged structured job path. It checks the resident Basalt or Ollama profile, runs headless stages in WSL, and leaves the interactive wall alone. The structured workflow has only been tested with stand-ins. The queue is a separate path and has run live.
 
 ## Structured Local Job Architecture
 
@@ -27,6 +29,7 @@ flowchart LR
 
 ## Wiki Pages
 
+- **[[Using Pi Swarm|Using-Pi-Swarm]]** — What it is, what it is for, and how to use it, with pictures.
 - **[[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]** — Merged changes and dated live-versus-mocked evidence, including structured handoffs and launcher validation.
 - **[[Architecture & State Schema|Architecture-and-State-Schema]]** — Structured v3 state and receipts, legacy v2 example, pane tags, and cost ledger.
 - **[[End-to-End Walkthrough|End-to-End-Walkthrough]]** — Local plan, build, frozen candidate, review and tests, then human approval.

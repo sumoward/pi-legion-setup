@@ -1,6 +1,7 @@
 ### Pi Legion Wiki
 
 - **[[Home]]**
+- **[[Using Pi Swarm|Using-Pi-Swarm]]**
 - **[[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]**
 - **[[Architecture & State Schema|Architecture-and-State-Schema]]**
 - **[[End-to-End Walkthrough|End-to-End-Walkthrough]]**
@@ -15,10 +16,11 @@
 ---
 
 ### Quick Links
+- [Agent Failover Plan (Proposal)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AGENT-FAILOVER-PLAN.md)
 - [Repository README](https://github.com/sumoward/pi-legion-setup#readme)
 - [Bundled Pi Swarm Voice Plugin](https://github.com/sumoward/pi-legion-setup/tree/main/plugins/pi-swarm-voice)
 - [AI Lessons Learned (Full)](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AI-LESSONS-LEARNED.md)
-- [Handover & Merge Guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/PI-SWARM-HANDOVER.txt)
+- [Handover](https://github.com/sumoward/pi-legion-setup/blob/main/docs/PI-SWARM-HANDOVER.txt)
 - [Reboot Recovery Checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/REBOOT-RECOVERY-CHECKLIST.txt)
 - [Safety Extensions Policy](https://github.com/sumoward/pi-legion-setup/blob/main/SAFETY-EXTENSIONS.md)
 - [Domain Model](https://github.com/sumoward/pi-legion-setup/blob/main/docs/DOMAIN-MODEL.md)

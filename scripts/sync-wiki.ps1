@@ -65,7 +65,8 @@ try {
 
     $srcNames = @($srcPages | ForEach-Object { $_.Name })
     foreach ($p in $srcPages) {
-        $text = [System.IO.File]::ReadAllText($p.FullName)
+        # Pictures live in docs/assets, outside the wiki, so point the wiki at the copies on main.
+        $text = [System.IO.File]::ReadAllText($p.FullName).Replace('](../assets/', '](https://raw.githubusercontent.com/sumoward/pi-legion-setup/main/docs/assets/')
         Write-Utf8NoBom -Path (Join-Path $tempDir $p.Name) -Content $text -ForceLF
     }
 

@@ -2,6 +2,8 @@
 
 The commands below operate the stock tmux swarm. On 2026-12-20 Muse recorded Herdr as the Legion default with tmux retained for rollback; see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] and the [Herdr launcher guide](https://github.com/sumoward/pi-legion-setup/blob/main/README.herdr.md).
 
+To see what is running, use `~/pi-swarm.sh watch` or <http://127.0.0.1:8790/live>. For everyday use, start with [[Using Pi Swarm|Using-Pi-Swarm]].
+
 ## 1. Interactive `tmux` Wall (`pi:wall`) & Structured Jobs
 
 By default the wall has a lead, three workers, and a plain shell; `ops` is a separate window. Start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Every pane is tagged with a stable tmux user option `@pi_role` (`lead`, `worker1`, `worker2`, `worker3`, `shell`, `ops`) so title rewrites or swapped pane indices do not break routing.

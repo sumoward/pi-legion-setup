@@ -346,10 +346,12 @@ def screen(queue, logs, width=100, height=40):
     for heading, active in (("ACTIVE", True), ("FINISHED", False)):
         group = [j for j in data["jobs"] if (j["state"] in {"running", "queued"}) is active]
         lines += ["", heading] + (["  none"] if not group else [])
-        for job in group:
+        for job in group[:6]:
             lines.append(f"  {job['state']:<13}{_when(job):<32}{job['id']}")
             if job["step"]:
                 lines.append(f"  {'':<13}{job['step']}")
+        if len(group) > 6:
+            lines.append(f"  and {len(group) - 6} more")
     job = next((j for j in data["jobs"] if j["state"] == "running"), None)
     if job:
         output = read_job_output(job["id"], queue, logs) or {}

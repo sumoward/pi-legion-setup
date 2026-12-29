@@ -1,8 +1,10 @@
 # Autostart & Rollback
 
-This is the repository's Windows logon path for the tmux wall, not a Herdr launcher. The efficiency changes below are mock-tested only; see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] for dated host evidence.
+This is the repository's Windows logon path for the tmux wall, not a Herdr launcher. A real reboot passed on 29 December 2026; see [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]]. Switching between Basalt and Ollama has not been proven live.
 
-## 1. Non-Admin Windows Logon Autostart
+## 1. Windows Autostart
+
+The Legion itself uses the boot version, installed once with `-Unattended -BackendProfile basalt` from an administrator PowerShell. It starts before sign-in. Stopping Basalt or switching engines then also needs an administrator PowerShell. The rest of this section describes the version that needs no administrator.
 
 Automatically brings up the entire Pi Legion stack on Windows sign-in — idempotent, logged, and requiring **no Administrator privileges**.
 
@@ -58,4 +60,4 @@ Before an upgrade, record the expected Windows/WSL revision and installed artifa
 
 Follow the [Legion acceptance checklist](https://github.com/sumoward/pi-legion-setup/blob/main/docs/LEGION-HARDENING-RUNBOOK.md): rehearse restore into disposable homes, check a fresh clone, change one component, re-run the same benchmark, then exercise rollback and reboot. Verify the intended backend's health before dispatching work. Restore behavior is fixture-tested; Muse's 2026-12-20 report records no live rehearsal.
 
-PR #12 adds pre-change backups to Windows backend switching and to Windows/WSL setup before config writes. A failed switch backup stops the change. See the [autostart guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AUTOSTART.md) and [backend runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md); new backup and startup behavior has not been verified on the Legion.
+PR #12 adds pre-change backups to Windows backend switching and to Windows/WSL setup before config writes. A failed switch backup stops the change. See the [autostart guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/AUTOSTART.md) and [backend runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md); startup was verified on 29 December 2026, but backup and restore were not.

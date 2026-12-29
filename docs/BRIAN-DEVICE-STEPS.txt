@@ -3,7 +3,8 @@ Prompt 6 — Brian's device steps (Omarchy + Android Whisper)
 Status honesty: the Legion proxy is verified by automated tests
 (token auth, loopback/Tailscale-only bind and clients, forwarding).
 Dictation on the Omarchy Dell and on your S24 Ultra has NOT been
-verified yet — that needs you, on the devices. Nothing below is
+verified yet — that needs you, on the devices. On 29 December 2026 the
+proxy passed real speech to CPU Whisper on the Legion itself. Nothing below is
 claimed as done. No cloud transcription is used anywhere.
 Whisper = speech-to-text. qwen/Ollama = LLM, not used for dictation.
 
@@ -19,13 +20,17 @@ Then start the proxy bound to the Legion's Tailscale address
 
   cd ~/code/pi-legion-setup
   WHISPER_AUTH_TOKEN=<paste-token> WHISPER_PROXY_HOST=<legion-tailscale-ip> \
+    WHISPER_PROXY_PORT=8767 UPSTREAM_URL=http://127.0.0.1:8766 \
     bash config/services/run-all.sh
+
+Those two settings are needed while Basalt runs: Whisper is then on the
+processor at port 8766, so the proxy uses 8767.
 
 Check from another Tailscale device (token required; without the
 header you should get 401):
 
   curl -H "Authorization: Bearer <paste-token>" \
-    http://<legion-tailscale-ip>:8766/health
+    http://<legion-tailscale-ip>:8767/health
 
 2. OMARCHY DELL: dictate via the Legion
 ---------------------------------------
@@ -33,7 +38,7 @@ Option A (simplest, verify first): record a short WAV and POST it:
 
   curl -H "Authorization: Bearer <paste-token>" \
     -F file=@test.wav -F model=whisper-1 \
-    http://<legion-tailscale-ip>:8766/v1/audio/transcriptions
+    http://<legion-tailscale-ip>:8767/v1/audio/transcriptions
 
 Option B: point Voxtype/hyprwhspr at that same endpoint with the
 same Bearer token (config/hyprwhspr/voxtype.toml in this repo),

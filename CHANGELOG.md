@@ -37,6 +37,7 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- `scripts/uninstall-autostart.ps1` runs in Windows PowerShell 5.1 again. It failed to parse.
 - The voice page no longer hangs for minutes when GPU Whisper is off.
 - Switching a Basalt that the boot task started now says it needs an administrator PowerShell.
 - Autostart and profile switches start Basalt from `basalt_config.json`. Started

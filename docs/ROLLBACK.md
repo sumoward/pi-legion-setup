@@ -1,7 +1,7 @@
 # Rollback Guide
 
 For an upgrade rollback, first use the [configuration restore and backend
-recovery runbook](LEGION-HARDENING-RUNBOOK.md#4-rollback-and-reboot).
+recovery runbook](LEGION-HARDENING-RUNBOOK.md#4-roll-back-and-reboot).
 The commands below are component **removal** instructions, not an upgrade
 rollback. Do not kill the fallback tmux session on the Legion.
 

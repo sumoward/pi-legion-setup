@@ -89,7 +89,7 @@ file, so the agents would have quit anyway.
 
 None of my tests had caught any of this, because each one checked a part
 on its own. What failed was the order things happen in on a cold machine
-at one in the morning.
+in the middle of the night.
 
 I worked through it with Claude Code: it traced the faults, wrote the
 fixes and ran the checks, and I decided what merged. After the third fix

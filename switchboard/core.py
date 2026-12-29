@@ -63,7 +63,13 @@ API decisions (the contract leaves these open; later jobs rely on them):
   works while connected without hanging up, and focus is untouched.
 - An ``approval`` route only shows a card
   (``Out(kind="card", data={"approval": ref})``); it executes
-  nothing, approves nothing and touches no lane.
+  nothing, approves nothing and touches no lane. With an
+  ``approvals`` store (``approvals.ApprovalStore``, SB-20) the card
+  carries the action, target, expiry and state as data, voice
+  "reject" / "hold" phrases decide through the store (recorded with
+  the voice device), and every accept attempt is refused: only a tap
+  on the card may accept (see ``approvals.py``). A lane report that
+  says "approved" is words: it is stored and spoken, never a decision.
 - Text coming back from a lane is data: it is spoken (through
   ``speaker.speakable``) and stored, never routed as a command.
 """
@@ -203,8 +209,10 @@ def _spoken_name(lane_id, lane=None):
 class Switchboard:
     """Route utterances to lanes, keeping the ledger as the record."""
 
-    def __init__(self, ledger, lanes, clock=None, *, dispatch_delay=DISPATCH_DELAY):
+    def __init__(self, ledger, lanes, clock=None, *, dispatch_delay=DISPATCH_DELAY,
+                 approvals=None):
         self.ledger = ledger
+        self.approvals = approvals  # optional approvals.ApprovalStore (SB-20)
         if hasattr(lanes, "items"):
             self.lanes = dict(lanes)
         else:
@@ -355,6 +363,9 @@ class Switchboard:
             sent = [self._send(task_id) for task_id in self._pending_batch(state)]
             return [out for out in sent if out is not None] or [
                 self._say(state, "Sent.")]
+        decision = self._approval_phrase(words)
+        if decision is not None:
+            return decision(state)
         if not words:
             return [self._say(state, "I didn't catch that. Who is it for?")]
 
@@ -408,12 +419,7 @@ class Switchboard:
                     Out("state", "hang_up", data={"call": "idle"})]
         if kind == "approval":
             # Show the card only. Voice executes and approves nothing.
-            return [
-                self._say(state, f"Approval {route.ref} needs a tap on its "
-                                 "card. I have not approved anything."),
-                Out("card", f"Approval {route.ref}",
-                    data={"approval": route.ref}),
-            ]
+            return self._show_approval(state, route.ref)
         if kind == "connect":
             return self._connect(state, route)
         if kind == "talk":
@@ -421,6 +427,74 @@ class Switchboard:
         if kind == "ask_all":
             return self._ask_all(session_key, state, route.text)
         return [self._say(state, "That is not available yet.")]
+
+    # -- approvals (SB-20): voice decides nothing except reject/hold ----
+
+    _APPROVAL_REJECT = re.compile(
+        r"^(?:reject|refuse|decline|deny) (?:approval |card )?#?(\d+)$")
+    _APPROVAL_HOLD = re.compile(r"^(?:hold|defer) (?:approval |card )?#?(\d+)$")
+    # "approve N" is the router's card-showing phrase and is never
+    # intercepted here; these are explicit accept attempts only.
+    _APPROVAL_ACCEPT = re.compile(
+        r"^(?:accept|approved|yes|do it|send it)"
+        r"(?: (?:approval |card )?#?(\d+))?$")
+
+    def _approval_phrase(self, words):
+        """Voice decisions on approval cards, or None to keep routing.
+
+        Only with an approvals store wired in. Voice may reject or
+        hold (recorded with the voice device); every accept attempt is
+        refused here, because only a tap on the card may accept.
+        """
+        if self.approvals is None:
+            return None
+        match = self._APPROVAL_REJECT.match(words)
+        if match is not None:
+            return lambda state: self._voice_decision(state, match, "reject")
+        match = self._APPROVAL_HOLD.match(words)
+        if match is not None:
+            return lambda state: self._voice_decision(state, match, "hold")
+        match = self._APPROVAL_ACCEPT.match(words)
+        if match is not None and (match.group(1) is not None
+                                  or self.approvals.pending()):
+            return lambda state: [
+                self._say(state, "Only a tap on the card can accept."
+                                 " I have not approved anything.")]
+        return None
+
+    def _voice_decision(self, state, match, decision):
+        ref = int(match.group(1))
+        row, reason = getattr(self.approvals, decision)(ref)
+        if row is None:
+            return [self._say(state, reason)]
+        return [self._say(
+            state, f"{decision.capitalize()}ed approval {ref}."
+            if decision == "reject" else f"Holding approval {ref}.",
+            data={"approval": ref, "state": row["state"]})]
+
+    def _show_approval(self, state, ref):
+        """Show one card, or say what is known when there is none."""
+        row = None
+        if self.approvals is not None:
+            try:
+                row = self.approvals.get(ref)
+            except Exception:
+                row = None
+        if row is None:
+            return [
+                self._say(state, f"Approval {ref} needs a tap on its "
+                                 "card. I have not approved anything."),
+                Out("card", f"Approval {ref}",
+                    data={"approval": ref}),
+            ]
+        data = {"approval": ref, "action": row["action"],
+                "target": row["target"], "digest": row["digest"],
+                "state": row["state"], "expires": row["expires"]}
+        text = (f"Approval {ref}: {row['action']} — {row['target']}"
+                f" ({row['state']}). A tap opens the page; the"
+                " switchboard executes nothing.")
+        return [self._say(state, text),
+                Out("card", f"Approval {ref}", data=data)]
 
     def _hold(self, session_key, state, text):
         lane_id = self._bare_lane(text)

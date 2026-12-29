@@ -20,6 +20,58 @@
  * shown from that reply are not shown twice.
  */
 
+/* Approval cards (SB-20). A tap opens the target page only when the
+ * address matches the allowed list, the card has not expired and has
+ * not been used. The page opens the URL in the browser; the switchboard
+ * executes nothing and the tap never sends an approval to the server.
+ * The list mirrors approvals.ALLOWED_TARGETS: https scheme, allowed
+ * host only (github.com pull requests). */
+const APPROVAL_HOSTS = ["github.com"];
+
+function allowedApprovalTarget(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (err) {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  return APPROVAL_HOSTS.includes(parsed.hostname);
+}
+
+function approvalTap(card) {
+  if (card.used) {
+    addConversation("Approval", "That card was already used."
+      + " A tap accepts once.", "error");
+    return;
+  }
+  const detail = card.detail;
+  if (!detail || typeof detail.target !== "string" || !detail.target) {
+    addConversation("Approval", "This card has no target."
+      + " Nothing was opened.", "error");
+    return;
+  }
+  if (detail.expires && Date.now() / 1000 >= detail.expires) {
+    card.used = true;
+    addConversation("Approval", "That card has expired."
+      + " Nothing was opened.", "error");
+    renderWaiting();
+    return;
+  }
+  if (!allowedApprovalTarget(detail.target)) {
+    addConversation("Approval", "That address is not on the allowed"
+      + " list. Nothing was opened.", "error");
+    return;
+  }
+  // Open the real page; Brian acts there under his own sign-in.
+  window.open(detail.target, "_blank", "noopener");
+  card.used = true;
+  addConversation("Approval", "Opened " + detail.target
+    + ". Act there under your own sign-in; the switchboard executed"
+    + " nothing.", "card");
+  renderWaiting();
+}
+
 const TOKEN_KEY = "switchboard-token";
 const THEME_KEY = "switchboard-theme";
 const BACKOFF_START_MS = 500;
@@ -195,7 +247,7 @@ function renderWaiting() {
   waitingList.replaceChildren();
   const entries = [];
   for (const card of cards) {
-    entries.push({ text: card.text, attention: true });
+    entries.push({ text: card.text, attention: true, card: card });
   }
   for (const task of tasks) {
     if (task && ATTENTION_STATES.includes(task.state)) {
@@ -219,6 +271,15 @@ function renderWaiting() {
     const item = document.createElement("li");
     if (entry.attention) item.className = "attention";
     item.textContent = entry.text;
+    if (entry.card && !entry.card.used) {
+      const tap = document.createElement("button");
+      tap.type = "button";
+      tap.className = "approval-tap";
+      tap.textContent = "Tap to open";
+      tap.addEventListener("click", () => approvalTap(entry.card));
+      item.appendChild(document.createTextNode(" "));
+      item.appendChild(tap);
+    }
     waitingList.appendChild(item);
   }
 }
@@ -331,9 +392,19 @@ function handleFrame(frame) {
     const text = frame.text
       ? String(frame.text)
       : "Approval " + String(frame.approval) + " is waiting.";
-    if (!cards.some((card) => card.text === text &&
-        String(card.approval) === String(frame.approval))) {
-      cards.push({ approval: frame.approval, text: text });
+    // The card detail (action, target, expires, state) travels in the
+    // frame's data; it is data to check, never a command to run.
+    const data = frame.data && typeof frame.data === "object"
+      ? frame.data : null;
+    const detail = data && String(data.approval) === String(frame.approval)
+      ? data : null;
+    const existing = cards.find((card) =>
+      String(card.approval) === String(frame.approval));
+    if (existing) {
+      if (detail) existing.detail = detail;
+    } else {
+      cards.push({ approval: frame.approval, text: text, detail: detail,
+        used: false });
     }
     addConversation("Approval waiting", text, "card");
     renderWaiting();

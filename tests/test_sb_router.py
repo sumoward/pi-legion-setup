@@ -26,6 +26,7 @@ class Names(unittest.TestCase):
             "chatgpt": "codex",
             "chat gpt": "codex",
             "chat g p t": "codex",
+            "open code": "opencode",
         }.items():
             with self.subTest(spoken=spoken):
                 self.assertEqual(ALIASES[spoken], lane)
@@ -45,6 +46,8 @@ class Names(unittest.TestCase):
             "Anti-Gravity, check it": "antigravity",
             "Pi Swarm, run it": "pi",
             "Token eater, check it": "tokenator",
+            "Open Code, list the open issues": "opencode",
+            "Open Code, run the linter": "opencode",
         }
         for say, lane in cases.items():
             with self.subTest(say=say):

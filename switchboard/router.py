@@ -40,6 +40,7 @@ ALIASES = {
     "chatgpt": "codex",
     "chat gpt": "codex",
     "chat g p t": "codex",
+    "open code": "opencode",
 }
 
 _KINDS = frozenset(

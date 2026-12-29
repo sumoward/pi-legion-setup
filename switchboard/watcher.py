@@ -62,6 +62,7 @@ class Watcher:
         self._intervals = {lane_id: self.poll_interval
                            for lane_id in self.lanes}
         self._next_due: dict = {}
+        self._seen: dict = {}   # lane id -> open task ids at its last poll
         self._lock = threading.RLock()
         self._stop_flag = threading.Event()
         self._checked = threading.Event()
@@ -128,7 +129,10 @@ class Watcher:
     def _sleep_for(self):
         if not self._next_due:
             return self.poll_interval
-        return max(min(self._next_due.values()) - self._now(), 0.05)
+        # Never longer than the normal interval: ``tick`` looks for new
+        # work on a lane that backed off.
+        due = min(self._next_due.values()) - self._now()
+        return max(min(due, self.poll_interval), 0.05)
 
     # -- polling -----------------------------------------------------------
 
@@ -141,11 +145,18 @@ class Watcher:
             self._poll_lane(lane_id)
 
     def tick(self):
-        """One pass: poll the lanes whose interval has come."""
+        """One pass: poll the lanes whose interval has come, and any
+        backed-off lane that was given a new task."""
         now = self._now()
         for lane_id in list(self._next_due):
-            if self._next_due[lane_id] <= now:
+            if self._next_due[lane_id] <= now or self._has_new_task(lane_id):
                 self._poll_lane(lane_id)
+
+    def _has_new_task(self, lane_id):
+        if self._intervals[lane_id] <= self.poll_interval:
+            return False   # due soon anyway
+        return any(task["id"] not in self._seen.get(lane_id, ())
+                   for task in self.ledger.open_tasks(lane=lane_id))
 
     def _poll_lane(self, lane_id):
         """Poll one lane's open tasks; a broken lane backs off.
@@ -155,7 +166,9 @@ class Watcher:
         doubles its interval (capped), the others keep the schedule.
         """
         polled = failed = 0
-        for task in self.ledger.open_tasks(lane=lane_id):
+        tasks = self.ledger.open_tasks(lane=lane_id)
+        self._seen[lane_id] = {task["id"] for task in tasks}
+        for task in tasks:
             if self._stop_flag.is_set():
                 return
             try:

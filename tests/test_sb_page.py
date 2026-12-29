@@ -205,6 +205,8 @@ class StaticPageTest(unittest.TestCase):
         self.assertIn("alreadyShown", self.js)
         # A second active call (1013) is not fought in a retry loop.
         self.assertIn("event.code === 1013 && !served", self.js)
+        # A page that keeps trying says who is in the way.
+        self.assertIn("scheduleReconnect(event.code === 1013)", self.js)
 
     def test_financial_times_look_phone_first_dark_mode(self):
         for colour in ("#fff1e5", "#33302e", "#990f3d", "#0d7680"):

@@ -223,6 +223,22 @@ class TestLaneFailureIsolation(WatcherCase):
             ["claude working"])
 
 
+    def test_a_new_task_wakes_a_lane_that_backed_off(self):
+        self.add_task("pi-lost")
+        self.lane.raises_for.add("pi-lost")
+        self.watcher.recover()
+        for _ in range(100):
+            self.clock.advance(10)
+            self.watcher.tick()
+        self.assertEqual(self.watcher._intervals["pi"], 600)
+        self.assertLessEqual(self.watcher._sleep_for(), 10)
+        self.clock.advance(10)
+        self.add_task("pi-new")
+        self.watcher.tick()
+        self.assertEqual(self.lane.poll_calls[-1], "pi-new")
+        self.assertEqual(self.watcher._intervals["pi"], 10)
+
+
 class TestNews(WatcherCase):
     """What the core tells a connected page about stored events."""
 

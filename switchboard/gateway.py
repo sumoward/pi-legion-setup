@@ -984,7 +984,10 @@ class Gateway:
                     await send(self._state_frame(final_call))
                 told = [out.data["event_id"] for out in outs
                         if isinstance(out.data, dict) and "event_id" in out.data]
-                if told:  # sent: nothing above failed
+                if told:
+                    # A dead connection still takes frames: only its
+                    # answer to a ping shows the page received them.
+                    await (await connection.ping())
                     try:
                         await asyncio.to_thread(
                             self.switchboard.ledger.mark_spoken, told)
@@ -1054,9 +1057,10 @@ class Gateway:
             process_request=self.process_request,
             select_subprotocol=self._select_subprotocol,
             max_size=256 * 1024,
-            # A phone that changed network frees the one call within 20 s.
+            # A phone that changed network frees the one call in about 20 s.
             ping_interval=10,
             ping_timeout=10,
+            close_timeout=2,
             logger=ws_logger,
         )
         sockets = getattr(self._server, "sockets", None) or []

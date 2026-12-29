@@ -479,14 +479,16 @@ function handleFrame(frame) {
 
 /* -- connection, with backoff reconnect ---------------------------- */
 
-function scheduleReconnect() {
+function scheduleReconnect(busy) {
   if (reconnectTimer !== null) return;
   const delay = backoffMs;
   backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
   const seconds = Math.max(1, Math.round(delay / 1000));
-  let message = "Disconnected. Reconnecting in " + seconds +
+  let message = (busy
+    ? "Another page or device has the call. Trying again in "
+    : "Disconnected. Reconnecting in ") + seconds +
     (seconds === 1 ? " second…" : " seconds…");
-  if (failedAttempts >= 3) {
+  if (failedAttempts >= 3 && !busy) {
     message += " If this keeps failing, check the gateway is running" +
       " and the token is the one it was started with.";
   }
@@ -587,7 +589,7 @@ function connect() {
       updateControls();
       return;
     }
-    scheduleReconnect();
+    scheduleReconnect(event.code === 1013);
   });
 
   // A close event always follows; it carries everything we can say.

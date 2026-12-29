@@ -21,6 +21,7 @@ try:
 except ImportError:  # system python without the package
     websockets = None
 
+from switchboard import gateway as gateway_module
 from switchboard.approvals import ApprovalStore
 from switchboard.core import Out, Switchboard
 from switchboard.gateway import (
@@ -455,6 +456,17 @@ class GatewayWireTest(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.05)
         self.assertEqual(self.ledger.pending_events(), [])
+
+    async def test_news_sent_to_a_dead_connection_is_kept(self):
+        task = self.ledger.create_task("c", "pi", "build it")
+        async with self.connect() as ws:
+            await asyncio.wait_for(ws.recv(), 5)
+            ws.transport.pause_reading()   # the phone has gone
+            self.ledger.add_event(task["id"], "failure", "it broke")
+            await asyncio.sleep(3 * gateway_module._POLL_SECONDS)
+            self.assertIn("it broke", [
+                e["summary"] for e in self.ledger.pending_events()])
+            ws.transport.abort()
 
     async def test_the_real_gateway_has_the_watcher_and_approvals(self):
         gateway = build_gateway(token=TOKEN, port=0,

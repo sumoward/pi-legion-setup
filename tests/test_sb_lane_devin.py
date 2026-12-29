@@ -7,6 +7,7 @@ answers it needs.  Nothing here reads a real key: the only key value
 used is an obvious test placeholder.
 """
 
+import dataclasses
 import json
 import os
 import threading
@@ -17,7 +18,7 @@ from unittest import mock
 
 from switchboard.lanes.base import LaneError
 from switchboard.lanes.devin import (
-    DevinLane, cost_entry, session_name_for)
+    DevinLane, cost_entry, session_tag_for)
 
 _KEY = "sb17-test-key-not-a-real-secret"
 _ORG = "org-test"
@@ -38,10 +39,14 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         server = self.server
-        # The lane's base_url carries "/v3"; behaviors speak bare paths.
+        # Behaviors speak paths below the documented organisation root.
+        root = f"/v3/organizations/{_ORG}"
         path = self.path
-        if path.startswith("/v3"):
-            path = path[3:]
+        if not path.startswith(root):
+            self.send_error(404)
+            return
+        path = path[len(root):]
+        server.keys.append(self.headers.get("Authorization"))
         server.requests.append((method, path))
         result = server.behavior(method, path,
                                  json.loads(raw) if raw else None)
@@ -83,12 +88,17 @@ class DevinFixture(unittest.TestCase):
 
     def setUp(self):
         self.requests: list = []
+        self.keys: list = []
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
         outer = self
 
         class Server(ThreadingHTTPServer):
             def __init__(self, addr, handler):
                 super().__init__(addr, handler)
                 self.requests = outer.requests
+                self.keys = outer.keys
 
             @property
             def behavior(self):
@@ -109,13 +119,15 @@ class DevinFixture(unittest.TestCase):
 
     def behavior_default(self, method, path, payload):
         if method == "GET" and path.startswith("/sessions"):
-            return 200, [], None
+            return 200, {"items": []}, None
         return 201, {"session_id": "sess-default"}, None
 
     def lane(self, **kwargs):
-        kwargs.setdefault("base_url", self.base)
-        kwargs.setdefault("api_key", _KEY)
-        kwargs.setdefault("org_id", _ORG)
+        kwargs.setdefault("url", self.base)
+        for variable, value in (("DEVIN_API_KEY", kwargs.pop("api_key", _KEY)),
+                                ("DEVIN_ORG_ID", kwargs.pop("org_id", _ORG))):
+            if value:
+                os.environ[variable] = value
         kwargs.setdefault("timeout", 0.2)
         kwargs.setdefault("clock", self.clock)
         kwargs.setdefault("sleep", self.sleeps.append)
@@ -185,16 +197,16 @@ class Criterion2TimeoutRetry(DevinFixture):
         def behavior(method, path, payload):
             if method == "POST" and path == "/sessions":
                 self.posts += 1
-                first_tag = session_name_for("call-1-task-1")
-                if self.posts == 1 and (payload or {}).get("name") == first_tag:
+                first_tag = session_tag_for("call-1-task-1")
+                if self.posts == 1 and (payload or {}).get("tags") == [first_tag]:
                     return DELAY  # that create times out on the client
                 return 201, {"session_id": "sess-second"}, None
             if method == "GET" and path.startswith("/sessions"):
                 gets.append(path)
                 if len(gets) == 1:
-                    return 200, [], None  # the timed-out session is not listed yet
-                return 200, [{"session_id": "sess-first",
-                              "name": session_name_for("call-1-task-1")}], None
+                    return 200, {"items": []}, None  # not listed yet
+                return 200, {"items": [{"session_id": "sess-first",
+                              "tags": [session_tag_for("call-1-task-1")]}]}, None
             return 200, {}, None
 
         self.behavior = self.behavior_fn(behavior)
@@ -221,8 +233,8 @@ class Criterion2TimeoutRetry(DevinFixture):
     def test_existing_session_is_found_before_creating(self):
         def behavior(method, path, payload):
             if method == "GET" and path.startswith("/sessions"):
-                return 200, [{"session_id": "sess-first",
-                              "name": session_name_for("call-1-task-1")}], None
+                return 200, {"items": [{"session_id": "sess-first",
+                              "tags": [session_tag_for("call-1-task-1")]}]}, None
             return 201, {"session_id": "sess-new"}, None
 
         self.behavior = self.behavior_fn(behavior)
@@ -232,6 +244,40 @@ class Criterion2TimeoutRetry(DevinFixture):
         self.assertEqual(external_id, "sess-first")
         creates = [path for method, path in self.requests if method == "POST"]
         self.assertEqual(creates, [])  # the session already existed
+
+
+    def test_nothing_is_started_when_it_cannot_look_first(self):
+        for answer in ((500, {"error": "boom"}, None), (429, {}, None),
+                       (200, ["not", "the", "documented", "shape"], None)):
+            with self.subTest(answer=answer):
+                self.behavior = self.behavior_fn(
+                    lambda method, path, payload: answer if method == "GET"
+                    else (201, {"session_id": "sess-new"}, None))
+                with self.assertRaises(LaneError):
+                    self.lane().dispatch({"client_id": "c", "title": "t", "prompt": "p"})
+        self.assertNotIn("POST", [method for method, _path in self.requests])
+
+
+class KeyStaysHome(DevinFixture):
+    def test_a_redirect_is_not_followed_with_the_key(self):
+        elsewhere = f"http://127.0.0.1:{self.server.server_port}/v3/organizations/{_ORG}/stolen"
+        self.behavior = self.behavior_fn(
+            lambda method, path, payload: (302, None, {"Location": elsewhere}))
+        events = self.lane().poll("sess-1")
+        self.assertEqual([event.kind for event in events], ["unknown"])
+        self.assertEqual([path for _method, path in self.requests], ["/sessions/sess-1"])
+
+    def test_the_lane_file_sets_the_address_but_cannot_supply_a_key(self):
+        from switchboard.lanes import registry
+        config = next(c for c in registry.load_config(registry.DEFAULT_CONFIG_PATH)
+                      if c.id == "paul")
+        config = dataclasses.replace(config, enabled=True, url=self.base,
+                                     extra={"api_key": _KEY, "org_id": _ORG})
+        lane = registry.load_lanes(configs=[config])["paul"]
+        self.assertIsInstance(lane, DevinLane)
+        self.assertEqual(lane.url, self.base)
+        with mock.patch.dict(os.environ, _no_key_env(), clear=True):
+            self.assertFalse(lane.health().ok)
 
 
 class Criterion3RateLimited(DevinFixture):
@@ -249,7 +295,7 @@ class Criterion3RateLimited(DevinFixture):
                 if len(calls) == 1:
                     return 429, {"Retry-After": retry_after}, \
                         {"Retry-After": retry_after}
-                return 200, {"status": "finished", "title": "tidy"}, None
+                return 200, {"status": "running", "status_detail": "finished", "title": "tidy"}, None
             return 200, [], None
 
         self.behavior = self.behavior_fn(behavior)
@@ -333,6 +379,24 @@ class PollBehaviour(DevinFixture):
         events = lane.poll("sess-u")
         self.assertEqual([event.kind for event in events], ["unknown"])
 
+    def test_documented_statuses(self):
+        for status, detail, kind in (
+                ("new", None, "progress"), ("claimed", None, "progress"),
+                ("resuming", None, "progress"), ("running", None, "progress"),
+                ("running", "working", "progress"),
+                ("running", "waiting_for_user", "question"),
+                ("running", "waiting_for_approval", "question"),
+                ("running", "finished", "completion"),
+                ("running", "something_new", "unknown"),
+                ("suspended", "out_of_credits", "question"),
+                ("exit", "finished", "completion"), ("exit", None, "unknown"),
+                ("error", None, "failure"), ("finished", None, "unknown")):
+            with self.subTest(status=status, detail=detail):
+                self.behavior = self.behavior_fn(
+                    lambda method, path, payload: (200, {
+                        "status": status, "status_detail": detail, "title": "tidy"}, None))
+                self.assertEqual([e.kind for e in self.lane().poll("sess-s")], [kind])
+
     def test_error_answers_are_unknown(self):
         def behavior(method, path, payload):
             return 500, {"error": "boom"}, None
@@ -345,7 +409,7 @@ class PollBehaviour(DevinFixture):
     def test_no_token_is_ever_logged_or_stored(self):
         # The placeholder key must not appear in events or reprs.
         def behavior(method, path, payload):
-            return 200, {"status": "failed", "title": "tidy"}, None
+            return 200, {"status": "error", "title": "tidy"}, None
 
         self.behavior = self.behavior_fn(behavior)
         lane = self.lane()

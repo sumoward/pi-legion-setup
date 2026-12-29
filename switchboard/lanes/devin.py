@@ -1,35 +1,25 @@
 """Paul lane: the Devin v3 organisation API (SB-17).
 
-Paul keeps working when the Legion is asleep: this lane creates a
-Devin session for a dispatched task, reads the session back, and never
-treats text from the API as anything but data.
+Paul keeps working when the Legion is asleep: this lane creates a Devin
+session for a dispatched task and reads it back.  Text from the API is
+data, never a command.
 
-Safety rules honoured here (see switchboard/CONTRACT.md):
+Paths, fields and status names follow the public reference
+(docs.devin.ai/api-reference/v3/sessions, read 2026-12-29).  Nothing has
+been tried against the live API yet; that is gate P3.
 
-- The API key and organisation id are read from the environment only
-  (``DEVIN_API_KEY`` / ``DEVIN_ORG_ID`` by default, overridable).  The
-  key is never logged, stored or put in an event; no key means
-  ``health()`` says so and no request is ever sent.
-- Polling is throttled to at most one request per minute per session;
-  inside that window the lane reports "no news" (an empty list), which
-  is never success.
-- Dispatch is idempotent on ``task.client_id``: before creating a
-  session it looks for the session already created for that client id
-  (by its deterministic session name).  A retry after a timeout
-  therefore finds the first session instead of starting a second one.
-- A 429 response is waited out (``Retry-After``, capped) and then
-  reported; the lane never hammers a rate-limited API.
-- Any status name this module does not know becomes an ``unknown``
-  event, never a completion.  Exact status names are confirmed against
-  the live API at gate P3.
-- Cost is ``included`` with the amount unknown: ``cost_class`` is
-  ``included`` and :func:`cost_entry` records ``usd=None`` (never 0).
-
-Endpoint paths below are the plan's best guess for Devin v3; they are
-checked against the live API at gate P3 and unknown statuses degrade
-to ``unknown`` until then.  Text from responses is collapsed and
-passed through ``swarm-history/redaction.py`` before it is spoken or
-stored.
+- The key and organisation ID come from the environment only
+  (``DEVIN_API_KEY`` / ``DEVIN_ORG_ID``), never from the lane file.
+  Without them ``health()`` says so and nothing is sent.  Redirects are
+  refused, so the key never reaches another host.
+- Each session carries a tag made from ``task.client_id``.  Dispatch looks
+  for that tag first, so a retry after a timeout finds the first session.
+  If it cannot look, it starts nothing.
+- Polling asks at most once a minute per session; in between there is no
+  news (an empty list), which is never success.
+- A 429 is waited out (``Retry-After``, capped) and then reported.
+- Any status not listed here is ``unknown``, never a completion.
+- Cost is ``included`` with the amount unknown (``usd=None``, never 0).
 """
 
 from __future__ import annotations
@@ -59,14 +49,26 @@ RETRY_AFTER_CAP = 10.0
 #: At most this many tries before giving up and reporting.
 _MAX_429_TRIES = 3
 
-# Status names, lower-cased.  Anything not listed here is unknown.
-_STATUS_COMPLETION = {"finished", "completed", "complete", "done"}
-_STATUS_FAILURE = {"failed", "error", "errored", "cancelled", "canceled",
-                   "expired"}
-_STATUS_QUESTION = {"blocked", "waiting", "paused", "awaiting_input",
-                    "needs_input", "question", "held"}
-_STATUS_PROGRESS = {"created", "starting", "queued", "running", "working",
-                    "in_progress", "in-progress"}
+# What a session's status means; for "running" its status_detail decides.
+_STATUS = {
+    "new": "progress", "claimed": "progress", "resuming": "progress",
+    "error": "failure", "suspended": "question",
+}
+_RUNNING_DETAIL = {
+    "": "progress", "working": "progress",
+    "waiting_for_user": "question", "waiting_for_approval": "question",
+    "finished": "completion",
+}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the key on to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -96,15 +98,9 @@ def _clean(text: Any, limit: int = 240) -> str:
     return _redact_line(text)[:limit].rstrip()
 
 
-def session_name_for(client_id: Any) -> str:
-    """Deterministic session name for a switchboard client id.
-
-    This is the idempotency handle: before creating a session the lane
-    looks for one already carrying this name, so a retry after a
-    timeout finds the first session instead of making another.
-    """
-    client_id = str(client_id)
-    digest = hashlib.sha256(client_id.encode("utf-8")).hexdigest()[:12]
+def session_tag_for(client_id: Any) -> str:
+    """The tag that marks the session made for a switchboard client id."""
+    digest = hashlib.sha256(str(client_id).encode("utf-8")).hexdigest()[:12]
     return f"switchboard-{digest}"
 
 
@@ -127,84 +123,51 @@ def cost_entry(model: str | None = None, provider: str = "devin") -> dict:
 class DevinLane(Lane):
     """Async lane talking to the Devin v3 organisation API.
 
-    ``api_key`` and ``org_id`` default to the ``DEVIN_API_KEY`` and
-    ``DEVIN_ORG_ID`` environment variables.  ``base_url`` is the API
-    root; tests point it at a loopback fake.  ``sleep`` and ``clock``
-    are injectable so tests can prove the 429 wait and the poll
-    throttle without real time passing.
+    ``url`` is the API root from the lane file; tests point it at a
+    loopback fake.  ``sleep`` and ``clock`` are injectable so tests can
+    prove the 429 wait and the poll throttle without real time passing.
     """
 
     def __init__(
         self,
-        id: str | Mapping[str, Any] = "paul",
+        id: str = "paul",
         name: str | None = None,
         *,
-        api_key: str | None = None,
-        org_id: str | None = None,
-        key_env: str = KEY_ENV,
-        org_env: str = ORG_ENV,
-        base_url: str = DEFAULT_BASE_URL,
+        url: str | None = None,
         timeout: float = 30.0,
         sleep: Any = time.sleep,
         clock: Any = time.monotonic,
         poll_interval: float = POLL_INTERVAL,
         retry_after_cap: float = RETRY_AFTER_CAP,
-        model: str | None = None,
         live: bool = False,
         cost_class: str = "included",
-        private_ok: bool = True,
+        private_ok: bool = False,
         allow_paid: bool = False,
-        config: Mapping[str, Any] | None = None,
-        options: Mapping[str, Any] | None = None,
-        **extra_config: Any,
     ) -> None:
-        # A whole lane-file entry may be handed over as one mapping.
-        for entry in (id if isinstance(id, Mapping) else None, config, options):
-            if isinstance(entry, Mapping):
-                api_key = api_key or entry.get("api_key") or entry.get("apiKey")
-                org_id = org_id or entry.get("org_id") or entry.get("orgId") \
-                    or entry.get("org")
-                base_url = entry.get("base_url") or entry.get("baseUrl") \
-                    or entry.get("url") or base_url
-                name = name or entry.get("name") or entry.get("spoken_name")
-                model = model or entry.get("model")
-                extra_config = {**entry, **extra_config}
         if live:
             raise ValueError("the Paul lane is async; it cannot converse")
         super().__init__(
-            id if isinstance(id, str) else "paul", name or "Paul",
-            live=False, cost_class=cost_class, private_ok=private_ok,
-            allow_paid=allow_paid)
-        self._explicit_key = api_key
-        self._explicit_org = org_id
-        self.key_env = key_env
-        self.org_env = org_env
-        self.base_url = str(base_url).rstrip("/")
+            id, name or "Paul", live=False, cost_class=cost_class,
+            private_ok=private_ok, allow_paid=allow_paid)
+        self.url = (url or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = float(timeout)
         self._sleep = sleep
         self._clock = clock
         self.poll_interval = float(poll_interval)
         self.retry_after_cap = float(retry_after_cap)
-        self.model = model
         self._by_client_id: dict[str, str] = {}
         self._last_poll: dict[str, float] = {}
 
     # -- credentials (environment only, never logged) --------------------
 
-    def _key(self) -> str:
-        return self._explicit_key or os.environ.get(self.key_env, "") or ""
-
-    def _org(self) -> str:
-        return self._explicit_org or os.environ.get(self.org_env, "") or ""
-
     def _credentials(self) -> tuple[str, str]:
-        key, org = self._key(), self._org()
+        key, org = os.environ.get(KEY_ENV, ""), os.environ.get(ORG_ENV, "")
         if not key:
             raise LaneError(f"{self.name} has no API key set "
-                            f"({self.key_env} is empty)")
+                            f"({KEY_ENV} is empty)")
         if not org:
             raise LaneError(f"{self.name} has no organisation id set "
-                            f"({self.org_env} is empty)")
+                            f"({ORG_ENV} is empty)")
         return key, org
 
     # -- HTTP (stdlib urllib only; no token ever logged) ------------------
@@ -212,14 +175,14 @@ class DevinLane(Lane):
     def _request(self, method: str, path: str,
                  payload: Mapping[str, Any] | None = None) -> tuple[int, Any]:
         key, org = self._credentials()
-        url = f"{self.base_url}{path}"
+        url = (f"{self.url}/organizations/{urllib.parse.quote(org, safe='')}"
+               f"/sessions{path}")
         body = json.dumps(dict(payload)).encode("utf-8") if payload else None
         request = urllib.request.Request(url, data=body, method=method)
         request.add_header("Authorization", f"Bearer {key}")
         request.add_header("Content-Type", "application/json")
-        request.add_header("X-Org-Id", org)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with _OPENER.open(request, timeout=self.timeout) as response:
                 raw = response.read().decode("utf-8", "replace")
                 return response.status, _json_or_text(raw)
         except urllib.error.HTTPError as exc:
@@ -296,25 +259,17 @@ class DevinLane(Lane):
         title = _text_field(task, "title") or _text_field(task, "prompt") \
             or "a switchboard task"
         prompt = _text_field(task, "prompt", "purpose") or title
-        name = session_name_for(client_id)
+        tag = session_tag_for(client_id)
 
         # Look for the first session before making another: a retry
         # after a timeout must not start a second job.
-        existing = self._find_session(name)
+        existing = self._find_session(tag)
         if existing is not None:
             self._by_client_id[client_id] = existing
             return existing
 
-        payload = {
-            "org_id": self._org(),
-            "name": name,
-            "prompt": prompt,
-            "title": title,
-        }
-        model = _text_field(task, "model") or self.model
-        if model:
-            payload["model"] = model
-        status, body = self._call("POST", "/sessions", payload)
+        status, body = self._call(
+            "POST", "", {"prompt": prompt, "title": title, "tags": [tag]})
         if status not in (200, 201, 202):
             if status == 429:
                 raise LaneError(f"{self.name} is rate limited by Devin and "
@@ -328,15 +283,15 @@ class DevinLane(Lane):
         self._by_client_id[client_id] = session_id
         return session_id
 
-    def _find_session(self, name: str) -> str | None:
-        status, body = self._call("GET", "/sessions?" + urllib.parse.urlencode(
-            {"org_id": self._org()}))
-        if status != 200 or not isinstance(body, list):
-            return None  # cannot confirm; the caller creates instead
-        for item in body:
-            if not isinstance(item, Mapping):
-                continue
-            if str(item.get("name") or item.get("session_name") or "") == name:
+    def _find_session(self, tag: str) -> str | None:
+        """The session already made for this task; raises if it cannot tell."""
+        status, body = self._call("GET", "?" + urllib.parse.urlencode({"tags": tag}))
+        items = body.get("items") if isinstance(body, Mapping) else None
+        if status != 200 or not isinstance(items, list):
+            raise LaneError(f"{self.name} could not check for an earlier session "
+                            f"(HTTP {status}), so nothing was started")
+        for item in items:
+            if isinstance(item, Mapping) and tag in (item.get("tags") or []):
                 session_id = _session_id(item)
                 if session_id:
                     return session_id
@@ -356,7 +311,8 @@ class DevinLane(Lane):
             self._credentials()
         except LaneError as exc:
             return [self.unknown_event(external_id, str(exc))]
-        status, body = self._call("GET", f"/sessions/{urllib.parse.quote(external_id)}")
+        status, body = self._call(
+            "GET", f"/{urllib.parse.quote(external_id, safe='')}")
         if status == 429:
             return [LaneEvent(
                 key=f"{external_id}:rate_limited",
@@ -370,40 +326,26 @@ class DevinLane(Lane):
 
     def _event(self, external_id: str, session: Mapping[str, Any]) -> LaneEvent:
         status = str(session.get("status") or "").strip().lower()
-        title = _clean(session.get("title") or session.get("name"), 120) \
-            or external_id
-        detail = _clean(session.get("message") or session.get("last_message"))
-
-        def event(kind: str, suffix: str, summary: str) -> LaneEvent:
-            return LaneEvent(key=f"{external_id}:{suffix}", kind=kind,
-                             summary=summary)
-
-        if status in _STATUS_COMPLETION:
-            summary = f"{self.name} finished {title}."
-            if detail:
-                summary = f"{summary} {detail}"
-            return event("completion", "completed", summary)
-        if status in _STATUS_FAILURE:
-            summary = f"{self.name} failed at {title}."
-            if detail:
-                summary = f"{summary} {detail}"
-            return event("failure", status, summary)
-        if status in _STATUS_QUESTION:
-            summary = f"{self.name} needs a look at {title}."
-            if detail:
-                summary = f"{summary} {detail}"
-            return event("question", status, summary)
-        if status in _STATUS_PROGRESS:
-            summary = f"{self.name} is working on {title}."
-            if detail:
-                summary = f"{summary} {detail}"
-            return event("progress", status, summary)
-        # Any status this module does not know is unknown, never
-        # success (contract: a lane never reports success by default).
-        return self.unknown_event(
-            external_id,
-            f"Devin reports status {status or 'missing'} for {title}, "
-            "which this lane does not understand")
+        detail = str(session.get("status_detail") or "").strip().lower()
+        title = _clean(session.get("title"), 120) or external_id
+        if status in ("running", "exit"):
+            kind = _RUNNING_DETAIL.get(detail)
+            if status == "exit" and kind != "completion":
+                kind = None  # it ended without saying it finished
+        else:
+            kind = _STATUS.get(status)
+        why = _clean((detail or status).replace("_", " "), 80)
+        if kind is None:
+            return self.unknown_event(
+                external_id, f"Devin reports {_clean(status) or 'no status'}"
+                             f"{f' ({why})' if detail else ''} for {title}")
+        if kind == "completion":
+            return LaneEvent(f"{external_id}:completed", kind,
+                             f"{self.name} finished {title}.")
+        words = {"progress": "is working on", "question": "needs a look at",
+                 "failure": "failed at"}[kind]
+        return LaneEvent(f"{external_id}:{detail or status}", kind,
+                         f"{self.name} {words} {title}: {why}.")
 
     # -- cancel ---------------------------------------------------------------
 
@@ -411,7 +353,7 @@ class DevinLane(Lane):
         try:
             self._credentials()
             status, _ = self._call(
-                "DELETE", f"/sessions/{urllib.parse.quote(external_id)}")
+                "DELETE", f"/{urllib.parse.quote(external_id, safe='')}")
         except LaneError:
             return False
         return status in (200, 202, 204)
@@ -436,12 +378,8 @@ def _json_or_text(raw: str) -> Any:
 
 
 def _session_id(body: Any) -> str:
-    if isinstance(body, Mapping):
-        for field in ("session_id", "id", "sid"):
-            value = body.get(field)
-            if isinstance(value, (str, int)) and str(value):
-                return str(value)
-    return ""
+    value = body.get("session_id") if isinstance(body, Mapping) else None
+    return value if isinstance(value, str) else ""
 
 
 def _error_text(body: Any) -> str:
@@ -451,5 +389,5 @@ def _error_text(body: Any) -> str:
     return str(body or "")
 
 
-__all__ = ["DevinLane", "PaulLane", "cost_entry", "session_name_for",
+__all__ = ["DevinLane", "PaulLane", "cost_entry", "session_tag_for",
            "DEFAULT_BASE_URL", "KEY_ENV", "ORG_ENV", "POLL_INTERVAL"]

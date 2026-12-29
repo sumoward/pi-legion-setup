@@ -1,5 +1,17 @@
 # Troubleshooting & FAQ
 
+Start with `~/pi-swarm.sh watch` in Ubuntu. It shows which part is down.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `status` says Ollama is unreachable | Normal while Basalt runs | Nothing |
+| Model is `not running` after a reboot | Often too little free graphics memory | Read `logs\autostart-latest.log`. Close games and browsers, then run `Start-ScheduledTask PiLegionAutostart` |
+| Model has a long name, not `qwen4` | Basalt was started without its config | Update the Legion, then reboot |
+| The wall only shows a shell | The agents quit when they started | Update the Legion, then reboot. Reasons are in `~/pi-logs/swarm-wall.log` |
+| Jobs stay queued | Paused, the timer is off, or the model is down | `~/pi-supervisor.sh status` |
+| `Access is denied` stopping Basalt | The boot task started it | Use an administrator PowerShell |
+| `held` or `profile_unavailable` | The model was not ready | Nothing. The job waits and is tried again |
+
 First identify the intended backend. Basalt's health endpoint is `127.0.0.1:8080/health`; when it serves alone, Ollama and Whisper can be intentionally unavailable. For scheduler status in WSL, add `/usr/lib/wsl/lib` to `PATH` if `nvidia-smi` is missing. See [[Legion Runbooks & Verification|Legion-Runbooks-and-Verification]] before switching profiles.
 
 For a read-only diagnostic, run `swarm doctor run --json` in WSL or `scripts/swarm-cli.ps1 doctor run --json` from Windows PowerShell. It writes a redacted `logs/swarm-doctor-*.log` and checks listeners, the WSL user timer, GPU visibility and WSL memory/swap. A nonzero exit can mean a failed or unverified probe; listener discovery does not prove model residency. The doctor is mock-tested only; see the [operator runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/OPERATOR-TOOLING-RUNBOOK.md).

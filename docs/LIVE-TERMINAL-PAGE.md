@@ -6,6 +6,15 @@ when available; tap another job in the queue to watch its pane or read
 its last logged output. Refresh is automatic every 2.5 seconds while a
 request isn't already running. On the Legion, use <http://127.0.0.1:8790/live>.
 
+The top row shows the model, dictation, queue, agent wall and code version. Each job shows when
+it started or finished, and a running job shows which of its four roles is working. Click a
+finished job to read its log.
+
+![Live page](assets/using/live-page.png)
+
+For the same view in a plain terminal, run `~/pi-swarm.sh watch` in Ubuntu, or double-click
+`scripts\Pi-Swarm-Watch.cmd` in Windows.
+
 ## Install on the Legion (Ubuntu WSL)
 
 After the PR is merged, run as the Pi Swarm operator:

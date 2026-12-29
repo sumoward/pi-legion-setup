@@ -10,6 +10,11 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- `~/pi-swarm.sh watch` and `scripts/Pi-Swarm-Watch.cmd`: the live view in a plain terminal.
+- The live page shows the model, dictation, queue, wall and code version, when each job started
+  or finished, and which role is working.
+- `docs/wiki/Using-Pi-Swarm.md`, a guide with pictures, and `docs/AGENT-FAILOVER-PLAN.md`, a
+  proposal for moving between accounts automatically.
 - `wsl/update-legion.sh`: updates the Legion checkout and job scripts, runs one
   disposable job to prove the role verdicts count, then restarts the queue.
 
@@ -32,6 +37,9 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- `scripts/uninstall-autostart.ps1` runs in Windows PowerShell 5.1 again. It failed to parse.
+- The voice page no longer hangs for minutes when GPU Whisper is off.
+- Switching a Basalt that the boot task started now says it needs an administrator PowerShell.
 - Autostart and profile switches start Basalt from `basalt_config.json`. Started
   from the model file, it reported the file name instead of `qwen4`, so autostart
   and the agent wall refused it, and it ran one request at a time.

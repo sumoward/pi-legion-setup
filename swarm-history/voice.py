@@ -61,7 +61,9 @@ def transcribe(audio_bytes, filename="voice.wav", timeout=180):
     if len(audio_bytes) > MAX_AUDIO_BYTES:
         raise ValueError("audio too large")
     errors = []
-    for port in WHISPER_PORTS:
+    # From WSL a closed Windows port never answers, so ask which copy is up instead of waiting on it.
+    answering = [entry["port"] for entry in whisper_status() if entry["ok"] or entry["device"]]
+    for port in answering:
         boundary = "----voice" + uuid.uuid4().hex
         body = b""
         for name, value in (("model", "large-v3-turbo"),):

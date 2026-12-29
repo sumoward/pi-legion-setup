@@ -203,6 +203,8 @@ Usage:
   ~/pi-swarm.sh dispatch [--plan <plan-json>] <repo-path> <task-id> [purpose]
   ~/pi-swarm.sh spawn <repo-path> <task-id> [model] [purpose]
   ~/pi-swarm.sh reset-wall <repo-path> <task-id> <lead|all>
+  ~/pi-swarm.sh watch [--once]
+      Show the live view in this terminal: model, queue, wall and the running job (read only).
   ~/pi-swarm.sh status | attach | stop <task-id> | cleanup <repo-path> <task-id> | kill-all
 EOF
 }
@@ -1054,6 +1056,12 @@ case "$cmd" in
         jq -r '"  " + .id + " | status=" + .status + " | mode=" + (.mode//"hybrid") + " | branch=" + .branch + " | model=" + .model + " | cost=$" + (.cost|tostring) + "/$" + (.budget|tostring)' "$sf"
       done
     fi
+    ;;
+
+  watch)
+    live="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../swarm-history/live.py"
+    [[ -f "$live" ]] || live="$HOME/code/pi-legion-setup/swarm-history/live.py"
+    exec python3 "$live" "${@:2}"
     ;;
 
   attach)

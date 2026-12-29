@@ -5,7 +5,7 @@
 #
 # Stops at the first problem and leaves the queue timer off. Never changes Windows tasks or
 # anything on GitHub. Last, it updates the Windows checkout and runs the PiLegionAutostart task once,
-# which starts what a boot would start. If that fails, the queue stays on and this exits 1.
+# which starts what a boot would start. If that fails, the queue keeps running if it was on, and this exits 1.
 # --no-test skips the disposable job.
 set -euo pipefail
 

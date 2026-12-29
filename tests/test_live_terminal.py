@@ -227,6 +227,29 @@ class LiveTerminalTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_running_job_shows_its_role_and_the_terminal_view(self):
+        self.receipt("claimed", "building", _claim={"evidence": {"herdrAgent": "building-builder"}})
+        facts = {"Model": "qwen4 ready"}
+        self.assertEqual(live.list_jobs(self.queue, self.logs)["jobs"][0]["step"], "builder, step 2 of 4")
+        with patch.object(live, "system", return_value=facts), \
+                patch.object(live, "read_job_output", return_value={"text": "one\n\ntwo"}):
+            frame = live.screen(self.queue, self.logs)
+        self.assertRegex(frame, r"ACTIVE\n  running +started \d\d:\d\d, running \d+m \d\ds +building")
+        for expected in ("qwen4 ready", "1 running", "builder, step 2 of 4", "one\ntwo"):
+            self.assertIn(expected, frame)
+
+    def test_system_reports_a_model_that_is_still_loading(self):
+        class Health:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read(self, *_): return b'{"model": "qwen4", "loaded": false}'
+        with patch.object(live.urllib.request, "urlopen", return_value=Health()), \
+                patch.object(live.voice, "whisper_status", return_value=[{"port": 8766, "ok": True}]), \
+                patch.object(live, "_output", return_value=""):
+            facts = live.system(self.queue)
+        self.assertEqual((facts["Model"], facts["Dictation"], facts["Wall"]),
+                         ("qwen4 loading", "CPU Whisper ready", "not running"))
+
     def test_http_routes_and_host_guard(self):
         self.receipt("done", "finished")
         self.log("finished", "final output")

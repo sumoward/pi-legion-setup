@@ -341,6 +341,9 @@ class Windows:
                         f"unrecognized Ollama process: PID {pid}")
                 ordered["ollama"].append((name != "ollama app.exe", pid))
             elif name == "basalt.exe":
+                # Windows hides the path of a program that the boot task started from a normal shell.
+                require(item["ExecutablePath"], f"Basalt (PID {pid}) was started by the boot task, "
+                                                "so this needs an administrator PowerShell")
                 require(path == self.basalt, f"unrecognized Basalt process: PID {pid}")
                 ordered["basalt"].append((0, pid))
             elif self.whisper_scripts and name in {"python.exe", "pythonw.exe"} and item["CommandLine"]:

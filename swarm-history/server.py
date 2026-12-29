@@ -222,6 +222,8 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_host
                 return self.send_body(live.PAGE, 'text/html; charset=utf-8', no_store=True)
             if path == '/live/api/jobs':
                 return self.send_json(live.list_jobs(queue, logs), no_store=True)
+            if path == '/live/api/system':
+                return self.send_json(live.system(queue), no_store=True)
             if path == '/live/api/output':
                 ids = parse_qs(query, keep_blank_values=True).get('id', [])
                 if len(ids) != 1 or not live.valid_id(ids[0]):

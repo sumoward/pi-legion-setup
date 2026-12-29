@@ -1,15 +1,26 @@
-"""Read-only queue and terminal snapshots for the live dashboard."""
+"""Read-only queue and terminal snapshots for the live dashboard.
+
+Run directly for the same view in a terminal: python3 swarm-history/live.py
+"""
+import argparse
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
+import sys
+import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Semaphore
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import status
+import voice
 from redaction import redact_line
-from supervisor.herdr_runner import HerdrClient, HerdrUnavailableError
+from supervisor.herdr_runner import JOB_ROLES, HerdrClient, HerdrUnavailableError
 
 STATES = (("claimed", "running"), ("queued", "queued"),
           ("done", "done"), ("failed", "failed"),
@@ -28,6 +39,8 @@ PRIVATE_KEY = re.compile(
     r"-----BEGIN [^\r\n]*PRIVATE KEY-----.*?(?:-----END [^\r\n]*PRIVATE KEY-----|\Z)",
     re.DOTALL)
 PRIVATE_KEY_TAIL = re.compile(r"\A.*?-----END [^\r\n]*PRIVATE KEY-----", re.DOTALL)
+ROLES = [row[0] for row in JOB_ROLES]
+REPO = Path(__file__).resolve().parents[1]
 PAGE = Path(__file__).with_name("live.html").read_text(encoding="utf-8")
 
 
@@ -169,6 +182,7 @@ def list_jobs(queue_dir, logs_dir, limit=50):
                 ("status", "status"), ("reason", "reason"), ("detail", "detail"),
             ):
                 item[field] = status._text(evidence.get(source))
+            item["step"] = _step(evidence) if state == "running" else ""
             group.append(item)
         counts[state] = len(group)
         if state in {"running", "queued"}:
@@ -177,6 +191,58 @@ def list_jobs(queue_dir, logs_dir, limit=50):
             finished.extend(group)
     recent = sorted(finished, key=_newest, reverse=True)[:max(0, limit)]
     return {"counts": counts, "jobs": active + recent, "updated_at": _now()}
+
+
+def _step(evidence):
+    """Which of the four job roles is working, from its Herdr label (<job>-<role>)."""
+    role = str(evidence.get("herdrAgent") or "").rpartition("-")[2]
+    return f"{role}, step {ROLES.index(role) + 1} of {len(ROLES)}" if role in ROLES else ""
+
+
+def _when(job):
+    """When a job started or finished, in local time."""
+    stamp = datetime.fromisoformat(job["updated_at"].replace("Z", "+00:00")).astimezone()
+    if job["state"] == "running":
+        minutes, seconds = divmod(max(0, int(time.time() - stamp.timestamp())), 60)
+        return f"started {stamp:%H:%M}, running {minutes}m {seconds:02}s"
+    return f"{'queued' if job['state'] == 'queued' else 'finished'} {stamp:%d %b %H:%M}"
+
+
+def _model():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as response:
+            health = json.load(response)
+        return f"{status._text(health.get('model'), 40)} {'ready' if health.get('loaded') is True else 'loading'}"
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2):
+            return "Ollama ready"
+    except (OSError, ValueError):
+        return "not running"
+
+
+def _output(*argv):
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def system(queue_dir):
+    """What is running now: model, dictation, queue, wall and code version."""
+    whisper = next((w for w in voice.whisper_status() if w["ok"]), None)
+    control = _receipt(Path(queue_dir).expanduser() / "control.json")
+    mode = status._text(control[1].get("mode"), 20) if control else "running"
+    timer = _output("systemctl", "--user", "is-active", "pi-supervisor.timer") or "unknown"
+    panes = _output("tmux", "list-panes", "-t", "pi:wall", "-F", "#{@pi_role}").split()
+    return {
+        "Model": _model(),
+        "Dictation": f"{'GPU' if whisper['port'] == 8765 else 'CPU'} Whisper ready" if whisper else "not running",
+        "Queue": mode if timer == "active" else f"{mode}, timer {timer}",
+        "Wall": ", ".join(status._text(p, 20) for p in panes) or "not running",
+        "Code": _output("git", "-C", str(REPO), "rev-parse", "--short", "HEAD") or "unknown",
+    }
 
 
 def _newest(item):
@@ -269,3 +335,50 @@ def read_job_output(job_id, queue_dir, logs_dir, max_bytes=32768, max_lines=400)
     return {"id": job_id, "state": state, "source": source, "text": text,
             "truncated": truncated, "herdr_pane": pane, "herdr_agent": agent,
             "updated_at": _now(), "note": note}
+
+
+def screen(queue, logs, width=100, height=40):
+    """One plain-text frame of the live view."""
+    data = list_jobs(queue, logs, limit=5)
+    lines = [f"PI SWARM  {datetime.now():%H:%M:%S}  read only, Ctrl+C to close", ""]
+    lines += [f"{name:<10} {value}" for name, value in system(queue).items()]
+    lines += ["", "Jobs       " + ", ".join(f"{count} {state}" for state, count in data["counts"].items())]
+    for heading, active in (("ACTIVE", True), ("FINISHED", False)):
+        group = [j for j in data["jobs"] if (j["state"] in {"running", "queued"}) is active]
+        lines += ["", heading] + (["  none"] if not group else [])
+        for job in group:
+            lines.append(f"  {job['state']:<13}{_when(job):<32}{job['id']}")
+            if job["step"]:
+                lines.append(f"  {'':<13}{job['step']}")
+    job = next((j for j in data["jobs"] if j["state"] == "running"), None)
+    if job:
+        output = read_job_output(job["id"], queue, logs) or {}
+        text = [line for line in (output.get("text") or output.get("note") or "").splitlines() if line.strip()]
+        room = max(3, height - len(lines) - 3)
+        lines += ["", f"--- {job['id']} ---", *text[-room:]]
+    else:
+        lines += ["", "No job is running."]
+    return "\n".join(line[:width] for line in lines[:height - 1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Show the live view in this terminal (read only)")
+    parser.add_argument("--once", action="store_true", help="print one frame and exit")
+    parser.add_argument("--queue", default="~/pi-queue")
+    parser.add_argument("--logs", default="~/pi-logs")
+    args = parser.parse_args()
+    try:
+        while True:
+            size = shutil.get_terminal_size((100, 40))
+            frame = screen(args.queue, args.logs, size.columns, size.lines)
+            if args.once:
+                print(frame)
+                return 0
+            print("\x1b[H\x1b[2J" + frame, flush=True)
+            time.sleep(3)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

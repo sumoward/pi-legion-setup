@@ -35,6 +35,8 @@ Work merged after the v0.1.0 cut belongs here.
 - Autostart and profile switches start Basalt from `basalt_config.json`. Started
   from the model file, it reported the file name instead of `qwen4`, so autostart
   and the agent wall refused it, and it ran one request at a time.
+- The agent wall waits until Basalt has loaded its model. Started while it was
+  still loading, every agent quit and the wall stayed empty.
 - Whisper runs beside Basalt: profile switches leave the CPU copy on port 8766
   alone, and the meeting recorder and voice plugin use it when the GPU copy is
   off. `backend_profile.py` now passes `gpu` to `LegionWhisperService.cmd`, which

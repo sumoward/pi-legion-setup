@@ -34,6 +34,8 @@ Rules this module implements:
    0.8 s after they end, long after the window has closed.  A
    client that reports headphones (``headphones: true`` on hello)
    has a clean mic, so the guard lifts entirely.
+   "No" and "cancel that" pass too: a task is read back during the
+   two seconds in which they can still call it off.
 3. A lost speech engine falls back to typing: the error message is
    passed to the client as a plain ``error`` frame, the call stays
    in ``listening`` and typed text keeps working.
@@ -49,6 +51,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 import time
 from types import SimpleNamespace
 
@@ -68,6 +71,10 @@ TALK_LIMIT = 15.0  # longest wait for Brian to finish talking
 CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
 _STOP_KINDS = frozenset(("stop", "hang_up"))
+# So may these: a task is read back while it can still be called off, and
+# the most they can do is stop something.
+_UNDO = re.compile(
+    r"(no|nope|cancel( that)?|don'?t|do not|never ?mind)", re.I)
 _ENGINE_LOST_MESSAGE = "the speech engine connection was lost"
 
 
@@ -115,6 +122,7 @@ class Call:
         self._idle_pending = False
         self._engine_lost = False
         self._speak_lost = False
+        self._sentence_told = False
         self._closed = False
 
     # -- state ---------------------------------------------------------------
@@ -155,7 +163,7 @@ class Call:
 
     def _protected(self):
         """Echo guard on: speaking, or within the 300 ms tail."""
-        if self._state == "speaking":
+        if self._state == "speaking" or self._current_audio is not None:
             return True
         return self._clock() < self._protect_until
 
@@ -207,7 +215,7 @@ class Call:
 
     async def _engine_lost_message(self, message):
         """A lost engine: say so once, keep the call alive for typing."""
-        if self._engine_lost:
+        if self._engine_lost or self._closed or self._state == "idle":
             return
         self._engine_lost = True
         await self._push({"type": "error",
@@ -237,15 +245,15 @@ class Call:
         text = (text or "").strip()
         if not text or self._closed or self._state == "idle":
             return
+        kind = parse_route(text).kind
         if guarded:
-            kind = parse_route(text).kind
-            if kind not in _STOP_KINDS:
+            if kind not in _STOP_KINDS and not _UNDO.fullmatch(text.strip(" .,!?")):
                 # Almost certainly the switchboard's own voice:
                 # never a dispatch, never reaches the core.
                 logger.info("dropped speech inside the echo guard window")
                 return
-            if kind == "stop":
-                await self.interrupt()  # a stop word stops the sound
+        if kind in _STOP_KINDS:
+            await self.interrupt()  # also drops answers still to come
         await self.utterance(text)
 
     # -- one utterance through the core --------------------------------------
@@ -260,7 +268,8 @@ class Call:
         if client_id is not None:
             heard["client_id"] = client_id
         await self._push(heard)
-        await self._set_state("thinking")
+        if self._current_audio is None:
+            await self._set_state("thinking")
         try:
             outs = await asyncio.to_thread(self.core.handle, self.session, text)
         except Exception:
@@ -315,8 +324,10 @@ class Call:
             await self._push(frame)
         await self.play()
 
-    async def speak_frames(self, frames):
+    async def speak_frames(self, frames, turn):
         """Read out the answers in frames the page already has."""
+        if turn != self._turn:
+            frames = [f for f in frames if f.get("type") != "say"]
         for frame in frames:
             if frame.get("type") == "state" and frame.get("call") == "idle":
                 self._idle_pending = True
@@ -356,6 +367,12 @@ class Call:
         if self._play_task is not None and not self._play_task.done():
             return
         self._play_task = asyncio.ensure_future(self._play_loop())
+        self._play_task.add_done_callback(self._played)
+
+    def _played(self, _task):
+        # An answer may have come in while the loop was ending.
+        if self.queue and not self._closed:
+            self._start_play()
 
     async def _play_loop(self):
         try:
@@ -378,7 +395,17 @@ class Call:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    from .speech import SpeechError
+                    from .speech import SentenceError, SpeechError
+                    if isinstance(exc, SentenceError):
+                        # Its words are on the page; go on with the next.
+                        self.queue.finish()
+                        self._current_audio = None
+                        if not self._sentence_told:
+                            self._sentence_told = True
+                            await self._push({
+                                "type": "error",
+                                "message": f"Could not say that aloud: {exc}."})
+                        continue
                     message = str(exc) if isinstance(exc, SpeechError) \
                         else "could not speak through the engine"
                     self._speak_lost = True
@@ -420,9 +447,11 @@ class Call:
             await self._set_state("listening")
 
     async def stop_speaking(self):
-        """The client's ``stop`` frame: stop the sound, keep the work."""
-        if not self._closed and (self._state == "speaking"
-                                 or self._current_audio is not None):
+        """The client's ``stop`` frame: stop the sound, keep the work.
+
+        An answer still to come is shown, but not spoken either.
+        """
+        if not self._closed:
             await self.interrupt()
 
     # -- lifecycle -------------------------------------------------------------

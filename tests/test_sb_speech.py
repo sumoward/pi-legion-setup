@@ -322,6 +322,7 @@ class RealEngineTest(unittest.IsolatedAsyncioTestCase):
         conns = [FakeConn() for _ in range(9)]
         for conn in conns:
             conn.inbox.put_nowait(frame({"type": "ready"}))
+            conn.inbox.put_nowait(frame({"type": "error", "error": "no model"}))
             conn.drop()
         fake = FakeSpeech(conns, max_reconnects=2)
         with self.assertRaises(SpeechError):

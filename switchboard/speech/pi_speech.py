@@ -27,7 +27,7 @@ Reconnect with a limit: a dropped connection is re-opened up to
 (capped at ``backoff_cap``) before every reconnect, so an engine that
 sends one good frame and then drops cannot cause a busy loop.  The
 drop count is reset only by a frame received cleanly, never by a
-reconnect or its ``ready`` frame.  When the limit is reached the stream raises
+reconnect, its ``ready`` frame or an ``error``.  When the limit is reached the stream raises
 :class:`SpeechError` with a plain message.
 
 The device token, when one is set, is only ever presented in a
@@ -55,6 +55,7 @@ SEND_FAILED_MESSAGE = "could not send to the speech engine"
 log = logging.getLogger("switchboard.speech")
 
 SEND_WAIT = 5.0  # seconds a sentence waits for the connection
+CLOSE_WAIT = 1.0  # seconds a slow engine may take to say goodbye
 
 
 class SpeechError(RuntimeError):
@@ -62,6 +63,10 @@ class SpeechError(RuntimeError):
 
     The message is always plain and never contains a token.
     """
+
+
+class SentenceError(SpeechError):
+    """One sentence could not be spoken; the engine is still there."""
 
 
 class PiSpeech:
@@ -202,7 +207,7 @@ class _Stream:
         if self.on_drop is not None:
             self.on_drop()
         try:
-            await ws.close()
+            await asyncio.wait_for(ws.close(), CLOSE_WAIT)
         except Exception:
             pass
 
@@ -235,8 +240,9 @@ class _Stream:
                 while True:
                     frame = await self.ws.recv()
                     # Only a frame received cleanly resets the count; the
-                    # "ready" every new connection starts with does not.
-                    if self._dispatch(frame) != "ready":
+                    # "ready" every new connection starts with, or an
+                    # error, does not.
+                    if self._dispatch(frame) not in ("ready", "error"):
                         drops = 0
             except asyncio.CancelledError:
                 await self._close()

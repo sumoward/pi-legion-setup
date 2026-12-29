@@ -6,8 +6,10 @@ error for a voice it does not know, sound made faster than it plays.
 import asyncio
 import json
 import logging
+import threading
 import time
 import unittest
+from unittest import mock
 
 from switchboard import gateway as gateway_module
 from switchboard.core import Out
@@ -252,6 +254,49 @@ class TroubleTest(VoiceCase):
         self.core.waiting = [Out("say", "Text only now.")]
         await self.until(lambda: "Text only now." in self.page.texts("say"))
         self.assertEqual(len(self.page.sound), count)
+
+    async def test_one_bad_sentence_does_not_silence_the_call(self):
+        self.engine.finishes = False
+        await self.call()
+        for error in ({"type": "error", "id": "say-1", "error": "synthesis failed"},
+                      {"type": "error", "error": "names no sentence"}):
+            count = len(self.page.sound)
+            self.core.waiting = [Out("say", "Bad.")]
+            await self.until(lambda: len(self.page.sound) > count)
+            self.engine.sockets["/speak/stream"].push(error)
+            await self.until(lambda: self.page.calls()[-1] == "listening")
+        self.assertEqual(len(self.page.texts("error")), 1)
+        with mock.patch.object(gateway_module, "SOUND_WAIT", 0.05):
+            self.core.waiting = [Out("say", "Never finished.")]
+            await asyncio.sleep(0.4)
+            await self.until(lambda: self.page.calls()[-1] == "listening")
+        self.engine.finishes, count = True, len(self.page.sound)
+        self.core.waiting = [Out("say", "Good.")]
+        await self.until(lambda: len(self.page.sound) > count)
+
+    async def test_typing_does_not_hold_up_microphone_or_stop(self):
+        gate, answers = threading.Event(), self.core.answers
+        self.addCleanup(gate.set)
+        handle = self.core.handle
+
+        def slow(session, text):
+            if text == "slow":
+                gate.wait(5)
+            return handle(session, text)
+
+        self.core.handle = slow
+        answers["slow"] = [Out("say", "A late answer.")]
+        await self.call()
+        self.page.say({"type": "text", "text": "slow", "client_id": "a"})
+        await self.until(lambda: self.page.texts("heard"))
+        self.page.say(b"\x05\x00")
+        self.page.say({"type": "stop"})
+        await self.until(lambda: self.engine.sockets["/listen"].sent)
+        await self.until(lambda: "stop" in self.core.handled)
+        gate.set()
+        await self.until(lambda: "A late answer." in self.page.texts("say"))
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.page.sound, [])  # shown, not spoken
 
     async def test_typed_stop_silences(self):
         self.engine = FakeEngine(seconds=5)

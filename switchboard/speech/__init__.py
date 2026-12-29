@@ -9,6 +9,7 @@ from .pi_speech import (
     NOT_READY_MESSAGE,
     ListenStream,
     PiSpeech,
+    SentenceError,
     SpeakStream,
     SpeechError,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "NOT_READY_MESSAGE",
     "ListenStream",
     "PiSpeech",
+    "SentenceError",
     "SpeakStream",
     "SpeechError",
 ]

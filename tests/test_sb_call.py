@@ -9,6 +9,7 @@ import asyncio
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from switchboard.call import PROTECT_SECONDS, Call
@@ -369,6 +370,85 @@ class RealTimingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(speak.spoken, [])
         self.assertEqual([f.get("text") for f in frames.frames],
                          ["Claude, task 1, tidy.", "Half an ans"])
+
+    async def test_stop_also_drops_an_answer_still_to_come(self):
+        for how in ("spoken", "button"):
+            with self.subTest(how):
+                speak, core = FakeSpeak(block=False), GatedCore()
+                call = make_call(core, speak=speak)
+                asking = asyncio.ensure_future(call.utterance("status"))
+                self.assertTrue(await wait_until(lambda: core.handled))
+                stopping = asyncio.ensure_future(
+                    call.handle_final("Stop.") if how == "spoken" else call.stop_speaking())
+                await asyncio.sleep(0.02)
+                core.gate.set()
+                core.outs = []
+                await asyncio.gather(asking, stopping)
+                await asyncio.sleep(0.02)
+                self.assertEqual(speak.spoken, [])
+
+    async def test_stop_drops_an_answer_waiting_for_brian_to_finish(self):
+        speak = FakeSpeak(block=False)
+        call = make_call(ScriptedCore(), speak=speak)
+        await call.speech_start()
+        await call.deliver([Out("say", "A long answer.")])
+        call._schedule(call.speech_end())
+        await call.handle_final("Stop.")
+        await asyncio.sleep(0.02)
+        self.assertEqual(speak.spoken, [])
+
+    async def test_no_calls_off_a_task_while_it_is_read_back(self):
+        speak, core = FakeSpeak(block=True), ScriptedCore([[Out("say", "Pi, task 1.")]])
+        call = make_call(core, speak=speak)
+        await call.utterance("Pi, check the build")
+        self.assertTrue(await wait_until(lambda: speak.spoken))
+        await call.speech_start()
+        await call.handle_final("No.")
+        await call.handle_final("No tasks yet.")  # its own voice
+        self.assertEqual(core.handled, ["Pi, check the build", "No."])
+
+    def test_every_way_the_core_hears_no_gets_through(self):
+        from switchboard import call, core
+        for words in core._NO_WORDS | {"Cancel that."}:
+            self.assertTrue(call._UNDO.fullmatch(words.strip(" .")), words)
+
+    async def test_talking_very_long_keeps_the_guard_and_the_state(self):
+        speak, core = FakeSpeak(block=True), ScriptedCore()
+        call = make_call(core, speak=speak)
+        with mock.patch("switchboard.call.TALK_LIMIT", 0.01):
+            await call.speech_start()
+            await call.deliver([Out("say", "An answer.")])
+            self.assertTrue(await wait_until(lambda: speak.spoken))
+        await call.handle_final("so that is what I meant")
+        self.assertEqual(core.handled, ["so that is what I meant"])
+        self.assertEqual(call.state, "speaking")
+        await call.handle_final("Claude, delete the old branch")  # an echo
+        self.assertEqual(len(core.handled), 1)
+        speak.release()
+        self.assertTrue(await wait_until(lambda: call.state == "listening"))
+
+    async def test_an_answer_that_lands_as_speaking_ends_is_spoken(self):
+        speak = FakeSpeak(block=False)
+
+        async def slow_page(frame):
+            await asyncio.sleep(0.02)
+
+        call = make_call(ScriptedCore(), speak=speak, emit=slow_page)
+        call._enqueue(Out("say", "One."))
+        await call.play()
+        self.assertTrue(await wait_until(lambda: speak.spoken and not call.queue))
+        call._enqueue(Out("say", "Two."))
+        await call.play()
+        self.assertTrue(await wait_until(lambda: len(speak.spoken) == 2))
+
+    async def test_losing_the_engine_after_hanging_up_changes_nothing(self):
+        frames = FrameCollector()
+        core = ScriptedCore([[Out("state", "hang_up", data={"call": "idle"})]])
+        call = make_call(core, emit=frames)
+        await call.utterance("hang up")
+        await call.attach_listen(FakeListen(error=SpeechError(GAVE_UP_MESSAGE)))
+        self.assertEqual(call.state, "idle")
+        self.assertFalse([f for f in frames.frames if f["type"] == "error"])
 
     async def test_nothing_is_routed_after_hanging_up(self):
         core = ScriptedCore([[Out("state", "hang_up", data={"call": "idle"})]])

@@ -112,7 +112,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .call import Call
 from .router import parse as parse_route
-from .speech import PiSpeech, SpeechError
+from .speech import PiSpeech, SentenceError
 
 __all__ = [
     "DEFAULT_HOST",
@@ -146,6 +146,7 @@ SPEECH_TOKEN_ENV = "VOICE_TOKEN"  # the name pi-speech itself uses
 LEAD_SECONDS = 0.2           # sound sent ahead of playback
 _SOUND_BYTES = 44100 * 2     # one second of 44.1 kHz mono PCM16
 _PIECE_BYTES = 4410          # 50 ms of it
+SOUND_WAIT = 15.0            # longest silence from the engine mid-sentence
 _MAX_MIC_BYTES = 64 * 1024   # two seconds of 16 kHz mono PCM16
 _NO_AUDIO = {"type": "error",
              "message": "Audio is not available yet; please type."}
@@ -323,12 +324,15 @@ class EngineSpeakSink:
         self._playing = {}  # id -> queue of pcm, None (end) or an error
         self._stream = engine.speak(
             on_audio=self._put, on_done=self._put,
-            on_error=lambda id, message: self._put(id, SpeechError(message)))
+            on_error=lambda id, message: self._put(id, SentenceError(message)))
         self._stream.on_drop = self._end_all
         self._task = asyncio.ensure_future(self._stream.run())
         self._task.add_done_callback(self._run_over)
 
     def _put(self, id, item=None):
+        if id is None:  # an error that names no sentence: the current one
+            self._end_all(item)
+            return
         queue = self._playing.get(id)
         if queue is not None:
             queue.put_nowait(item)
@@ -347,7 +351,13 @@ class EngineSpeakSink:
         ends = 0.0  # when the page will have played everything sent
         try:
             await self._stream.speak(id, text, lane)
-            while (item := await queue.get()) is not None:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), SOUND_WAIT)
+                except TimeoutError:
+                    raise SentenceError("the speech engine did not finish") from None
+                if item is None:
+                    break
                 if isinstance(item, BaseException):
                     raise item
                 for at in range(0, len(item), _PIECE_BYTES):
@@ -381,6 +391,10 @@ class _Voice:
         self._told = False
         self.call = None
         self.headphones = False
+
+    @property
+    def state(self):
+        return "listening" if self.call is None else self.call.state
 
     async def _emit(self, frame):
         if frame.get("type") == "state":  # add the lanes and tasks
@@ -826,6 +840,7 @@ class Gateway:
         call = voice.call
         if call is not None and parse_route(text).kind in ("stop", "hang_up"):
             await call.stop_speaking()
+        turn = call.turn if call is not None else None
         for frame in early:
             await send(frame)
         task = asyncio.ensure_future(
@@ -844,10 +859,10 @@ class Gateway:
             await send(frame)
         if call is not None and call is voice.call:
             await call.speak_frames(
-                [json.loads(frame) for frame in encoded[len(early):]])
+                [json.loads(frame) for frame in encoded[len(early):]], turn)
             await send(self._state_frame(call.state))
 
-    async def _handle_message(self, send, raw, voice):
+    async def _handle_message(self, send, raw, voice, texts):
         if isinstance(raw, (bytes, bytearray)):
             await voice.feed(raw)
             return
@@ -866,9 +881,9 @@ class Gateway:
             voice.headphones = bool(message.get("headphones", False))
             if voice.call is not None:
                 voice.call.set_headphones(voice.headphones)
-            await send(self._state_frame("listening"))
+            await send(self._state_frame(voice.state))
         elif kind == "text":
-            await self._handle_text(send, message, voice)
+            texts.put_nowait(message)
         elif kind == "stop":
             # Stop speaking only; the core keeps work and reports.
             if voice.call is not None:
@@ -882,7 +897,7 @@ class Gateway:
                 frames = []
             for frame in frames:
                 await send(frame)
-            await send(self._state_frame("listening"))
+            await send(self._state_frame(voice.state))
         elif kind == "audio_start":
             await voice.start()
         elif kind == "audio_stop":
@@ -934,11 +949,20 @@ class Gateway:
                         await send(frame)
                     await send(self._state_frame(final_call))
 
+        # Typed messages wait for the core one at a time, in order, but
+        # never hold up the microphone or the stop button.
+        texts = asyncio.Queue()
+
+        async def handle_texts():
+            while (message := await texts.get()) is not None:
+                await self._handle_text(send, message, voice)
+
+        writer = asyncio.ensure_future(handle_texts())
         poller = asyncio.ensure_future(poll_outbox())
         try:
             await send(self._state_frame("listening"))
             async for raw in connection:
-                await self._handle_message(send, raw, voice)
+                await self._handle_message(send, raw, voice, texts)
         except Exception:
             # A dropped call is ordinary; the slot frees below and
             # the session (focus, held text, report) is kept.
@@ -946,6 +970,8 @@ class Gateway:
         finally:
             poller.cancel()
             await voice.stop()
+            texts.put_nowait(None)
+            await asyncio.gather(writer, return_exceptions=True)
             if self._active is connection:
                 self._active = None
 

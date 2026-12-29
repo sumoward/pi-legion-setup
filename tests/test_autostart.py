@@ -258,6 +258,20 @@ class TestAutostartSetup(unittest.TestCase):
             self.assertFalse((user_dir / 'pi-peer-link.timer').exists())
             self.assertTrue((user_dir / 'pi-dashboard.service').is_file())
 
+    def test_wall_waits_for_basalt_to_load_its_model(self):
+        script = REPO / 'wsl' / 'ensure-swarm-wall.sh'
+        for body, state in (('{"status": "ok", "loaded": false}', 'DOWN'), ('{"status": "ok", "loaded": true}', 'OK')):
+            with self.subTest(state), tempfile.TemporaryDirectory() as tmp:
+                for name, code in (('curl', f"echo '{body}'"), ('tmux', 'exit 1')):
+                    stub = Path(tmp) / name
+                    stub.write_text(f'#!/usr/bin/env bash\n{code}\n')
+                    stub.chmod(0o755)
+                # The script puts ~/.local/bin and ~/.npm-global/bin first, so keep HOME empty.
+                env = {**os.environ, 'HOME': tmp, 'XDG_CONFIG_HOME': f'{tmp}/.config', 'PATH': f"{tmp}:{os.environ['PATH']}"}
+                result = subprocess.run(['bash', str(script), '--check', '--backend', 'basalt'], env=env,
+                                        capture_output=True, text=True)
+                self.assertIn(f'WALL_BACKEND={state} (basalt)', result.stdout)
+
     def test_ensure_swarm_wall_once_and_already_running(self):
         script = REPO / 'wsl' / 'ensure-swarm-wall.sh'
         with tempfile.TemporaryDirectory() as tmp:

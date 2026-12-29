@@ -21,7 +21,7 @@ class UpdateLegionTest(herdr.SupervisorHerdrTest):
         self.home = self.root / "home"
         self.remote = self.root / "remote"
         self.checkout = self.root / "checkout"
-        for folder in ("supervisor", "wsl", "tests"):
+        for folder in ("supervisor", "wsl", "tests", "config"):
             shutil.copytree(REPO / folder, self.remote / folder, ignore=shutil.ignore_patterns("__pycache__"))
         (self.remote / "tests/test_tiny.py").write_text(
             "import unittest\n\n\nclass Tiny(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
@@ -68,7 +68,8 @@ esac
         self.assertIn("both roles passed it", output)
         self.assertIn("FINISHED at", output)
         self.assertTrue((self.checkout / "new.txt").exists())
-        self.assertTrue((self.home / ".local/share/pi-swarm/wsl/pi_git_guard.py").exists())
+        for name in ("wsl/pi_git_guard.py", "wsl/pi_role_limits.mjs", "config/models.basalt.example.json"):
+            self.assertTrue((self.home / ".local/share/pi-swarm" / name).exists(), name)
         self.assertTrue(self.timer.exists())
 
     def test_failed_rehearsal_is_not_reported_as_finished(self):

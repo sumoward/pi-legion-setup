@@ -48,8 +48,20 @@ API decisions (the contract leaves these open; later jobs rely on them):
   said to answer later, and the next utterance is offered as a message
   (an async task). Two sessions never share a connection, history or
   turns: the lane gets the session key as its conversation token.
-- ``ask_all`` still answers "not available yet" (SB-19 builds it).
-  An ``approval`` route only shows a card
+- Ask everyone (SB-19): ``ask_all`` puts one question to every
+  enabled live lane separately, each with its own token
+  ``(session, lane)``, so no lane sees another's answer and sessions
+  never share history. Pieces are data: cleaned through
+  ``speaker.speakable`` into the report line, never routed. The header
+  is spoken at once; every finished answer is appended as a report
+  line, read one at a time with ``next`` / ``repeat`` (``stop`` keeps
+  the report). A lane that has not answered within ``ASK_TIMEOUT``
+  seconds is interrupted and skipped, and the skip is said, so one
+  slow lane never delays the others. A lane with ``private_ok=False``
+  is left out of the private call and that is said; lanes with
+  ``live=False`` are not asked. ``ask_all`` is a control phrase, so it
+  works while connected without hanging up, and focus is untouched.
+- An ``approval`` route only shows a card
   (``Out(kind="card", data={"approval": ref})``); it executes
   nothing, approves nothing and touches no lane.
 - Text coming back from a lane is data: it is spoken (through
@@ -67,9 +79,12 @@ from dataclasses import dataclass, field
 from .router import ALIASES, LANES, parse
 from .speaker import speakable
 
-__all__ = ["DISPATCH_DELAY", "Out", "Switchboard"]
+__all__ = ["ASK_TIMEOUT", "DISPATCH_DELAY", "Out", "Switchboard"]
 
 DISPATCH_DELAY = 2.0
+# A lane that has not answered within this many seconds is skipped
+# and the skip is said (SB-19).
+ASK_TIMEOUT = 45.0
 # The exact words a lane uses when the local model is busy (SB-13);
 # core says them verbatim instead of a generic failure.
 BUSY_MESSAGE = "the local model is busy"
@@ -140,6 +155,25 @@ class _Pending:
     timer: object = None
 
 
+@dataclass
+class _Ask:
+    """One asked answer: its own thread, token and deadline (SB-19)."""
+
+    session: str
+    lane_id: str
+    name: str
+    question: str
+    token: object
+    report: list
+    deadline: float
+    key: str = field(default_factory=lambda: uuid.uuid4().hex)
+    pieces: list = field(default_factory=list)
+    skipped: bool = False
+    done: bool = False
+    timer: object = None
+    thread: object = None
+
+
 def _normalise(text):
     return re.sub(r"\s+", " ", (text or "").strip().lower()).strip(" .,?!;:")
 
@@ -151,6 +185,13 @@ def _title(text):
     if len(title) > 80:
         title = title[:80].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
     return title or "the task"
+
+
+def _join_names(names):
+    """Spoken list: "A", "A and B", "A, B and C"."""
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _spoken_name(lane_id, lane=None):
@@ -176,6 +217,7 @@ class Switchboard:
         self._outbox = []           # (session, Out) from async sends
         self._seen_events = set()   # (task id, lane event key)
         self._threads = {}          # session key -> live answer threads
+        self._asks = {}             # ask key -> _Ask, running (SB-19)
 
     # -- clock -----------------------------------------------------------
 
@@ -245,9 +287,12 @@ class Switchboard:
             # "no" at/after 2s cancels sent work through its lane and
             # "no" inside 2s still finds the dispatch pending.
             self._flush_due()
+            # A lane that has not answered within ASK_TIMEOUT is
+            # skipped here, so a hung lane never delays the others.
+            outs = self._check_asks(session_key)
             ready = state.response_outs
             state.response_outs = []
-            outs = self._drain_outbox(session_key)
+            outs.extend(self._drain_outbox(session_key))
             outs.extend(ready)
             self._log_turn(session_key, "user", text)
             outs.extend(self._route(session_key, state, text))
@@ -263,14 +308,17 @@ class Switchboard:
         with self._lock:
             self._flush_due()
             if session is None:
-                outs = [out for _key, out in self._outbox]
+                outs = self._check_asks(None)
+                drained = [out for _key, out in self._outbox]
                 self._outbox.clear()
+                outs.extend(drained)
                 for state in self._sessions.values():
                     outs.extend(state.response_outs)
                     state.response_outs = []
                 return outs
             session_key = str(session)
-            outs = self._drain_outbox(session_key)
+            outs = self._check_asks(session_key)
+            outs.extend(self._drain_outbox(session_key))
             state = self._sessions.get(session_key)
             if state is not None:
                 outs.extend(state.response_outs)
@@ -371,7 +419,7 @@ class Switchboard:
         if kind == "talk":
             return self._talk_route(session_key, state, route)
         if kind == "ask_all":
-            return [self._say(state, "Asking everyone is not available yet.")]
+            return self._ask_all(session_key, state, route.text)
         return [self._say(state, "That is not available yet.")]
 
     def _hold(self, session_key, state, text):
@@ -598,6 +646,168 @@ class Switchboard:
                 outs = [Out("say", f"{active.name} could not answer.",
                             lane=active.lane_id)]
         state.response_outs.extend(outs)
+
+    # -- ask everyone (SB-19) -------------------------------------------------
+
+    def _ask_all(self, session_key, state, text):
+        """Put one question to every enabled live lane, each separately.
+
+        Every lane gets its own token ``(session, lane)``, so no lane
+        sees another's answer and sessions never share history. The
+        header is spoken at once; each finished answer becomes a report
+        line read one at a time with ``next`` / ``repeat``.
+        """
+        text = (text or "").strip()
+        if not text:
+            return [self._say(state, "What should I ask?")]
+        asked, left_out = [], []
+        for lane_id, lane in self.lanes.items():
+            if not getattr(lane, "live", False):
+                continue  # only live lanes hold a spoken conversation
+            if getattr(lane, "private_ok", False):
+                asked.append((lane_id, lane))
+            else:
+                left_out.append(lane_id)
+        outs = []
+        report = None
+        if asked:
+            names = [_spoken_name(lane_id, lane) for lane_id, lane in asked]
+            header = f"Asking {_join_names(names)}."
+            report = [header]
+            state.report = report
+            state.report_index = 0
+            outs.append(self._say(state, header))
+        for lane_id in left_out:
+            name = _spoken_name(lane_id, self.lanes.get(lane_id))
+            outs.append(self._say(
+                state,
+                f"{name} doesn't take private questions, "
+                "so I left it out.",
+                lane=lane_id))
+        if not asked:
+            outs.append(self._say(state, "There is nobody to ask."))
+            return outs
+        for lane_id, lane in asked:
+            ask = _Ask(session=session_key, lane_id=lane_id,
+                       name=_spoken_name(lane_id, lane), question=text,
+                       token=(session_key, lane_id), report=report,
+                       deadline=self._now() + ASK_TIMEOUT)
+            self._asks[ask.key] = ask
+            ask.timer = self._schedule(
+                ASK_TIMEOUT,
+                lambda key=ask.key: self._ask_timer_fired(key))
+            worker = threading.Thread(target=self._ask_stream,
+                                      args=(ask, lane), daemon=True)
+            ask.thread = worker
+            self._threads.setdefault(session_key, []).append(worker)
+            worker.start()
+        return outs
+
+    def _ask_stream(self, ask, lane):
+        """Consume one lane's answer in the background; pieces are data.
+
+        ``converse`` may wait for the model, so it runs here and never
+        under the lock: a hung lane holds only its own thread.
+        """
+        error = None
+        stream = ()
+        try:
+            stream = lane.converse(ask.token, ask.question)
+            for piece in stream:
+                with self._lock:
+                    if ask.skipped:
+                        break
+                    ask.pieces.append(piece)
+        except Exception as exc:
+            error = exc
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            with self._lock:
+                threads = self._threads.get(ask.session)
+                if threads is not None and ask.thread in threads:
+                    threads.remove(ask.thread)
+                self._finalize_ask(ask, error)
+
+    def _finalize_ask(self, ask, error):
+        """End one asked answer: store it under its own lane, add a line.
+
+        A skipped lane stores nothing: its skip line is already in the
+        report. The answer is stored as its own turns row with
+        ``speaker=lane_id, lane=lane_id`` (the convention SB-15 pins).
+        """
+        ask.done = True
+        if ask.timer is not None and hasattr(ask.timer, "cancel"):
+            try:
+                ask.timer.cancel()
+            except Exception:
+                pass
+        self._asks.pop(ask.key, None)
+        if ask.skipped:
+            return
+        text = "".join(ask.pieces)
+        if text:
+            self._log_turn(ask.session, ask.lane_id, text,
+                           lane=ask.lane_id)
+        _key, state = self._session(ask.session)
+        if state.report is not ask.report:
+            return  # the report moved on (status, hang up): no line
+        if text:
+            clean = " ".join(speakable(text))
+            line = (f"{ask.name} said: {clean}" if clean
+                    else f"{ask.name} said nothing.")
+        elif error is not None:
+            line = f"{ask.name} could not answer."
+        else:
+            return  # nothing heard, no error, not skipped: no line
+        state.report.append(line)
+
+    def _check_asks(self, session_key=None):
+        """Skip lanes whose answer has not arrived within ASK_TIMEOUT.
+
+        Driven by ``handle`` / ``tick`` (and by the clock's scheduler
+        when it has one), mirroring the due-dispatch machinery, so a
+        hung lane is interrupted and the skip is said without waiting
+        on the lane.
+        """
+        outs = []
+        now = self._now()
+        for ask in list(self._asks.values()):
+            if session_key is not None and ask.session != session_key:
+                continue
+            if ask.skipped or ask.done or now < ask.deadline:
+                continue
+            _key, state = self._session(ask.session)
+            out = self._skip_ask(state, ask)
+            if out is not None:
+                outs.append(out)
+        return outs
+
+    def _ask_timer_fired(self, key):
+        with self._lock:
+            ask = self._asks.get(key)
+            if (ask is not None and not ask.skipped and not ask.done
+                    and self._now() >= ask.deadline):
+                _key, state = self._session(ask.session)
+                out = self._skip_ask(state, ask)
+                if out is not None:
+                    self._outbox.append((ask.session, out))
+
+    def _skip_ask(self, state, ask):
+        """One slow lane: interrupt it, say so, mark the report line."""
+        ask.skipped = True
+        lane = self.lanes.get(ask.lane_id)
+        if lane is not None:
+            try:
+                lane.interrupt(ask.token)
+            except Exception:
+                pass  # interrupt never raises, but never trust a lane
+        line = f"{ask.name} took too long; I skipped it."
+        if state.report is ask.report:
+            state.report.append(line)
+        return self._say(state, line, lane=ask.lane_id)
 
     # -- dispatch ------------------------------------------------------------
 

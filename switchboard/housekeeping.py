@@ -53,7 +53,7 @@ def _copy(source, target_path):
 
 def _integrity_check(path):
     """Return the first integrity_check row of a copy, opened read-only."""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True)
     try:
         return conn.execute("PRAGMA integrity_check").fetchone()[0]
     finally:
@@ -84,27 +84,32 @@ def backup(ledger, backup_dir=None, now=None):
     stamp = datetime.datetime.fromtimestamp(
         now, datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     dest = backup_dir / f"{BACKUP_PREFIX}{stamp}.db"
+    # Not named like a backup until it is checked, so a copy cut short by a
+    # crash is never counted, and one made in the same second is not lost.
+    partial = backup_dir / f"{BACKUP_PREFIX}partial"
     try:
+        _remove_partial(partial)
         with ledger._lock:
-            _copy(ledger._conn, dest)
-        result = _integrity_check(dest)
+            _copy(ledger._conn, partial)
+        result = _integrity_check(partial)
         if result != "ok":
             raise BackupError(
-                f"integrity_check on {dest} returned {result!r}")
+                f"integrity_check on the copy returned {result!r}")
+        partial.replace(dest)
     except BackupError:
-        _remove_partial(dest)
+        _remove_partial(partial)
         raise
     except Exception as exc:
-        _remove_partial(dest)
+        _remove_partial(partial)
         raise BackupError(f"backup of {ledger.path} failed: {exc}") from exc
     _rotate(backup_dir)
     return dest
 
 
-def _remove_partial(dest):
+def _remove_partial(partial):
     """Delete a failed copy and any journal sidecars, keep everything old."""
-    for suffix in ("", "-wal", "-shm"):
-        Path(str(dest) + suffix).unlink(missing_ok=True)
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        Path(str(partial) + suffix).unlink(missing_ok=True)
 
 
 def prune_turns(ledger, now=None):
@@ -147,13 +152,17 @@ def main(argv=None):
     parser.add_argument("--backup-dir", default=None,
                         help="where copies go (default: <ledger-dir>/backups)")
     args = parser.parse_args(argv)
+    if not Path(args.ledger_path).is_file():  # opening it would create an empty one
+        print(json.dumps({"ok": False, "error": f"no ledger at {args.ledger_path}"}))
+        return 1
     from switchboard.ledger import Ledger
     ledger = Ledger(args.ledger_path)
     try:
-        print(json.dumps(run(ledger, backup_dir=args.backup_dir)))
+        summary = run(ledger, backup_dir=args.backup_dir)
     finally:
         ledger.close()
-    return 0
+    print(json.dumps(summary))
+    return 0 if summary["ok"] else 1
 
 
 if __name__ == "__main__":

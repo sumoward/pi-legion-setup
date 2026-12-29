@@ -1,5 +1,7 @@
 """SB-24 housekeeping: verified backups, safe rotation, turns-only clean-up."""
+import contextlib
 import datetime
+import io
 import sqlite3
 import tempfile
 import time
@@ -109,6 +111,25 @@ class TestFailedCopyKeepsOldOnes(HousekeepingCase):
         self.assertEqual(self.stamps(), old)
         self.assertEqual(len(list(self.backup_dir.iterdir())), 2)
 
+    def test_failure_in_the_same_second_keeps_the_first_copy(self):
+        old = self.make_good_backups(1)
+        with mock.patch.object(housekeeping, "_integrity_check",
+                               return_value="corrupt"):
+            with self.assertRaises(BackupError):
+                backup(self.ledger, backup_dir=self.backup_dir, now=hour(0))
+        self.assertEqual(self.stamps(), old)
+
+    def test_copy_cut_short_by_a_crash_never_counts_as_a_backup(self):
+        def killed(source, target):
+            Path(target).write_text("half a copy")
+            raise KeyboardInterrupt
+        with mock.patch.object(housekeeping, "_copy", side_effect=killed):
+            with self.assertRaises(KeyboardInterrupt):
+                backup(self.ledger, backup_dir=self.backup_dir, now=hour(0))
+        self.assertEqual(self.stamps(), [])
+        backup(self.ledger, backup_dir=self.backup_dir, now=hour(1))
+        self.assertEqual(len(list(self.backup_dir.iterdir())), 1)
+
     def test_rotation_keeps_newest_14_and_touches_nothing_else(self):
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         decoys = ["notes.txt", "ledger-backup.txt", "ledger.db"]
@@ -193,6 +214,25 @@ class TestRunSummary(HousekeepingCase):
         self.assertIn("boom", summary["error"])
         self.assertIsNone(summary["backup"])
         self.assertEqual(summary["turns_pruned"], 0)  # fresh turns survive
+
+
+class TestCommand(HousekeepingCase):
+    def call(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return housekeeping.main([*map(str, args), "--backup-dir",
+                                      str(self.backup_dir)])
+
+    def test_exit_code_tells_the_timer_whether_it_worked(self):
+        self.assertEqual(self.call(self.ledger.path), 0)
+        with mock.patch.object(housekeeping, "_copy",
+                               side_effect=sqlite3.OperationalError("boom")):
+            self.assertEqual(self.call(self.ledger.path), 1)
+
+    def test_wrong_path_fails_and_creates_nothing(self):
+        wrong = Path(self.tmp.name) / "typo.db"
+        self.assertEqual(self.call(wrong), 1)
+        self.assertFalse(wrong.exists())
+        self.assertFalse(self.backup_dir.exists())
 
 
 if __name__ == "__main__":

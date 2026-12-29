@@ -295,6 +295,21 @@ class BasaltListenerTest(unittest.TestCase):
         with self.assertRaisesRegex(profile.SwitchError, "unrecognized Basalt process"):
             self.io.snapshot()
 
+    def test_cpu_whisper_is_left_alone_and_gpu_whisper_is_found(self):
+        server = self.io.basalt.parent / "server.py"
+        self.io.whisper_scripts = [server]
+        for pid, extra in ((20, []), (21, ["--cpu"])):
+            self.data["processes"].append(self.process(pid, 0, "pythonw.exe", 90)
+                                          | {"CommandLine": json.dumps(["pythonw.exe", str(server), *extra])})
+        with patch.object(profile, "windows_argv", side_effect=json.loads):
+            self.assertEqual(self.io.snapshot()["whisper"], [20])
+
+    def test_gpu_whisper_is_started_with_the_argument_its_launcher_needs(self):
+        self.io.launcher = Path("/startup/LegionWhisperService.cmd")
+        with patch.object(profile.os, "startfile", create=True) as start:
+            self.io.start("whisper", lambda: None)
+        start.assert_called_once_with(self.io.launcher, arguments="gpu")
+
     def test_stop_ends_the_whole_tree_in_one_command(self):
         with patch.object(profile.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
             self.io.stop("basalt", lambda: None)

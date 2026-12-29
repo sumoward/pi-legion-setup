@@ -68,6 +68,19 @@ describe("postAudioToTranscription", () => {
     expect((seenBody as FormData).get("model")).toBe("large-v3-turbo");
   });
 
+  test("falls back to CPU Whisper only when the default GPU one is unreachable", async () => {
+    const seen: string[] = [];
+    const fetchFn = (async (url: string) => {
+      seen.push(url);
+      if (url.includes(":8765")) throw new TypeError("connection refused");
+      return new Response(JSON.stringify({ text: "from cpu" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    expect(await postAudioToTranscription(new Blob(["x"]), { fetchFn })).toBe("from cpu");
+    expect(seen.map((url) => new URL(url).port)).toEqual(["8765", "8766"]);
+    const endpoint = "http://127.0.0.1:8765/v1/audio/transcriptions";
+    await expect(postAudioToTranscription(new Blob(["x"]), { endpoint, fetchFn })).rejects.toThrow("refused");
+  });
+
   test("refuses non-localhost endpoint (no cloud in Free Mode)", async () => {
     await expect(
       postAudioToTranscription(new Blob(["x"]), { endpoint: "https://api.openai.com/v1/audio/transcriptions" })

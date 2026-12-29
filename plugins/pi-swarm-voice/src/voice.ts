@@ -103,7 +103,8 @@ export function parseVoiceCommand(
   return { ...base, kind: "dispatch", target: fallbackTarget, task: trimmed, matchedPrefix: false };
 }
 
-export const LOCAL_WHISPER_URL = "http://127.0.0.1:8765/v1/audio/transcriptions";
+/** GPU Whisper first, then the CPU copy that runs beside Basalt. */
+export const LOCAL_WHISPER_URLS = [8765, 8766].map((port) => `http://127.0.0.1:${port}/v1/audio/transcriptions`);
 
 export async function postAudioToTranscription(
   audio: Blob,
@@ -114,16 +115,21 @@ export async function postAudioToTranscription(
     fetchFn?: typeof fetch;
   } = {}
 ): Promise<string> {
-  const endpoint = opts.endpoint ?? LOCAL_WHISPER_URL;
-  const url = new URL(endpoint);
-  if (!["127.0.0.1", "localhost", "::1"].includes(url.hostname)) {
-    throw new Error(`Refusing non-localhost Whisper endpoint: ${url.hostname}`);
+  const endpoints = opts.endpoint ? [opts.endpoint] : LOCAL_WHISPER_URLS;
+  for (const { hostname } of endpoints.map((endpoint) => new URL(endpoint))) {
+    if (!["127.0.0.1", "localhost", "::1"].includes(hostname)) {
+      throw new Error(`Refusing non-localhost Whisper endpoint: ${hostname}`);
+    }
   }
   const form = new FormData();
   form.append("file", audio, opts.filename ?? "audio.webm");
   form.append("model", opts.model ?? "large-v3-turbo");
   const doFetch = opts.fetchFn ?? fetch;
-  const res = await doFetch(endpoint, { method: "POST", body: form });
+  const post = (endpoint: string) => doFetch(endpoint, { method: "POST", body: form });
+  const res = await post(endpoints[0]!).catch((err) => {
+    if (!endpoints[1]) throw err;
+    return post(endpoints[1]);
+  });
   if (!res.ok) throw new Error(`Whisper transcription failed: HTTP ${res.status}`);
   const data = (await res.json()) as { text?: unknown };
   if (typeof data.text !== "string") throw new Error("Whisper response missing text field");

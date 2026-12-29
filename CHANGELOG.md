@@ -32,6 +32,10 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- Whisper runs beside Basalt: profile switches leave the CPU copy on port 8766
+  alone, and the meeting recorder and voice plugin use it when the GPU copy is
+  off. `backend_profile.py` now passes `gpu` to `LegionWhisperService.cmd`, which
+  must exit without it so that GPU Whisper no longer starts at sign-in.
 - Autostart and profile switches accept the Python child of `basalt.exe` that
   holds port 8080, and stop Basalt as one process tree.
 - `wsl/update-legion.sh` exits 1 and says so when the start-up rehearsal fails,

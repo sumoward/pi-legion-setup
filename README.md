@@ -6,6 +6,10 @@ Give it a job and a lead agent breaks it down and delegates. Workers build and r
 
 **Legion deployment vs. fresh setup:** The [20 Dec handover record](docs/BASALT-DEFAULT-2026-12-20.md) reports Basalt and Herdr as the Legion defaults, with Ollama and tmux kept for rollback. The stock installer below still provisions the Ollama/tmux layout for a fresh setup; on Brian's Legion, Herdr is the default terminal and Basalt Qwen is the default local model, with tmux and Ollama retained as rollback. See the [Legion acceptance and upgrade runbook](docs/LEGION-HARDENING-RUNBOOK.md) before changing an existing installation.
 
+**New here? Start with [Using Pi Swarm](docs/wiki/Using-Pi-Swarm.md):** what it is, what it is good for, and how to use it, with pictures.
+
+![The live page during a real job](docs/assets/using/live-page.png)
+
 ## Watch the swarm running
 
 The animation and walkthrough are illustrative, not evidence of current Legion state.
@@ -40,7 +44,8 @@ None of this is radical, and that is the point. I combined good, open, inspectab
 ## Architecture
 
 Windows runs the GPU services on IPv4 loopback: Basalt `127.0.0.1:8080`, Ollama
-`127.0.0.1:11434`, and Whisper `127.0.0.1:8765`, as residency permits. WSL runs Pi
+`127.0.0.1:11434`, and GPU Whisper `127.0.0.1:8765`, as residency permits. CPU Whisper
+on `127.0.0.1:8766` uses no graphics memory and runs beside Basalt. WSL runs Pi
 and the panes, using mirrored networking without opening a LAN port. In a
 structured job, the **lead** plans, **worker1** builds in the sole writable
 candidate worktree, and the operator freezes its committed SHA. **Worker2**
@@ -107,8 +112,8 @@ sequenceDiagram
 
 - **Windows Pi** = Direct desktop chat, with **`Win+H`** as a separate OS dictation option. Native Pi and the optional Kimi-first route (`fallback/builder`) are not isolated; launch fail-closed Free Mode through WSL.
 - **WSL2 Ubuntu Pi + Herdr (default) / `tmux` (fallback)** — The default interactive wall has `lead`, `worker1`, `worker2`, `worker3`, and a plain `shell`. Tmux uses immutable `@pi_role` tags and a separate `ops` window; start a new wall with `PI_WORKER_COUNT=2` for the legacy four-pane layout. Structured jobs use revisioned v3 `.swarm/<task-id>.json` state and do not respawn the wall.
-- **Basalt by default, Ollama rollback** — Basalt serves Qwen4 on `127.0.0.1:8080`; Ollama on Windows (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) is the explicit rollback backend, shared into WSL2 over mirrored networking with a 12 GB VRAM admission guard (`check-vram`). GPU Whisper stays off while Basalt serves; the standalone voice page can use CPU Whisper instead.
-- **Local Whisper Dictation (`127.0.0.1:8765`)** — Resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
+- **Basalt by default, Ollama rollback** — Basalt serves Qwen4 on `127.0.0.1:8080`; Ollama on Windows (`http://localhost:11434`, `OLLAMA_KEEP_ALIVE=30m`) is the explicit rollback backend, shared into WSL2 over mirrored networking with a 12 GB VRAM admission guard (`check-vram`). GPU Whisper stays off while Basalt serves; dictation, the voice page and the meeting recorder use CPU Whisper instead.
+- **Local Whisper Dictation** — Beside Basalt it runs on the processor (`127.0.0.1:8766`; a few seconds a clip). With Ollama it can use the graphics card (`127.0.0.1:8765`): resident Windows `faster-whisper large-v3-turbo` (`~1.6–1.8 GiB` VRAM, `0.254 s` on 10s clips) + non-admin `Right Ctrl` / `F13` hold-to-talk (`Esc` cancel, zero auto-send, `ClipboardAll` preserved). Co-resides cleanly in VRAM alongside `qwen3.5:9b` (`1.84 GiB` headroom) and yields VRAM on demand via `/admin/unload`. See **[docs/WHISPER-DICTATION.md](docs/WHISPER-DICTATION.md)**.
 - **Bundled Voice & Control Plugin** — Complete Antigravity MCP App in **[plugins/pi-swarm-voice/](plugins/pi-swarm-voice/)** (deployed via `scripts/06-install-voice-plugin.ps1`), plus Windows dispatcher (`scripts/swarm.ps1`), headless background queue supervisor (`supervisor/pi-supervisor.sh`), owner-gated GitHub Actions runner (`legion-wsl`), and non-admin logon autostart (`scripts/legion-autostart.ps1`).
 - **Audit-First Safety** — Self-authored, zero-dependency `damage-control.ts` (loads `config/damage-control-rules.yaml`, blocks bash secret reads & split-flag `rm -r -f`, enforces `$0.50` / `$0.00` shared task budget caps, persists `~/pi-logs/cost-ledger.jsonl`), `free-mode.ts` (`/free`), `purpose-gate.ts` (`/purpose`), `tilldone.ts` (`/todo`), plus audited `@gotgenes/pi-permission-system` and `@erikenz/pi-model-fallback`.
 
@@ -171,6 +176,9 @@ See [docs/LINUX.md](docs/LINUX.md) for options (`--yes`, `--skip-ollama`).
 # Human-only interactive merge gate (hard-refuses if PI_ROLE is set; requires /dev/tty [y/N])
 ~/pi-swarm.sh approve-merge my-project --cleanup
 
+# Watch what is running in a plain terminal (read only)
+~/pi-swarm.sh watch
+
 # Check status, active worktrees, Ollama VRAM guard, or attach
 ~/pi-swarm.sh status
 ~/pi-swarm.sh check-vram ollama/qwen3.8:27b
@@ -224,6 +232,8 @@ Environment overrides supported across scripts:
 
 ## Documentation & GitHub Wiki
 
+- **[Using Pi Swarm](docs/wiki/Using-Pi-Swarm.md)** — What it is and how to use it. Start here.
+- **[Agent failover plan](docs/AGENT-FAILOVER-PLAN.md)** — A proposal for moving between accounts automatically. Not built.
 - **[Pi Swarm retrospective](docs/PI-SWARM-BLOG.md)** — What we built on the Legion, what Muse verified live, and what's next to test.
 - **[Backend profile and Free Mode runbook](docs/BACKEND-PROFILE-RUNBOOK.md)** — Switch Basalt/Ollama, verify isolated Pi, and restore Whisper on rollback.
 - **[Legion acceptance and upgrade](docs/LEGION-HARDENING-RUNBOOK.md)** — Fresh setup, config backup/restore, migration + re-benchmark, and evidence to collect.
@@ -233,7 +243,7 @@ Environment overrides supported across scripts:
 - **[Domain model](docs/DOMAIN-MODEL.md)** — Task states, receipt-gated merges, and paid-call checks.
 - **[pi-vctx evaluation runbook](docs/VCTX-EVAL-RUNBOOK.md)** — Opt-in comparison with vanilla Pi; not a rollout or a measured improvement.
 - **[Agents Panel](docs/AGENTS-PANEL.md)** — Usage and limits from local collector and snapshot files, not live provider queries.
-- **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 11 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
+- **[GitHub Wiki](https://github.com/sumoward/pi-legion-setup/wiki)** (source in [docs/wiki/](docs/wiki/), published via `scripts/sync-wiki.ps1`) — 12 operational pages including **Architecture & State Schema**, **End-to-End Walkthrough**, **Troubleshooting & FAQ**, **Swarm Operations**, **Model Routing & Free Mode**, **Voice & Dispatch Interfaces**, **Autostart & Rollback**, **Safety & Testing**, and **AI Lessons Learned**.
 - **[AI Lessons Learned](docs/AI-LESSONS-LEARNED.md)** — Engineering lessons from building and running Pi Legion.
 - **[Historical trial logs](docs/archive/README.md)** — December Legion, Herdr, and Basalt trial records, not current setup instructions.
 

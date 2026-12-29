@@ -228,6 +228,12 @@ class SupervisorCommitTest(HerdrFixture, unittest.TestCase):
         self.result_and_log("done", "cached")
         self.assertEqual(self.git("diff", "--name-only", "main", "pi/cached"), "a.txt\nnode_modules/x.js")
 
+    def test_listed_file_in_an_ignored_cache_needs_review(self):
+        (self.repo / ".git/info/exclude").write_text("node_modules/\n")
+        self.job("dropped", {"a.txt": "a\n", "node_modules/x.js": "x\n"})
+        self.command("once")
+        self.assertIn("node_modules/x.js", self.review("dropped", "unexpected_files"))
+
     def test_ignored_files_need_review(self):
         self.job("hidden", {"a.txt": "a\n", "pkg/b.py": "b\n", "pkg/.gitignore": "*\n"},
                  files=["a.txt", "pkg/b.py"])

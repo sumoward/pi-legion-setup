@@ -2,6 +2,24 @@
 
 This page documents merged GitHub `main`, not the exact checkout on the Legion. In Muse's shared AI Drive evidence report of **2026-12-20**, the Legion's WSL `main` contained local merge and follow-up commits that had not been pushed to GitHub. Check the Windows and WSL revisions against the expected GitHub revision before running an acceptance checklist.
 
+## Verified on the Legion on 2026-12-29
+
+At `844a9fd`, with Windows, WSL and GitHub all on the same commit:
+
+| Check | Result |
+|---|---|
+| Reboot | The start-up task passed with no help. Basalt was ready in 29 seconds as `qwen4`, with 11,092 MiB of graphics memory free beforehand (it needs 10,500). |
+| Agent wall | Lead, three workers and shell came back. |
+| Update script | All eight steps passed, including 35 tests, a disposable job and a start-up rehearsal. |
+| Queue jobs | Two small jobs finished with tester, judge and a real test command passing, at $0. |
+| CPU Whisper | Real speech transcribed correctly through the voice plugin (4.9 s), the meeting recorder (8.8 s), the voice page's code (6.7 s) and the phone proxy, on the Legion only. |
+
+Found and fixed on the way: Basalt used the wrong model name after a reboot, the wall started
+before the model had loaded, the updater missed a file the wall needs, and the voice page hung
+while GPU Whisper was off.
+
+Still not proven: switching Basalt to Ollama and back ([runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/BACKEND-PROFILE-RUNBOOK.md)), dictation from the Dell and phone, and the structured job commands.
+
 ## Verified on the Legion on 2026-12-20
 
 - The Legion checkout passed **86/86 Python tests**, **23/23 Vitest tests**, **11/11 meeting-recorder tests** and TypeScript typechecking. Passing suites run on the Legion still count as mock or fixture evidence where they stub tools, endpoints or resource readings.

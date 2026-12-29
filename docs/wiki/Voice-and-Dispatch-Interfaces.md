@@ -4,7 +4,7 @@ Pi in WSL2 is the execution layer; multiple dispatchers let you control the swar
 
 ## 1. Standalone Voice Page and Bundled MCP App
 
-Use the [standalone voice page runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VOICE-PAGE.md) for voice outside the Muse frame. The history server serves `http://127.0.0.1:8790/voice`; transcription tries GPU Whisper on `8765` then CPU Whisper on `8766`. This page dispatches to Herdr first and supports `worker3`. The bundled MCP app below is a separate tmux interface.
+Use the [standalone voice page runbook](https://github.com/sumoward/pi-legion-setup/blob/main/docs/VOICE-PAGE.md) for voice outside the Muse frame. The history server serves `http://127.0.0.1:8790/voice`; transcription uses GPU Whisper on `8765` if it is up, otherwise CPU Whisper on `8766`. This page dispatches to Herdr first and supports `worker3`. The bundled MCP app below is a separate tmux interface.
 
 - **Version-Controlled Plugin (`plugins/pi-swarm-voice/`)**: Complete TypeScript + Bun MCP App dashboard synced & built into `~/.gemini/config/plugins/pi-swarm-voice` via:
   ```powershell
@@ -12,7 +12,7 @@ Use the [standalone voice page runbook](https://github.com/sumoward/pi-legion-se
   ```
 - **MCP Tools**: `open_swarm_dashboard`, `get_swarm_snapshot`, `dispatch_task` (interactive single pane), `dispatch_swarm_task` (initializes a structured local job and returns the operator's next WSL command; does not dispatch stages or change panes), `send_pane_control`, `open_windows_terminal`, `update_settings`, `poll_live_pane`, and `send_live_keys`.
 - **Natural Window + Task Parsing**: Speak or type `"worker one, run the tests"` or `"lead: review the diff"` to target `lead`, `worker1`, `worker2`, or `shell` in `tmux` session `pi` via immutable `@pi_role` pane options.
-- **Voice Input, Local Whisper (`127.0.0.1:8765`) & `Win+H`**: Uses Web Speech API (`en-IE -> en-GB -> en-US`) where allowed. The optional **Windows-native local Whisper service + AutoHotkey v2 hold-to-talk hotkey** (`Right Ctrl` / `F13`, `Esc` cancel, no auto-send) is designed to work alongside Ollama 9B in Mode A. Whisper was off while Basalt served during Muse's dated check; the A–E switches and device dictation are not verified. Use OS `Win+H` or typing if the local service is unavailable. See the [Whisper guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/WHISPER-DICTATION.md).
+- **Voice Input, Local Whisper (`127.0.0.1:8765`) & `Win+H`**: Uses Web Speech API (`en-IE -> en-GB -> en-US`) where allowed. The optional **Windows-native local Whisper service + AutoHotkey v2 hold-to-talk hotkey** (`Right Ctrl` / `F13`, `Esc` cancel, no auto-send) is designed to work alongside Ollama 9B in Mode A. While Basalt runs, Whisper uses the processor on `127.0.0.1:8766`; this was checked with real speech on 29 December 2026. The A–E switches and dictation from other devices are not verified. Use OS `Win+H` or typing if the local service is unavailable. See the [Whisper guide](https://github.com/sumoward/pi-legion-setup/blob/main/docs/WHISPER-DICTATION.md).
 - **Honesty Guardrails**:
   - Dispatch status is marked `CONFIRMED` **only** after re-capturing the target pane (stale dispatches >5m old are reaped automatically).
   - Terminal wall views are clearly labeled as point-in-time `tmux capture-pane` snapshots, with a red **`CAPTURE STALE`** banner when outdated and an amber **`LEAD SOLO — NOT SPREAD`** banner if workers are idle.

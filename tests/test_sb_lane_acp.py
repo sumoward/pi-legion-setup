@@ -164,6 +164,18 @@ class TestCancel(AcpLaneTestCase):
         sessions = self.records("session_new")
         self.assertEqual(cancels[0]["session_id"], sessions[0]["session_id"])
 
+    def test_late_text_does_not_reach_the_next_reply(self):
+        lane = self.make_lane({"turns": [
+            {"match": "first", "actions": [{"chunk": "early "}, {"wait_cancel": True},
+                                           {"chunk": "LATE"}]},
+            {"match": "second", "actions": [{"chunk": "answer"}]},
+        ]})
+        stream = lane.converse("s1", "first please")
+        self.assertEqual(next(stream), "early ")
+        lane.interrupt("s1")
+        self.assertEqual(list(lane.converse("s1", "second please")), ["answer"])
+        self.assertTrue(any(entry["text"] == "LATE" for entry in self.records("chunk")))
+
     def test_interrupt_of_unknown_session_never_raises(self):
         lane = self.make_lane({"default": []})
         lane.interrupt("never-seen")  # must not raise

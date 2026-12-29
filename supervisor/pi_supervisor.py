@@ -1139,6 +1139,9 @@ class Queue:
             if not changed:
                 return NEEDS_REVIEW, "no_changes", "checks passed but the job changed nothing", 0
             job_git.stage(worktree, f"pi/{key}", list(changed))
+            hidden = job_git.left_out(worktree, files)
+            if hidden:
+                return self.unexpected("Git ignores files the job lists", hidden, log)
         except (OSError, ValueError) as exc:
             log.write(f"{exc!a}\n".encode())
             return NEEDS_REVIEW, "commit_failed", "checks passed but the work could not be staged; see log", 0

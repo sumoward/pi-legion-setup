@@ -25,6 +25,10 @@ button,select,label{cursor:pointer}
 .controls label{display:flex;align-items:center;gap:.3rem;min-height:44px}
 .meta{color:var(--teal);font-size:.9rem;overflow-wrap:anywhere}
 .badge{background:var(--teal);color:var(--paper);font:bold .75rem Georgia,serif;padding:.15rem .4rem;border-radius:.25rem}
+dl{display:flex;flex-wrap:wrap;gap:.45rem;margin:0 0 .75rem}
+dl div{background:var(--card);border:1px solid var(--line);border-radius:.25rem;padding:.35rem .65rem}
+dt{color:var(--claret);font-size:.8rem}
+dd{margin:0;overflow-wrap:anywhere}
 main{display:grid;gap:1.25rem;align-items:start;grid-template-columns:minmax(0,1fr)}
 @media(min-width:52rem){main{grid-template-columns:minmax(14rem,22rem) minmax(0,1fr)}#viewer{grid-column:2;grid-row:1}#queue{grid-column:1;grid-row:1}}
 pre{margin:.4rem 0 0;padding:.8rem;min-height:12rem;height:52vh;max-height:44rem;overflow:auto;
@@ -40,6 +44,7 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
 <header><div class="frame">
   <p class="kicker">Pi Swarm · Read only</p>
   <h1>Live Terminal</h1>
+  <dl id="system" aria-label="What is running now"></dl>
   <p id="counts">Loading queue…</p>
   <div class="controls">
     <button id="pause" type="button">Pause</button>
@@ -96,7 +101,7 @@ async function api(path) {
 
 function renderQueue() {
   const filter = $('filter').value;
-  const key = JSON.stringify([filter, jobs.map(({id, state, title, repo}) => [id, state, title, repo])]);
+  const key = JSON.stringify([filter, jobs.map(job => [job, when(job)]).map(([{id, state, title, repo, step}, time]) => [id, state, title, repo, step, time])]);
   if (key !== listKey) {
     const focused = $('jobs').contains(document.activeElement) && document.activeElement.dataset.job;
     listKey = key;
@@ -115,7 +120,10 @@ function renderQueue() {
         button.dataset.job = job.id;
         button.textContent = job.title || job.id;
         const detail = document.createElement('small');
-        detail.textContent = [job.title && job.id, job.repo].filter(Boolean).join(' · ');
+        detail.textContent = [job.step, job.title && job.id, job.repo].filter(Boolean).join(' · ');
+        const time = document.createElement('small');
+        time.textContent = when(job);
+        button.append(time);
         if (detail.textContent) button.append(detail);
         row.append(button);
         list.append(row);
@@ -128,6 +136,29 @@ function renderQueue() {
   for (const button of $('jobs').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.job === selected));
   }
+}
+
+function when(job) {
+  const at = new Date(job.updated_at);
+  if (Number.isNaN(at.getTime())) return '';
+  const time = at.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  if (job.state === 'running') return `Started ${time} · running ${Math.max(0, Math.floor((Date.now() - at) / 60000))} min`;
+  const day = at.toLocaleDateString([], {day: 'numeric', month: 'short'});
+  return `${job.state === 'queued' ? 'Queued' : 'Finished'} ${day} ${time}`;
+}
+
+async function refreshSystem() {
+  let facts;
+  try { facts = await api('system'); } catch { facts = {Status: 'Could not check what is running'}; }
+  $('system').replaceChildren(...Object.entries(facts).map(([name, value]) => {
+    const box = document.createElement('div');
+    const term = document.createElement('dt');
+    const detail = document.createElement('dd');
+    term.textContent = name;
+    detail.textContent = value;
+    box.append(term, detail);
+    return box;
+  }));
 }
 
 function select(id) {
@@ -185,7 +216,7 @@ async function refresh() {
           lastChangedAt = lastCheckedAt;
         }
         const source = {herdr: 'Live Herdr pane', log: 'Supervisor log'}[result.source];
-        $('source').textContent = [states[result.state], source, result.truncated && 'Latest output only', result.note]
+        $('source').textContent = [states[result.state], when(jobs.find(job => job.id === selected) || {}), source, result.truncated && 'Latest output only', result.note]
           .filter(Boolean).join(' · ');
         const text = result.text || result.note || 'No terminal output.';
         if ($('output').textContent !== text) {
@@ -223,7 +254,7 @@ $('pause').onclick = () => {
   renderRefreshStatus();
   if (!paused) refresh();
 };
-$('refresh').onclick = refresh;
+$('refresh').onclick = () => { refresh(); refreshSystem(); };
 $('follow-active').onclick = () => {
   if (!pinned) return;
   pinned = false;
@@ -252,6 +283,8 @@ document.addEventListener('visibilitychange', () => {
   renderRefreshStatus();
   if (!document.hidden && !paused) refresh();
 });
+refreshSystem();
+setInterval(() => { if (!document.hidden && !paused) refreshSystem(); }, 15000);
 if (!document.hidden) refresh();
 setInterval(() => { if (!document.hidden && !paused && !busy) refresh(); }, 2500);
 </script>

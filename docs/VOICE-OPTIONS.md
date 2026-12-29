@@ -8,6 +8,8 @@ Works immediately on Windows 11 with **both** Windows Pi and Windows Terminal (a
 4. **Focused-pane-only safety**: Because `Win+H` types only into the currently focused window/pane, background swarm agents in other tmux windows never accidentally receive voice input.
 
 ## 2. Local Free Speech-to-Text (STT) — Implemented (`127.0.0.1:8765`)
+While Basalt runs, Whisper uses the processor on `127.0.0.1:8766` instead (about 5 to 9 seconds for a short clip). The figures below are for the graphics card copy, used with Ollama.
+
 With an **RTX 5070 Ti (12 GB VRAM)**, our local `faster-whisper large-v3-turbo` service runs on `127.0.0.1:8765` (shared with WSL2 via mirrored localhost) paired with an AutoHotkey v2 hold-to-talk daemon (`Right Ctrl` / `F13`, `Esc` cancel):
 - **Speed & Accuracy:** `0.254 s` warm on a 10s clip (`39.4x` real-time), `5.28` corrections / 100 words (`7.8x` fewer edits than Windows built-in speech) with custom `glossary.txt` + hot-reloaded `replacements.json`.
 - **Safe Paste & Zero-Auto-Send:** Records in RAM via `winmm.dll`, strips `\r`/`\n` so it never auto-executes in `tmux` or chat composers, and preserves `ClipboardAll()`.

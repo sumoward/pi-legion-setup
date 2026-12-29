@@ -7,7 +7,7 @@ per-request fallback chain:
 
 | Profile | Pi model | Readiness and residency | Whisper |
 |---|---|---|---|
-| `basalt` (default) | `basalt/qwen4` | `127.0.0.1:8080/health` with `loaded:true`; Ollama process and listener gone | Watchdog and server stopped |
+| `basalt` (default) | `basalt/qwen4` | `127.0.0.1:8080/health` with `loaded:true`; Ollama process and listener gone | GPU copy stopped. The CPU copy on `:8766` keeps running |
 | `ollama` (rollback) | `ollama/qwen3.5:9b` | `127.0.0.1:11434/api/tags` lists local 9B; `/api/ps` shows 9B only, with VRAM allocated | Verify `127.0.0.1:8765/health` reports large-v3-turbo |
 | `strata` (trial only) | `strata/qwen3.8-flash-next-iq3_xxs` | Still rejected by the ordinary switch; use the [pinned Prompt 10 trial](STRATA-TRIAL-RUNBOOK.md) for `127.0.0.1:8081/v1/models` and a single opted-in Pi pane | Off during trial; restored with Ollama on exit |
 
@@ -16,6 +16,17 @@ loaded by these profiles (it cannot share VRAM with Whisper). VRAM floors
 are conservative pre-load checks; do not lower them to force a pass.
 
 ## 1. Switch on Windows (PowerShell)
+
+**Not yet proven live since the December changes.** Before you try it:
+
+- **Use an administrator PowerShell** if Basalt was started by the boot task, which is every
+  normal start. Without it the switch refuses and changes nothing. Ollama and GPU Whisper will
+  then also be running as administrator, so switch back from the same window.
+- **Close programs that use the graphics card.** Basalt needs 10,500 MiB free to start. Recent
+  starts had between 10,515 and 11,260.
+- **Know what failure looks like.** If switching to Ollama fails after Basalt has stopped,
+  Basalt is not restarted. Run the same command with `basalt` to bring it back. If switching to
+  Basalt fails, Ollama is restored and the exit code is 2, most often because of graphics memory.
 
 Before switching, verify the Windows and WSL checkouts are clean and on the
 expected commit. In Herdr/tmux and Windows Pi, finish or stop active work,

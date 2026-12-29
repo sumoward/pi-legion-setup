@@ -296,6 +296,11 @@ class BasaltListenerTest(unittest.TestCase):
         with self.assertRaisesRegex(profile.SwitchError, "unrecognized Basalt process"):
             self.io.snapshot()
 
+    def test_says_an_administrator_is_needed_when_windows_hides_the_path(self):
+        self.data["processes"][0]["ExecutablePath"] = None
+        with self.assertRaisesRegex(profile.SwitchError, "administrator PowerShell"):
+            self.io.snapshot()
+
     def test_cpu_whisper_is_left_alone_and_gpu_whisper_is_found(self):
         server = self.io.basalt.parent / "server.py"
         self.io.whisper_scripts = [server]

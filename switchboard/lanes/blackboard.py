@@ -148,6 +148,7 @@ def _parse_note(text: str) -> Note:
             note.status = match.group(1).strip().lower()
             index += 1
     in_log = False
+    current = None
     for line in lines[index:]:
         stripped = line.strip()
         if not stripped:
@@ -159,9 +160,15 @@ def _parse_note(text: str) -> Note:
             if stripped.startswith("-"):
                 note.changes.append(stripped[1:].strip())
             continue
-        match = _FIELD_RE.match(stripped)
-        if match:
-            note.fields[match.group(1).strip()] = match.group(2).strip()
+        # Reply comes last, so everything after it is the reply, even a
+        # line such as "To: do next".
+        match = None if current == "Reply" else _FIELD_RE.match(stripped)
+        name = match.group(1).strip().capitalize() if match else None
+        if name in FIELDS:
+            current = name
+            note.fields[name] = match.group(2).strip()
+        elif current:
+            note.fields[current] = f"{note.fields[current]}\n{stripped}".strip()
         else:
             note.body.append(stripped)
     return note
@@ -277,7 +284,9 @@ class BlackboardLane(Lane):
 
     def _render(self, note: Note, changes: list[str]) -> str:
         lines = [f"status: {note.status or 'open'}", ""]
-        lines += [f"{name}: {note.fields.get(name, '')}" for name in FIELDS]
+        # "> " keeps further lines of an ask from reading as fields.
+        lines += ["\n> ".join(f"{name}: {note.fields.get(name, '')}".splitlines())
+                  for name in FIELDS]
         lines += ["", "## Change log"]
         lines += [f"- {entry}" for entry in changes]
         return "\n".join(lines) + "\n"
@@ -330,9 +339,9 @@ class BlackboardLane(Lane):
             if event.key not in self._reported:
                 self._reported.add(event.key)
                 return [event]
-            # Reported once, even if the file is saved again.
-            if note is None:
-                return []
+            # Reported once, even if the file is saved again. The note itself
+            # still says "open", which would undo what the reply said.
+            return []
         if note is None:
             return [self.unknown_event(external_id, "no handoff note found")]
         return [self._note_event(external_id, note)]
@@ -413,11 +422,11 @@ class BlackboardLane(Lane):
         )
         if not untouched:
             return False
-        note.status = "cancelled"
-        entry = f"{_now()} {FROM} cancelled the note"
+        # Change the status and add a line; everything else stays as written.
+        entry = f"- {_now()} {FROM} cancelled the note\n"
+        text = re.sub(r"(?i)^(\s*status[ \t]*:[ \t]*)open", r"\1cancelled", text, count=1)
         try:
-            path.write_text(self._render(note, note.changes + [entry]),
-                            encoding="utf-8")
+            path.write_text(text.rstrip("\n") + "\n" + entry, encoding="utf-8")
         except OSError:
             return False
         return True

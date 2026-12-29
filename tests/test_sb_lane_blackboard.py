@@ -87,6 +87,41 @@ class NoteFormatTest(BlackboardFixture):
         self.assertIn("created", entries[0])
 
 
+class ManyLinesTest(BlackboardFixture):
+    ASK = "Tidy the shed.\nFrom: the left\nReply: by noon\n## Change log\n- keep one"
+
+    def test_ask_of_many_lines_keeps_six_fields_and_survives_a_cancel(self):
+        external_id = self.dispatch(prompt=self.ASK)
+        text = self.note_text(external_id)
+        fields = [line.split(":")[0] for line in text.splitlines()[1:]
+                  if _FIELD_LINE.match(line)]
+        self.assertEqual(fields, list(FIELDS))
+        self.assertTrue(self.lane().cancel(external_id))
+        after = self.note_text(external_id)
+        for line in self.ASK.splitlines():
+            self.assertIn(line, after)
+        self.assertEqual(after.splitlines()[0], "status: cancelled")
+
+    def test_whole_reply_is_reported_and_an_edit_to_any_line_counts(self):
+        external_id = self.dispatch()
+        lane = self.lane()
+        self.write_reply(external_id, reply="Done.\nNote: moved the bike.\nTo: do next")
+        first = lane.poll(external_id)
+        self.assertIn("moved the bike", first[0].summary)
+        self.assertIn("do next", first[0].summary)
+        self.write_reply(external_id, reply="Done.\nNote: sold the bike.\nTo: do next")
+        second = lane.poll(external_id)
+        self.assertIn("sold the bike", second[0].summary)
+        self.assertNotEqual(first[0].key, second[0].key)
+
+    def test_reported_reply_is_not_followed_by_still_waiting(self):
+        external_id = self.dispatch()
+        lane = self.lane()
+        self.write_reply(external_id, status="unclear", reply="Which shed?")
+        self.assertEqual([event.kind for event in lane.poll(external_id)], ["question"])
+        self.assertEqual(lane.poll(external_id), [])
+
+
 class RedactionRefusalTest(BlackboardFixture):
     def test_secret_bearing_text_is_refused_and_no_file_is_created(self):
         for bad in ("use api_key=supersecretvalue123 when you run",

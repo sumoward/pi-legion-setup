@@ -124,7 +124,7 @@ const tokenForm = el("token-form");
 const tokenInput = el("token");
 const reconnectButton = el("reconnect");
 const forgetButton = el("forget-token");
-const themeButton = el("theme");
+const themeSelect = el("theme");
 const laneStrip = el("lane-strip");
 const lanesEmpty = el("lanes-empty");
 const conversationEl = el("conversation");
@@ -858,26 +858,22 @@ async function startCall(ctx) {
   setStatus("On a call. The microphone is on.", false);
 }
 
-function effectiveDark() {
-  const theme = document.documentElement.getAttribute("data-theme");
-  if (theme === "dark") return true;
-  if (theme === "light") return false;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+const THEMES = ["auto", "light", "dark"]; // anything else is Tokenator, the default
+
+function applyTheme(theme) {
+  const known = THEMES.includes(theme) ? theme : "tokenator";
+  if (known !== "auto") document.documentElement.setAttribute("data-theme", known);
+  else document.documentElement.removeAttribute("data-theme");
+  themeSelect.value = known;
+  document.querySelector('meta[name="theme-color"]').setAttribute(
+    "content", known === "tokenator" ? "#15181d" : "#990f3d");
 }
 
-function paintThemeButton() {
-  const dark = effectiveDark();
-  themeButton.textContent = dark ? "Light mode" : "Dark mode";
-  themeButton.setAttribute("aria-pressed", dark ? "true" : "false");
-}
-
-themeButton.addEventListener("click", () => {
-  const next = effectiveDark() ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
+themeSelect.addEventListener("change", () => {
+  applyTheme(themeSelect.value);
   try {
-    sessionStorage.setItem(THEME_KEY, next);
+    sessionStorage.setItem(THEME_KEY, themeSelect.value);
   } catch (err) { /* theme simply will not stick */ }
-  paintThemeButton();
 });
 
 /* -- phone app (SB-21) ---------------------------------------------
@@ -949,12 +945,8 @@ document.addEventListener("visibilitychange", () => {
 /* -- start ---------------------------------------------------------- */
 
 try {
-  const savedTheme = sessionStorage.getItem(THEME_KEY);
-  if (savedTheme === "dark" || savedTheme === "light") {
-    document.documentElement.setAttribute("data-theme", savedTheme);
-  }
-} catch (err) { /* follow the system theme */ }
-paintThemeButton();
+  applyTheme(sessionStorage.getItem(THEME_KEY));
+} catch (err) { /* Tokenator, from the markup */ }
 renderAll();
 updateControls();
 

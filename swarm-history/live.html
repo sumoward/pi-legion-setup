@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="tokenator">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -38,6 +38,19 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
 .job{width:100%;text-align:left;overflow-wrap:anywhere;margin-bottom:.25rem}
 .job[aria-pressed=true]{border-color:var(--teal);box-shadow:inset 3px 0 var(--teal)}
 .job small{display:block;margin-top:.2rem;color:var(--teal)}
+/* Tokenator: colours of the Tokenator Air JetBrains theme. The visor line sweeps while a running job is on screen. */
+:root[data-theme=tokenator]{  color-scheme:dark;--paper:#0b0e13;--card:#171c24;--ink:#c7cdd6;--muted:#8a94a3;--line:#2f3744;--claret:#ff4d5e;--teal:#4db8ff;--on-accent:#ffffff;--button:#b3121f;--gold:#e8c547;--edge:#5f6b7c;}
+[data-theme=tokenator] body{font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif}
+[data-theme=tokenator] h1{color:#fff;letter-spacing:-.02em}
+[data-theme=tokenator] header{border-bottom:0;background:#15181d}
+[data-theme=tokenator] header::after{content:"";display:block;height:4px;background:linear-gradient(90deg,transparent,#ff1e2d,transparent) 72% 0/28% 100% no-repeat #1b4e73}
+[data-theme=tokenator] header:has(#live-badge:not([hidden]))::after{animation:visor 1.6s ease-in-out infinite alternate}
+@keyframes visor{from{background-position:0 0}to{background-position:100% 0}}
+[data-theme=tokenator] .badge{background:var(--button);color:#fff;font-family:inherit}
+[data-theme=tokenator] :is(button,select){border-color:var(--edge);border-radius:6px}
+[data-theme=tokenator] pre{background:#0e1420;border-radius:6px}
+[data-theme=tokenator] .job[aria-pressed=true]{border-color:var(--teal);background:#1c2a3d}
+@media(prefers-reduced-motion:reduce){[data-theme=tokenator] header::after{animation:none!important}}
 </style>
 </head>
 <body>
@@ -49,7 +62,13 @@ ul{margin:.3rem 0 .85rem;padding:0;list-style:none}
   <div class="controls">
     <button id="pause" type="button">Pause</button>
     <button id="refresh" type="button">Refresh now</button>
-    <button id="theme" type="button">Dark mode</button>
+    <label for="theme">Theme</label>
+    <select id="theme">
+      <option value="tokenator" selected>Tokenator</option>
+      <option value="auto">Automatic</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+    </select>
   </div>
   <p class="meta"><span id="live-badge" class="badge" hidden>LIVE</span> <span id="refresh-status" role="status"></span></p>
 </div></header>
@@ -238,16 +257,17 @@ async function refresh() {
   }
 }
 
-const dark = matchMedia('(prefers-color-scheme: dark)');
-function themeLabel() {
-  const theme = document.documentElement.dataset.theme;
-  $('theme').textContent = (theme ? theme === 'dark' : dark.matches) ? 'Light mode' : 'Dark mode';
+function applyTheme(theme) {
+  const known = ['auto', 'light', 'dark'].includes(theme) ? theme : 'tokenator';
+  if (known !== 'auto') document.documentElement.dataset.theme = known;
+  else delete document.documentElement.dataset.theme;
+  $('theme').value = known;
 }
-dark.addEventListener('change', themeLabel);
-$('theme').onclick = () => {
-  document.documentElement.dataset.theme = $('theme').textContent === 'Light mode' ? 'light' : 'dark';
-  themeLabel();
+$('theme').onchange = () => {
+  applyTheme($('theme').value);
+  try { localStorage.setItem('live-theme', $('theme').value); } catch { /* not remembered */ }
 };
+try { applyTheme(localStorage.getItem('live-theme')); } catch { /* Tokenator, from the markup */ }
 $('pause').onclick = () => {
   paused = !paused;
   $('pause').textContent = paused ? 'Resume' : 'Pause';
@@ -278,7 +298,6 @@ $('jobs').onclick = event => {
     refresh();
   }
 };
-themeLabel();
 document.addEventListener('visibilitychange', () => {
   renderRefreshStatus();
   if (!document.hidden && !paused) refresh();

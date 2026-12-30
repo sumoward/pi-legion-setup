@@ -111,16 +111,21 @@ SEND_LIMIT = 60.0
 # A task picked up after a restart is announced first; saying so takes
 # longer than the usual delay, and "no" must still be in time.
 RECOVERED_DELAY = 10.0
+# A bare spoken name (or a leave-a-message offer) takes the next
+# words only briefly; later ambient speech must not become a task.
+MESSAGE_FOR_SECONDS = 30.0
 _OUT_KINDS = ("say", "show", "card", "state")
 _SPOKEN_NAMES = {"codex": "ChatGPT", "pi": "Pi"}
 _NO_WORDS = {"no", "nope", "don't", "dont", "do not", "never mind", "nevermind"}
-_YES_WORDS = {"yes", "yeah", "yep", "go ahead", "send it", "do it"}
+_YES_WORDS = {"yes", "yeah", "yep", "go ahead", "send it", "do it",
+              "uh-huh", "uh huh", "mm-hmm", "mm hmm", "mhm"}
 # Lane event kind -> ledger task state.
 _EVENT_STATES = {
     "progress": "running",
     "question": "blocked",
     "completion": "done",
     "failure": "failed",
+    "cancelled": "cancelled",
     "unknown": "unknown",
 }
 _TERMINAL = ("done", "failed", "cancelled")
@@ -157,6 +162,7 @@ class _Session:
     active: object = None           # running answer (_Active), or None
     previous: dict = field(default_factory=dict)  # lane -> latest answer, perhaps still ending
     message_for: str | None = None  # lane offered a message (live=False)
+    message_for_until: float | None = None  # clock time the offer lapses
     last_answer: str = ""           # last live answer, for "give that to"
     response_outs: list = field(default_factory=list)
 
@@ -249,12 +255,14 @@ class Switchboard:
         self._threads = {}          # session key -> live answer threads
         self._asks = {}             # ask key -> _Ask, running (SB-19)
         self._told_news = set()     # events already handed to the page
+        self._self_cancelled = set()  # tasks Brian cancelled here: no echo
         self._sending = {}          # task id -> (_Pending, since), being handed over
         self._said_slow = set()     # of those, the ones mentioned as slow
         self._cancel_late = set()   # of those, the ones to cancel on arrival
         self._recovered = {}        # session key -> task ids to announce
         self._slow = {}             # lane id -> calls that outlasted us
         self._client_id = None      # of the message being handled
+        self._spoken = False        # and whether it came by voice
 
     # -- clock -----------------------------------------------------------
 
@@ -269,6 +277,15 @@ class Switchboard:
             if callable(method):
                 return float(method())
         raise TypeError("clock must be callable or have now()/monotonic()/time()")
+
+    def _offer_message(self, state, lane_id):
+        state.message_for = lane_id
+        state.message_for_until = self._now() + MESSAGE_FOR_SECONDS
+
+    @staticmethod
+    def _clear_message(state):
+        state.message_for = None
+        state.message_for_until = None
 
     def _schedule(self, delay, fn):
         """Ask the clock (or a real timer) to call fn later; may return
@@ -361,11 +378,13 @@ class Switchboard:
 
     # -- entry points ------------------------------------------------------
 
-    def handle(self, session, text, client_id=None):
+    def handle(self, session, text, client_id=None, spoken=False):
         """Handle one utterance; return what to say/show/do.
 
         The same ``client_id`` never makes a second task, even after a
         restart: a page sends a message again when it saw no answer.
+        ``spoken`` words become a task only when they name an AI: an open
+        microphone also hears what is not meant for the last one.
         """
         with self._lock:
             session_key, state = self._session(session)
@@ -382,11 +401,11 @@ class Switchboard:
             outs.extend(self._drain_outbox(session_key))
             outs.extend(ready)
             self._log_turn(session_key, "user", text)
-            self._client_id = client_id
+            self._client_id, self._spoken = client_id, bool(spoken)
             try:
                 outs.extend(self._route(session_key, state, text))
             finally:
-                self._client_id = None
+                self._client_id, self._spoken = None, False
             return self._finish(session_key, state, outs, pre_logged=ready)
 
     def tick(self, session=None):
@@ -442,7 +461,11 @@ class Switchboard:
         for event in self._pending_events():
             if event["id"] in self._told_news:
                 continue
-            if event["kind"] in ("question", "failure"):
+            if (event["kind"] == "cancelled"
+                    and event["task_id"] in self._self_cancelled):
+                self._told_news.add(event["id"])  # Brian did it; no echo
+                continue
+            if event["kind"] in ("question", "failure", "cancelled"):
                 outs.append(Out("say", self._event_line(event),
                                 lane=event["lane"],
                                 data={"task_id": event["task_id"],
@@ -500,18 +523,24 @@ class Switchboard:
         if not words:
             return [self._say(state, "I didn't catch that. Who is it for?")]
 
-        route = parse(text, focus=state.focus, connected=state.connected)
+        route = parse(text, focus=None if self._spoken else state.focus,
+                      connected=state.connected)
         kind = route.kind
         # A message offered for a lane that answers later: the next
         # ordinary utterance is the message and becomes an async task.
         # Control phrases still work and leave the offer standing.
+        if (state.message_for is not None
+                and state.message_for_until is not None
+                and self._now() >= state.message_for_until):
+            self._clear_message(state)  # the offer has lapsed
         if (state.message_for is not None and state.connected is None
                 and kind == "hold"):
             lane_id = state.message_for
-            state.message_for = None
+            self._clear_message(state)
             return self._dispatch(session_key, state, (lane_id,),
                                   route.text or text)
         if kind == "dispatch":
+            self._clear_message(state)
             return self._dispatch(session_key, state, route.lanes, route.text)
         if kind == "hold":
             return self._hold(session_key, state, route.text or text)
@@ -535,7 +564,7 @@ class Switchboard:
             leaving = self._disconnect(state)
             state.focus = None
             state.held = ""
-            state.message_for = None
+            self._clear_message(state)
             outs = []
             if leaving is not None:
                 outs.append(self._say(state, f"Leaving {leaving}."))
@@ -546,6 +575,7 @@ class Switchboard:
             self._disconnect(state)
             state.focus = None
             state.held = ""
+            self._clear_message(state)
             state.report = []
             state.report_index = 0
             for ask in list(self._asks.values()):
@@ -674,6 +704,8 @@ class Switchboard:
                 held, state.held = state.held, ""
                 return self._dispatch(session_key, state, (lane_id,), held)
             state.focus = lane_id
+            if self._spoken:
+                self._offer_message(state, lane_id)  # next words, briefly
             return [self._say(state, f"What would you like {name} to do?",
                               lane=lane_id)]
         state.held = text.strip()
@@ -684,7 +716,8 @@ class Switchboard:
     def _bare_lane(text):
         """A bare answer to "who is that for?": "Claude", "for Paul"."""
         words = _normalise(text)
-        for prefix in ("give it to ", "send it to ", "for ", "to "):
+        for prefix in ("give it to ", "send it to ", "that's for ",
+                       "thats for ", "it's for ", "its for ", "for ", "to "):
             if words.startswith(prefix):
                 words = words[len(prefix):]
                 break
@@ -703,7 +736,7 @@ class Switchboard:
             # No live conversation possible: say it answers later and
             # offer to leave a message (the next utterance is it).
             self._disconnect(state)
-            state.message_for = lane_id
+            self._offer_message(state, lane_id)
             return [self._say(
                 state,
                 f"{name} isn't live right now and answers later. "
@@ -715,7 +748,7 @@ class Switchboard:
                               lane=lane_id)]
         self._cut_active(state)
         state.connected = lane_id
-        state.message_for = None
+        self._clear_message(state)
         state.focus = None
         return [self._say(state, f"{name} is on the line.", lane=lane_id),
                 Out("state", "listening", data={"connected": lane_id})]
@@ -1278,6 +1311,14 @@ class Switchboard:
 
     def _cancel(self, state, route):
         if route.ref is not None:
+            task = self.ledger.get_task(route.ref)
+            if task is not None and route.lanes and task["lane"] not in route.lanes:
+                theirs, named = (
+                    _spoken_name(lane, self.lanes.get(lane))
+                    for lane in (task["lane"], route.lanes[0]))
+                return [self._say(
+                    state, f"Task {route.ref} is for {theirs}, not {named}. "
+                           "Nothing was cancelled.")]
             return [self._cancel_task(state, route.ref)]
         if route.lanes:
             outs = []
@@ -1331,6 +1372,8 @@ class Switchboard:
         lane_id = task["lane"]
         name = _spoken_name(lane_id, self.lanes.get(lane_id))
         if task["state"] in _TERMINAL:
+            if task["state"] == "cancelled":
+                self._self_cancelled.add(task_id)  # just told; no echo
             return self._say(
                 state, f"{name}, task {task_id} is already {task['state']}.",
                 lane=lane_id, data={"task_id": task_id})
@@ -1380,6 +1423,7 @@ class Switchboard:
     def _cancelled(self, state, name, task):
         """Record a cancel, and say so if it could not be recorded."""
         task_id = task["id"]
+        self._self_cancelled.add(task_id)
         text = f"Cancelled {name}, task {task_id}."
         if self._set_state(task_id, "cancelled") is None:
             text = (f"I stopped {name}, task {task_id}, but could not save "

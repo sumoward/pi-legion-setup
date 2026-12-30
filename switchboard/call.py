@@ -71,6 +71,10 @@ TALK_LIMIT = 15.0  # longest wait for Brian to finish talking
 NOISE_WAIT = 3.0  # after a sound: how long words may take to come
 CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
+# Said while thinking: no more meant for anybody than a cough is.
+_HESITATION = re.compile(r"(?:(?:m+|h+m+|u+m+|u+h+|e+r+m*|a+h+)[\s.,?!-]*)+", re.I)
+# Affirmations are answers, not hesitation noise: let the core hear them.
+_AFFIRMATION = re.compile(r"(?:uh[- ]huh|mm[- ]hmm|mhm)[\s.,?!]*", re.I)
 _STOP_KINDS = frozenset(("stop", "hang_up"))
 # So may these: a task is read back while it can still be called off, and
 # the most they can do is stop something.
@@ -268,7 +272,9 @@ class Call:
         if guarded is None:  # no speech_start came: go by the time now
             guarded = self._protected() and not self._headphones
         text = (text or "").strip()
-        if not text or self._closed or self._state == "idle":
+        if (not text or self._closed or self._state == "idle"
+                or (_HESITATION.fullmatch(text)
+                    and not _AFFIRMATION.fullmatch(text))):
             self._only_noise()
             return
         kind = parse_route(text).kind
@@ -288,7 +294,7 @@ class Call:
     # -- one utterance through the core --------------------------------------
 
     async def utterance(self, text, *, client_id=None):
-        """Send one utterance (typed or transcribed) through the core."""
+        """Send one transcribed utterance through the core."""
         text = (text or "").strip()
         if not text:
             return
@@ -300,7 +306,8 @@ class Call:
         if self._current_audio is None:
             await self._set_state("thinking")
         try:
-            outs = await asyncio.to_thread(self.core.handle, self.session, text)
+            outs = await asyncio.to_thread(
+                self.core.handle, self.session, text, spoken=True)
         except Exception:
             # Never echo exception text: it may carry paths or keys.
             logger.warning("switchboard core failed handling an utterance")

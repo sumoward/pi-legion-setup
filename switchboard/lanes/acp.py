@@ -478,7 +478,7 @@ class AcpLane(Lane):
             elif stop == "cancelled":
                 task.state = "cancelled"
                 task.events.append(LaneEvent(
-                    key=f"{task.external_id}:cancelled", kind="failure",
+                    key=f"{task.external_id}:cancelled", kind="cancelled",
                     summary=f"{self.name} cancelled {title}"))
             elif stop == "refusal":
                 task.state = "failed"
@@ -783,7 +783,7 @@ class AcpLane(Lane):
             session_id = record.session.session_id
             title = _clean(record.title, 80) or external_id
             record.events.append(LaneEvent(
-                key=f"{external_id}:cancelled", kind="failure",
+                key=f"{external_id}:cancelled", kind="cancelled",
                 summary=f"{self.name} cancelled {title}"))
         if session_id is not None:
             try:

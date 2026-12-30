@@ -33,6 +33,8 @@ ALIASES = {
     "clawed": "claude",
     "pie": "pi",
     "pi swarm": "pi",
+    "pie swarm": "pi",
+    "pi swan": "pi",
     "anti gravity": "antigravity",
     "token eater": "tokenator",
     "devin": "paul",
@@ -45,6 +47,7 @@ ALIASES = {
     # "copy it", which it also wrote: those are ordinary words.
     "quinn": "qwen",
     "quen": "qwen",
+    "gwen": "qwen",
     "copperlet": "copilot",
     "coppel it": "copilot",
     "tokener": "tokenator",
@@ -256,6 +259,16 @@ def _match_name(tokens, start):
     return None
 
 
+def _match_cancel_name(tokens, start):
+    """A name before "task N". Only there is "P one" sure to mean Pi."""
+    words = _words(tokens)
+    if words[start : start + 2] == ("p", "one"):
+        return "pi", start + 2
+    if words[start : start + 1] == ("p1",):
+        return "pi", start + 1
+    return _match_name(tokens, start)
+
+
 def _match_name_list(tokens, start):
     """One or more leading names -> (lanes, next index) or None.
 
@@ -367,7 +380,8 @@ def _control(originals, tokens, connected=None):
         return Route("ask_all", text=_text_from(originals, core, 1))
 
     # Cancel: "cancel task 14", "cancel fourteen", "cancel that",
-    # "stop task 14", "stop Paul", "cancel Paul and Claude".
+    # "stop task 14", "stop Paul", "cancel Paul and Claude",
+    # "cancel Paul, task 14".
     if phrase[0] in {"cancel", "stop"}:
         rest = core[1:]
         if phrase[0] == "cancel" and _words(rest) in {
@@ -381,6 +395,11 @@ def _control(originals, tokens, connected=None):
             number = _match_number(core, start)
             if number is not None and number[1] == len(core):
                 return Route("cancel", ref=number[0])
+        named = _match_cancel_name(core, 1)
+        if named is not None and phrase[named[1] : named[1] + 1] == ("task",):
+            number = _match_number(core, named[1] + 1)
+            if number is not None and number[1] == len(core):
+                return Route("cancel", lanes=(named[0],), ref=number[0])
         matched = _match_name_list(core, 1)
         if matched is not None and matched[1] == len(core):
             return Route("cancel", lanes=matched[0])
@@ -470,6 +489,8 @@ def _not_for_focus(tokens):
         return True
     if words[0] in _EVERYONE or words[0] == "cancel" or words[:2] == ("stop", "task"):
         return True
+    if words[:3] == ("put", "me", "through"):
+        return True  # to a name that was not understood
     if words[0] in {"ask", "tell"} and words[1:2] in {
         ("everyone",), ("everybody",), ("all",)
     }:

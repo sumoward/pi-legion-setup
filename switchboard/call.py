@@ -73,6 +73,8 @@ CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
 # Said while thinking: no more meant for anybody than a cough is.
 _HESITATION = re.compile(r"(?:(?:m+|h+m+|u+m+|u+h+|e+r+m*|a+h+)[\s.,?!-]*)+", re.I)
+# Affirmations are answers, not hesitation noise: let the core hear them.
+_AFFIRMATION = re.compile(r"(?:uh[- ]huh|mm[- ]hmm|mhm)[\s.,?!]*", re.I)
 _STOP_KINDS = frozenset(("stop", "hang_up"))
 # So may these: a task is read back while it can still be called off, and
 # the most they can do is stop something.
@@ -271,7 +273,8 @@ class Call:
             guarded = self._protected() and not self._headphones
         text = (text or "").strip()
         if (not text or self._closed or self._state == "idle"
-                or _HESITATION.fullmatch(text)):
+                or (_HESITATION.fullmatch(text)
+                    and not _AFFIRMATION.fullmatch(text))):
             self._only_noise()
             return
         kind = parse_route(text).kind

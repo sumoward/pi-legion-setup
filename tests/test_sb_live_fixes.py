@@ -55,6 +55,28 @@ class TestSpeechWithoutAName(WithLedger):
         self.assertEqual(self.hear("Nice weather."), ["Who is that for?"])
         self.assertEqual(self.tasks(), [("paul", "review it")])
 
+    def test_a_name_alone_expires(self):
+        self.hear("Pi.")
+        self.now += 31.0
+        self.assertEqual(self.hear("Nice weather."), ["Who is that for?"])
+        self.assertEqual(self.tasks(), [])
+
+    def test_a_name_alone_still_works_within_the_window(self):
+        self.hear("Pi.")
+        self.now += 29.0
+        self.hear("List the tests.")
+        self.assertEqual(self.tasks(), [("pi", "List the tests")])
+
+    def test_hang_up_clears_a_name_alone(self):
+        self.hear("Pi.")
+        self.hear("Hang up.")
+        self.assertEqual(self.hear("Nice weather."), ["Who is that for?"])
+        self.assertEqual(self.tasks(), [])
+
+    def test_uh_huh_sends_a_waiting_job(self):
+        self.hear("Pi, build it")
+        self.assertEqual(self.hear("Uh-huh"), ["Sent."])
+
     def test_typing_still_follows_on(self):
         self.hear("Pi, build it", spoken=False)
         self.hear("and test it", spoken=False)
@@ -82,10 +104,12 @@ class TestCall(unittest.IsolatedAsyncioTestCase):
                 return []
         call = Call(core=Core())
         self.addAsyncCleanup(call.close)
-        for text in ("Mm.", "Um, uh", "Hmm?", "Pi, build it"):
+        for text in ("Mm.", "Um, uh", "Hmm?", "Uh-huh", "Mm-hmm.",
+                     "Pi, build it"):
             await call.handle_final(text)
         await asyncio.sleep(0)
-        self.assertEqual(heard, [("Pi, build it", True)])
+        self.assertEqual(heard, [("Uh-huh", True), ("Mm-hmm.", True),
+                                 ("Pi, build it", True)])
 
 
 class TestNamesAsHeard(unittest.TestCase):
@@ -123,6 +147,18 @@ class TestCancelledIsNotFailed(WithLedger):
         self.assertEqual(self.ledger.get_task(1)["state"], "cancelled")
         said = [o.text for o in core.tick("g") if o.kind == "say"]
         self.assertIn("Pi cancelled it", " ".join(said))
+
+    def test_own_cancel_is_not_announced_again(self):
+        lane = StubLane("pi")
+        core = self.core(lane)
+        core.handle("g", "Pi, build it", spoken=True)
+        said = [o.text for o in core.handle(
+            "g", "Cancel Pi, task one.", spoken=True) if o.kind == "say"]
+        self.assertEqual(said, ["Cancelled Pi, task 1."])
+        # The lane's cancelled event, stored by the watcher meanwhile.
+        self.ledger.add_event(1, "cancelled", "Pi cancelled it.")
+        said = [o.text for o in core.tick("g") if o.kind == "say"]
+        self.assertNotIn("Pi cancelled it", " ".join(said))
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")

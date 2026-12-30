@@ -484,7 +484,10 @@ class Switchboard:
                 state.connected is None or self._pending_batch(state)):
             return self._no(state)
         if words in _YES_WORDS and self._pending_batch(state):
-            sent = [self._send(task_id) for task_id in self._pending_batch(state)]
+            waiting = self._pending_batch(state)
+            for task_id in waiting:  # asked again, so answer again
+                self._pending[task_id].told = False
+            sent = [self._send(task_id) for task_id in waiting]
             return [out for out in sent if out is not None] or [
                 self._say(state, "Sent.")]
         decision = self._approval_phrase(
@@ -1338,9 +1341,7 @@ class Switchboard:
                     pending.timer.cancel()
                 except Exception:
                     pass
-            self._set_state(task_id, "cancelled")
-            return self._say(state, f"Cancelled {name}, task {task_id}.",
-                             lane=lane_id, data={"task_id": task_id})
+            return self._cancelled(state, name, task)
         if task_id in self._sending:
             self._cancel_late.add(task_id)
             return self._say(
@@ -1374,9 +1375,17 @@ class Switchboard:
                     state, f"{name} would not cancel task {task_id}. "
                            "Ask for status to check it.",
                     lane=lane_id, data={"task_id": task_id})
-        self._set_state(task_id, "cancelled")
-        return self._say(state, f"Cancelled {name}, task {task_id}.",
-                         lane=lane_id, data={"task_id": task_id})
+        return self._cancelled(state, name, task)
+
+    def _cancelled(self, state, name, task):
+        """Record a cancel, and say so if it could not be recorded."""
+        task_id = task["id"]
+        text = f"Cancelled {name}, task {task_id}."
+        if self._set_state(task_id, "cancelled") is None:
+            text = (f"I stopped {name}, task {task_id}, but could not save "
+                    "that. After a restart I may offer it again.")
+        return self._say(state, text, lane=task["lane"],
+                         data={"task_id": task_id})
 
     # -- status and the report ------------------------------------------------
 

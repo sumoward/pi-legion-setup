@@ -67,6 +67,22 @@ class TestCore(WithLedger):
         core.tick("g")
         self.assertEqual(len(lane.sent), 1)
 
+    def test_yes_and_no_are_honest_while_nothing_can_be_saved(self):
+        lane, real = StubLane("pi"), self.ledger.set_state
+        core = self.core(lane)
+        core.handle("g", "Pi, build it")
+        self.ledger.set_state = lambda *a, **kw: (_ for _ in ()).throw(OSError())
+        self.now = 3.0
+        core.tick("g")
+        self.assertIn("could not save", self.said(core, "yes")[0])
+        self.assertIn("could not save", self.said(core, "no")[0])
+        self.now = 60.0
+        core.tick("g")
+        self.assertEqual(lane.sent, [])
+        self.ledger.set_state = real
+        self.assertEqual(self.said(core, "cancel task 1"), ["Cancelled Pi, task 1."])
+        self.assertEqual(self.ledger.open_tasks(), [])
+
     def test_forget_closes_only_an_unknown_task(self):
         self.ledger.create_task("a", "pi", "one", state="unknown")
         self.ledger.create_task("b", "pi", "two", state="running", external_id="x")

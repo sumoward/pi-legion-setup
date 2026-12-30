@@ -60,7 +60,7 @@
             "id": "antigravity",
             "model": "default",
             "provider": "antigravity",
-            "termsNote": "Google terms (checked 2026-12-21): running unmodified agy -p / ACP as a subagent is permitted; using Antigravity OAuth credentials in third-party software or as a raw model proxy is prohibited. Direct lane only.",
+            "termsNote": "Google terms (checked 2026-12-21): running unmodified agy -p / ACP as a subagent is permitted; using Antigravity OAuth credentials in third-party software or as a raw model proxy is prohibited. Direct lane only. Quota comes from Google AI Pro. Keep AI credit overages off.",
             "termsStatus": "direct-only",
             "transport": "direct"
         },
@@ -73,6 +73,28 @@
             "provider": "devin",
             "termsNote": "Cognition: Devin is a compound AI system, no third-party LLM API keys and no custom endpoint. Nothing to proxy; PR-based handoff only.",
             "termsStatus": "direct-only",
+            "transport": "direct"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "subscription",
+            "enabled": false,
+            "id": "grok-build",
+            "model": "default",
+            "provider": "xai",
+            "termsNote": "Brian has the Plus plan. Grok Build has a command line with headless and ACP modes. Off until docs.grok.com terms and Plus limits are read by a person and the login is tested. One weekly pool is shared with the Grok apps.",
+            "termsStatus": "unverified",
+            "transport": "direct"
+        },
+        {
+            "authType": "direct-agent",
+            "costClass": "free",
+            "enabled": false,
+            "id": "copilot-free",
+            "model": "auto",
+            "provider": "github",
+            "termsNote": "Off until its command-line login is confirmed. Free monthly allowance is limited; paid use must stay disabled.",
+            "termsStatus": "unverified",
             "transport": "direct"
         },
         {
@@ -93,7 +115,7 @@
             "id": "codex-subscription",
             "model": "codex",
             "provider": "openai",
-            "termsNote": "No official mechanism found for third-party apps to bill a ChatGPT subscription; Codex OAuth reuse is undocumented. Blocked until Brian verifies terms; prefer openai-api key lane.",
+            "termsNote": "Brian is on ChatGPT Free, which does not include the Codex command line (checked 2026-12-30), so the swarm cannot use it. Use ChatGPT by hand. No official mechanism found for third-party apps to bill a ChatGPT subscription; Codex OAuth reuse is undocumented. Blocked until Brian verifies terms; prefer openai-api key lane.",
             "termsStatus": "unverified",
             "transport": "direct"
         },
@@ -162,9 +184,11 @@
     },
     "rules": {
         "architect": {
-            "description": "Strongest reasoning: local first, paid escalation explicit.",
+            "description": "Design: local, then the strongest included agents, then paid.",
             "lanes": [
                 "basalt-local",
+                "claude-direct",
+                "antigravity",
                 "kimi-api",
                 "anthropic-api"
             ]
@@ -179,11 +203,13 @@
             ]
         },
         "lead": {
-            "description": "Lead may use included Antigravity direct, then paid Kimi if allowed.",
+            "description": "Planning: local, then plans already paid for, then paid Kimi.",
             "lanes": [
                 "basalt-local",
-                "opencode-free",
+                "basalt-direct",
                 "antigravity",
+                "claude-direct",
+                "grok-build",
                 "kimi-api"
             ]
         },
@@ -194,21 +220,27 @@
             ]
         },
         "reviewer": {
-            "description": "Cross-lab review, free first; Devin included lane explicit.",
+            "description": "Review and judging: a different maker from the builder first, local last.",
             "lanes": [
                 "opencode-free",
-                "basalt-local",
                 "antigravity",
+                "grok-build",
+                "claude-direct",
                 "devin",
-                "kimi-api"
+                "basalt-local",
+                "basalt-direct"
             ]
         },
         "worker": {
-            "description": "Implementation workers stay local/free by default.",
+            "description": "Building: local, then free, then plans already paid for, then paid Kimi.",
             "lanes": [
                 "basalt-local",
                 "basalt-direct",
                 "opencode-free",
+                "copilot-free",
+                "antigravity",
+                "grok-build",
+                "claude-direct",
                 "kimi-api"
             ]
         },
@@ -218,7 +250,33 @@
                 "basalt-local",
                 "basalt-direct"
             ]
+        },
+        "worker:hard": {
+            "description": "Large or risky jobs: one local try, then the strongest included agents.",
+            "lanes": [
+                "basalt-local",
+                "basalt-direct",
+                "claude-direct",
+                "antigravity",
+                "devin",
+                "grok-build",
+                "kimi-api"
+            ]
         }
     },
-    "version": 1
+    "version": 1,
+    "failover": {
+        "mode": "advise",
+        "defaultPrivacy": "private",
+        "moveAfterFailures": 2,
+        "rateLimitCooldownMinutes": 30,
+        "moveOn": [
+            "verification_failed",
+            "judge_rejected",
+            "out_of_credit",
+            "rate_limited",
+            "unavailable"
+        ],
+        "finishLane": "basalt-direct"
+    }
 }

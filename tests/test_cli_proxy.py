@@ -78,7 +78,7 @@ class RoutingTests(unittest.TestCase):
         plan = cli_proxy.plan_route(base_config(), role="worker")
         self.assertEqual(plan["chain"],
                          ["basalt-local", "basalt-direct", "opencode-free"])
-        self.assertEqual(plan["skipped"][0]["lane"], "kimi-api")
+        self.assertIn("kimi-api", [row["lane"] for row in plan["skipped"]])
 
     def test_task_rule_beats_role_rule(self):
         plan = cli_proxy.plan_route(base_config(), role="worker", task="docs",
@@ -106,7 +106,8 @@ class RoutingTests(unittest.TestCase):
                                     est_input_tokens=100_000,
                                     est_output_tokens=100_000)
         self.assertNotIn("kimi-api", plan["chain"])
-        self.assertIn("daily USD cap", plan["skipped"][0]["reason"])
+        reasons = {row["lane"]: row["reason"] for row in plan["skipped"]}
+        self.assertIn("daily USD cap", reasons["kimi-api"])
 
     def test_per_run_cap_blocks_paid(self):
         plan = cli_proxy.plan_route(priced_kimi(base_config()),

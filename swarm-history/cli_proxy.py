@@ -52,6 +52,7 @@ TRANSPORTS = ("proxy", "direct")
 # direct-only      - no proxyable endpoint; use the vendor's own harness
 # unverified       - terms not confirmed; blocked until a human checks
 TERMS_STATUSES = ("allowed", "api-key-only", "direct-only", "unverified")
+PRIVACY_LEVELS = ("private", "public")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 KILL_SWITCH_ENV = "PI_SWARM_PROXY_DISABLED"
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "cli-proxy.json"
@@ -133,6 +134,10 @@ def validate_config(raw):
         for price_field in ("inputUsdPerMTok", "outputUsdPerMTok"):
             if lane.get(price_field) is not None and _num(lane[price_field]) is None:
                 raise ConfigError(f"lane {lid}: {price_field} must be >= 0 or null")
+        if "privateOk" in lane and not isinstance(lane["privateOk"], bool):
+            raise ConfigError(f"lane {lid}: privateOk must be a boolean")
+        # Default-deny: non-local lanes are never privateOk unless explicitly marked.
+        lane.setdefault("privateOk", lane["costClass"] == "local")
         lane.setdefault("enabled", True)
         lane.setdefault("provider", lid)
         lane.setdefault("model", "")
@@ -156,6 +161,14 @@ def validate_config(raw):
         if budgets.get(key) is not None and _num(budgets[key]) is None:
             raise ConfigError(f"budgets.{key} must be >= 0 or null")
 
+    failover = dict(raw.get("failover") or {})
+    default_privacy = failover.get("defaultPrivacy", "private")
+    if default_privacy not in PRIVACY_LEVELS:
+        raise ConfigError(
+            f"failover.defaultPrivacy must be one of {PRIVACY_LEVELS}, "
+            f"got {default_privacy!r}")
+    failover["defaultPrivacy"] = default_privacy
+
     return {
         "version": raw.get("version", SCHEMA_VERSION),
         "proxy": {"host": host, "port": port,
@@ -163,6 +176,7 @@ def validate_config(raw):
         "lanes": lanes,
         "rules": rules,
         "budgets": budgets,
+        "failover": failover,
     }
 
 
@@ -180,14 +194,17 @@ def estimate_cost_usd(lane, input_tokens, output_tokens):
     return (input_tokens * pin + output_tokens * pout) / 1_000_000.0
 
 
-def _lane_block_reason(lane, *, allow_paid, allow_included, proxy_up,
-                       spent_usd_today, spent_tokens_today, budgets,
+def _lane_block_reason(lane, *, allow_paid, allow_included, allow_cloud, privacy,
+                       proxy_up, spent_usd_today, spent_tokens_today, budgets,
                        est_input_tokens, est_output_tokens):
     """None if the lane may be tried, else a human-readable reason."""
     if not lane.get("enabled", True):
         return "disabled in config"
     if lane["termsStatus"] == "unverified":
         return "terms unverified; blocked until a human checks them"
+    if privacy != "public" and not allow_cloud and not lane.get("privateOk", False):
+        return ("cloud/external lane; blocked for private/unclassified work "
+                "(pass --allow-cloud or --privacy public to opt in)")
     if lane["transport"] == "proxy" and not proxy_up:
         return "proxy down/disabled; direct fallback"
     if lane["costClass"] == "paid" and not allow_paid:
@@ -217,14 +234,26 @@ def _lane_block_reason(lane, *, allow_paid, allow_included, proxy_up,
 
 
 def plan_route(config, *, role="worker", task="", allow_paid=False,
-               allow_included=False, proxy_up=True, spent_usd_today=0.0,
-               spent_tokens_today=0, est_input_tokens=0, est_output_tokens=0):
+               allow_included=False, allow_cloud=False, privacy=None,
+               proxy_up=True, spent_usd_today=0.0, spent_tokens_today=0,
+               est_input_tokens=0, est_output_tokens=0):
     """Ordered fallback chain for a role/task, with skip reasons.
 
     Rule lookup: ``role:task`` then ``role`` then ``default``. Lanes
     keep rule order (config authors write free first); blocked lanes
     are reported, not silently dropped.
+
+    Privacy gate: defaults to ``config["failover"]["defaultPrivacy"]``
+    (``"private"`` when omitted). Private/unclassified work is
+    default-deny for any lane with ``privateOk: false`` (all cloud and
+    external lanes, including ``opencode-free``) unless the caller
+    opts in with ``allow_cloud=True`` or ``privacy="public"``.
     """
+    if privacy is None:
+        privacy = (config.get("failover") or {}).get("defaultPrivacy", "private")
+    if privacy not in PRIVACY_LEVELS:
+        raise ConfigError(
+            f"privacy must be one of {PRIVACY_LEVELS}, got {privacy!r}")
     if os.environ.get(KILL_SWITCH_ENV) == "1" or not config["proxy"]["enabled"]:
         proxy_up = False
     candidates = ([f"{role}:{task}"] if task else []) + [role, "default"]
@@ -234,15 +263,17 @@ def plan_route(config, *, role="worker", task="", allow_paid=False,
         lane = config["lanes"][lid]
         reason = _lane_block_reason(
             lane, allow_paid=allow_paid, allow_included=allow_included,
-            proxy_up=proxy_up, spent_usd_today=spent_usd_today,
+            allow_cloud=allow_cloud, privacy=privacy, proxy_up=proxy_up,
+            spent_usd_today=spent_usd_today,
             spent_tokens_today=spent_tokens_today, budgets=config["budgets"],
             est_input_tokens=est_input_tokens, est_output_tokens=est_output_tokens)
         if reason:
             skipped.append({"lane": lid, "reason": reason})
         else:
             chain.append(lid)
-    return {"rule": rule_name, "role": role, "task": task,
-            "proxyUp": proxy_up, "chain": chain, "skipped": skipped}
+    return {"rule": rule_name, "role": role, "task": task, "privacy": privacy,
+            "allowCloud": bool(allow_cloud), "proxyUp": proxy_up,
+            "chain": chain, "skipped": skipped}
 
 
 def execute_chain(config, plan, sender, *, log_path=None, agent="", task=""):
@@ -419,6 +450,10 @@ def main(argv=None):
     plan_p.add_argument("--task", default="")
     plan_p.add_argument("--allow-paid", action="store_true")
     plan_p.add_argument("--allow-included", action="store_true")
+    plan_p.add_argument("--allow-cloud", action="store_true",
+                        help="opt in to cloud/external lanes for private/unclassified work")
+    plan_p.add_argument("--privacy", choices=PRIVACY_LEVELS, default=None,
+                        help="job privacy level (defaults to failover.defaultPrivacy, i.e. private)")
     plan_p.add_argument("--probe", action="store_true",
                         help="probe the loopback proxy before planning")
     plan_p.add_argument("--log", default=None,
@@ -466,6 +501,7 @@ def main(argv=None):
         plan = plan_route(
             config, role=args.role, task=args.task,
             allow_paid=args.allow_paid, allow_included=args.allow_included,
+            allow_cloud=args.allow_cloud, privacy=args.privacy,
             proxy_up=probe_proxy(config) if args.probe else True,
             spent_usd_today=spent_usd, spent_tokens_today=spent_tokens,
             est_input_tokens=args.est_input_tokens,

@@ -30,6 +30,7 @@ Stop and report if it cannot be met; do not change it inside a job.
 | `talk` | send `text` to the connected lane |
 | `ask_all` | put the same question to every live lane |
 | `status` | read the summary; `lanes` narrows it |
+| `catch_up` | exact control phrases (`"catch me up"`, `"what needs me"`, `"what is waiting on me"`), taking precedence even while connected, with `lanes=()` always; says what needs Brian, then failures, then finished work; `mark_spoken(event_id)` marks event-backed items one at a time as read (no ledger schema change), while unresolved open `approvals` and `blocked`/`awaiting_approval`/`unknown` tasks remain listed until resolved (SB-25) |
 | `cancel` | cancel task number `ref`, or the running work of `lanes` |
 | `stop` | stop speaking; never cancels work |
 | `switchboard` | leave the conversation and clear focus |

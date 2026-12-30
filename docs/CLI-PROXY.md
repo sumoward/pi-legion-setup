@@ -39,12 +39,19 @@ swarm-history/cli_proxy.py   policy: rules, budgets, terms gate, cost log
 
 | Role | Chain | Notes |
 | --- | --- | --- |
-| worker / default | basalt-local → basalt-direct → opencode-free → kimi-api | paid last, explicit only |
+| default | basalt-local → basalt-direct → opencode-free → kimi-api | paid last, explicit only |
+| worker | basalt-local → basalt-direct → opencode-free → copilot-free → antigravity → grok-build → claude-direct → kimi-api | free, then plans already paid for, then paid |
+| worker:hard | basalt-local → basalt-direct → claude-direct → antigravity → devin → grok-build → kimi-api | large or risky jobs |
 | worker:docs | basalt-local → basalt-direct | docs never escalate to paid |
-| lead | basalt-local → opencode-free → antigravity → kimi-api | included lane needs explicit selection |
-| architect | basalt-local → kimi-api → anthropic-api | strongest reasoning, paid explicit |
-| reviewer | opencode-free → basalt-local → antigravity → devin → kimi-api | cross-lab, free first |
+| lead | basalt-local → basalt-direct → antigravity → claude-direct → grok-build → kimi-api | included lanes need explicit selection |
+| architect | basalt-local → claude-direct → antigravity → kimi-api → anthropic-api | strongest reasoning, paid explicit |
+| reviewer | opencode-free → antigravity → grok-build → claude-direct → devin → basalt-local → basalt-direct | a different maker from the builder first |
 | local-only | basalt-direct | private/offline, no proxy, no cloud |
+
+This order is a starting judgement, not a measured result. `grok-build` and
+`copilot-free` are off until a person checks their terms and login. The queue
+does not use these rules yet, and nothing reads the `failover` settings until
+jobs route-01 and route-02 land.
 
 Blocked lanes are reported with reasons (`plan` prints `skipped`), not
 silently dropped.
@@ -87,6 +94,22 @@ This is the finding that shapes the whole design:
 Enforcement is in code, not just docs: config validation rejects any
 `subscription-oauth` lane on proxy transport and any `direct-only`
 lane on proxy transport, and `unverified` lanes are never routed.
+
+### Privacy gate (default-deny for private/unclassified work)
+
+`config/cli-proxy.json` sets `"failover": { "defaultPrivacy": "private" }`
+and marks every local lane (`basalt-local`, `basalt-direct`, `ollama-local`)
+with `"privateOk": true` and every external/cloud lane (including
+`opencode-free`, subscription lanes, and paid API lanes) with
+`"privateOk": false`. Any lane omitting `privateOk` defaults to
+`costClass == "local"`.
+
+In `cli_proxy.plan_route()`, private or unclassified work cannot route
+to `opencode-free` or any other cloud lane unless the caller explicitly
+opts in with `--allow-cloud` (`allow_cloud=True`) or `--privacy public`
+(`privacy="public"`). The `architect` rule includes `basalt-direct`
+immediately after `basalt-local` so design work stays local even when
+the loopback proxy is down.
 
 Sources checked 2026-12-21:
 

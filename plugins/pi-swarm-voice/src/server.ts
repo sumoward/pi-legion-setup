@@ -42,8 +42,8 @@ export type PaneActivityStatus = "busy" | "idle" | "error" | "offline" | "unknow
 
 export interface ConnectionSettings {
   mode: ConnectionMode;
-  backend: PaneBackend;
-  herdrWorkspace: string;
+  backend?: PaneBackend;
+  herdrWorkspace?: string;
   wslDistro: string;
   wslUser: string;
   sshHost: string;
@@ -51,9 +51,9 @@ export interface ConnectionSettings {
   autoRefreshSec: number;
   defaultRepo: string;
   budgetCapUsd: number;
-  basaltUrl: string;
+  basaltUrl?: string;
   ollamaUrl: string;
-  whisperEnabled: boolean;
+  whisperEnabled?: boolean;
   freeMode: boolean;
   speakReplies: boolean;
 }

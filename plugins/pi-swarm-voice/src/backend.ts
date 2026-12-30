@@ -21,9 +21,11 @@ export interface WhisperPolicy {
 export const DEFAULT_BASALT_URL = "http://127.0.0.1:8080";
 export const DEFAULT_HERDR_WORKSPACE = "pi-swarm";
 
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
 export async function fetchBasaltStatus(
   basaltUrl: string = DEFAULT_BASALT_URL,
-  fetchFn: typeof fetch = fetch
+  fetchFn: FetchLike = fetch
 ): Promise<BasaltStatus> {
   const base = (basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, "");
   const out: BasaltStatus = {

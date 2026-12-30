@@ -122,7 +122,7 @@ class Core:
     def __init__(self):
         self.handled, self.waiting, self.answers = [], [], {}
 
-    def handle(self, session, text, client_id=None):
+    def handle(self, session, text, client_id=None, spoken=False):
         self.handled.append(text)
         return self.answers.get(text, [])
 

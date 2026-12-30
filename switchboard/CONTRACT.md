@@ -39,7 +39,7 @@ Stop and report if it cannot be met; do not change it inside a job.
 | `approval` | the person mentioned approval `ref`; show its card, execute nothing |
 | `hold` | nobody was addressed; keep the text and ask who it is for |
 
-Order: exact control phrases first, then the connected lane, then a leading name, then focus, then `hold`.
+Order: exact control phrases first, then the connected lane, then a leading name, then focus, then `hold`. Focus is for typed words only: the core gives none for spoken ones, so speech becomes a task only when it names a lane.
 A name counts only at the start ("Claude, …", "ask Paul to …", "Claude and Paul, …"). A possessive ("Paul's PR") or a name later in the sentence never routes.
 `tests/fixtures/switchboard_utterances.json` is the reference.
 
@@ -73,7 +73,7 @@ class Lane:
     def interrupt(self, session) -> None
 ```
 
-`LaneEvent(key, kind, summary, link=None)`; `kind` is `progress question completion failure`.
+`LaneEvent(key, kind, summary, link=None)`; `kind` is `progress question completion failure cancelled unknown`.
 A lane that cannot confirm what happened reports `unknown`. It never reports success by default.
 `paid` lanes refuse to run unless `allow_paid` is set in the lane file.
 

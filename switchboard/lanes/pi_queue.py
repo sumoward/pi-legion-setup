@@ -528,7 +528,7 @@ class PiQueueLane(Lane):
                 summary = f"{summary} {detail}"
             return event("failure", "failed", summary)
         if state == "cancelled" and status in ("", "cancelled"):
-            return event("failure", "cancelled", f"{self.name} cancelled {title}.")
+            return event("cancelled", "cancelled", f"{self.name} cancelled {title}.")
         if state == "rejected":
             summary = f"{self.name} rejected {title} without running it."
             if detail:

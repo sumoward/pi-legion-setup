@@ -637,6 +637,10 @@ tokenForm.addEventListener("submit", (event) => {
     setStatus("Enter the device token first.", true);
     tokenInput.focus();
     return;
+  } else if (isConnected()) {
+    setStatus("Already connected. Type a message below.", false);
+    messageInput.focus();
+    return;
   }
   wantConnected = true;
   failedAttempts = 0;

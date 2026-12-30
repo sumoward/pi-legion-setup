@@ -214,7 +214,7 @@ class CancelAndHealthTest(PiLaneFixture):
         self.assertTrue(lane.cancel(external_id))
         self.assertTrue((self.queue / "cancelled" / f"{external_id}.json").exists())
         self.assertEqual([event.kind for event in lane.poll(external_id)],
-                         ["failure"])
+                         ["cancelled"])
         # Already cancelled, and never existed: this call cancels nothing.
         self.assertFalse(lane.cancel(external_id))
         self.assertFalse(lane.cancel("sb-never-dispatched"))

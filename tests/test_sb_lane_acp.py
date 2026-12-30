@@ -388,7 +388,7 @@ class TestContractSafety(AcpLaneTestCase):
             lambda: any(entry["event"] == "cancel" for entry in self.records())))
         self.assertFalse(lane.cancel(external))  # already cancelled
         events = lane.poll(external)
-        self.assertTrue(any(event.kind == "failure"
+        self.assertTrue(any(event.kind == "cancelled"
                             and "cancel" in event.summary.lower()
                             for event in events))
 

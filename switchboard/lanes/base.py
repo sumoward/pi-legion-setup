@@ -31,8 +31,9 @@ COST_CLASSES = ("free", "included", "paid")
 
 # The contract lists progress/question/completion/failure and separately
 # requires a lane that cannot confirm an outcome to report "unknown";
-# "unknown" is therefore a fifth kind, never a success.
-EVENT_KINDS = ("progress", "question", "completion", "failure", "unknown")
+# "unknown" is therefore a kind too, never a success.
+EVENT_KINDS = ("progress", "question", "completion", "failure", "cancelled",
+               "unknown")
 
 
 # What a program needs to run here, and our own settings; nothing else is

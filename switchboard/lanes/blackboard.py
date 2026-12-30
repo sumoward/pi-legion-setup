@@ -395,7 +395,7 @@ class BlackboardLane(Lane):
         status = note.status
         task = _clean(note.fields.get("Task") or external_id, 80) or external_id
         if status == "cancelled":
-            return LaneEvent(key=f"{external_id}:cancelled", kind="failure",
+            return LaneEvent(key=f"{external_id}:cancelled", kind="cancelled",
                              summary=f"{self.name} cancelled {task}.")
         if status == "claimed":
             return LaneEvent(key=f"{external_id}:claimed", kind="progress",

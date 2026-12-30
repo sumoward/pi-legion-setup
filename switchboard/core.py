@@ -121,6 +121,7 @@ _EVENT_STATES = {
     "question": "blocked",
     "completion": "done",
     "failure": "failed",
+    "cancelled": "cancelled",
     "unknown": "unknown",
 }
 _TERMINAL = ("done", "failed", "cancelled")
@@ -255,6 +256,7 @@ class Switchboard:
         self._recovered = {}        # session key -> task ids to announce
         self._slow = {}             # lane id -> calls that outlasted us
         self._client_id = None      # of the message being handled
+        self._spoken = False        # and whether it came by voice
 
     # -- clock -----------------------------------------------------------
 
@@ -361,11 +363,13 @@ class Switchboard:
 
     # -- entry points ------------------------------------------------------
 
-    def handle(self, session, text, client_id=None):
+    def handle(self, session, text, client_id=None, spoken=False):
         """Handle one utterance; return what to say/show/do.
 
         The same ``client_id`` never makes a second task, even after a
         restart: a page sends a message again when it saw no answer.
+        ``spoken`` words become a task only when they name an AI: an open
+        microphone also hears what is not meant for the last one.
         """
         with self._lock:
             session_key, state = self._session(session)
@@ -382,11 +386,11 @@ class Switchboard:
             outs.extend(self._drain_outbox(session_key))
             outs.extend(ready)
             self._log_turn(session_key, "user", text)
-            self._client_id = client_id
+            self._client_id, self._spoken = client_id, bool(spoken)
             try:
                 outs.extend(self._route(session_key, state, text))
             finally:
-                self._client_id = None
+                self._client_id, self._spoken = None, False
             return self._finish(session_key, state, outs, pre_logged=ready)
 
     def tick(self, session=None):
@@ -442,7 +446,7 @@ class Switchboard:
         for event in self._pending_events():
             if event["id"] in self._told_news:
                 continue
-            if event["kind"] in ("question", "failure"):
+            if event["kind"] in ("question", "failure", "cancelled"):
                 outs.append(Out("say", self._event_line(event),
                                 lane=event["lane"],
                                 data={"task_id": event["task_id"],
@@ -500,7 +504,8 @@ class Switchboard:
         if not words:
             return [self._say(state, "I didn't catch that. Who is it for?")]
 
-        route = parse(text, focus=state.focus, connected=state.connected)
+        route = parse(text, focus=None if self._spoken else state.focus,
+                      connected=state.connected)
         kind = route.kind
         # A message offered for a lane that answers later: the next
         # ordinary utterance is the message and becomes an async task.
@@ -512,6 +517,7 @@ class Switchboard:
             return self._dispatch(session_key, state, (lane_id,),
                                   route.text or text)
         if kind == "dispatch":
+            state.message_for = None
             return self._dispatch(session_key, state, route.lanes, route.text)
         if kind == "hold":
             return self._hold(session_key, state, route.text or text)
@@ -674,6 +680,8 @@ class Switchboard:
                 held, state.held = state.held, ""
                 return self._dispatch(session_key, state, (lane_id,), held)
             state.focus = lane_id
+            if self._spoken:
+                state.message_for = lane_id  # the next words, once
             return [self._say(state, f"What would you like {name} to do?",
                               lane=lane_id)]
         state.held = text.strip()
@@ -684,7 +692,8 @@ class Switchboard:
     def _bare_lane(text):
         """A bare answer to "who is that for?": "Claude", "for Paul"."""
         words = _normalise(text)
-        for prefix in ("give it to ", "send it to ", "for ", "to "):
+        for prefix in ("give it to ", "send it to ", "that's for ",
+                       "thats for ", "it's for ", "its for ", "for ", "to "):
             if words.startswith(prefix):
                 words = words[len(prefix):]
                 break
@@ -1278,6 +1287,14 @@ class Switchboard:
 
     def _cancel(self, state, route):
         if route.ref is not None:
+            task = self.ledger.get_task(route.ref)
+            if task is not None and route.lanes and task["lane"] not in route.lanes:
+                theirs, named = (
+                    _spoken_name(lane, self.lanes.get(lane))
+                    for lane in (task["lane"], route.lanes[0]))
+                return [self._say(
+                    state, f"Task {route.ref} is for {theirs}, not {named}. "
+                           "Nothing was cancelled.")]
             return [self._cancel_task(state, route.ref)]
         if route.lanes:
             outs = []

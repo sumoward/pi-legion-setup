@@ -48,6 +48,7 @@ _EVENT_STATES = {
     "question": "blocked",
     "completion": "done",
     "failure": "failed",
+    "cancelled": "cancelled",
     "unknown": "unknown",
 }
 

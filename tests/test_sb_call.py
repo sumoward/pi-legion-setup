@@ -100,7 +100,7 @@ class ScriptedCore:
         self.handled = []
         self.replies = [list(reply) for reply in replies]
 
-    def handle(self, session, text):
+    def handle(self, session, text, spoken=False):
         self.handled.append(text)
         return self.replies.pop(0) if self.replies else []
 
@@ -113,7 +113,7 @@ class GatedCore:
         self.gate = threading.Event()
         self.outs = [Out("say", "Hello there.")]
 
-    def handle(self, session, text):
+    def handle(self, session, text, spoken=False):
         self.handled.append(text)
         self.gate.wait(5)
         return self.outs
@@ -128,7 +128,7 @@ class SpySwitchboard:
         self.ledger = inner.ledger
         self.handled = []
 
-    def handle(self, session, text):
+    def handle(self, session, text, spoken=False):
         self.handled.append(text)
         return self.inner.handle(session, text)
 

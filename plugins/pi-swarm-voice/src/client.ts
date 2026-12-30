@@ -7,8 +7,9 @@ import { preserveMetadataPreview } from "./metadata-preview.ts";
 import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
 import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
 
-type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
+type TargetRole = "lead" | "worker1" | "worker2" | "worker3" | "shell" | "ops";
 type ConnectionMode = "local-wsl" | "ssh-tailscale";
+type PaneBackend = "herdr" | "tmux";
 type DispatchStatus = "queued" | "sent" | "confirmed" | "sent_unconfirmed" | "failed";
 type PaneActivityStatus = "busy" | "idle" | "error" | "offline" | "unknown";
 type TabId = "wall" | "live" | "log" | "mic" | "settings";
@@ -16,6 +17,8 @@ type ConsoleMode = "single" | "swarm";
 
 interface ConnectionSettings {
   mode: ConnectionMode;
+  backend?: PaneBackend;
+  herdrWorkspace?: string;
   wslDistro: string;
   wslUser: string;
   sshHost: string;
@@ -23,7 +26,9 @@ interface ConnectionSettings {
   autoRefreshSec: number;
   defaultRepo: string;
   budgetCapUsd: number;
+  basaltUrl?: string;
   ollamaUrl: string;
+  whisperEnabled?: boolean;
   freeMode: boolean;
   speakReplies: boolean;
 }
@@ -145,8 +150,11 @@ interface SwarmSnapshot {
   settings: ConnectionSettings;
   connected: boolean;
   sessionRunning: boolean;
+  activeBackend?: "herdr" | "tmux" | "offline";
   connectionError: string;
   moonshotKeyConfigured: boolean;
+  basalt?: { reachable: boolean; url: string; models: string[]; qwen4Loaded: boolean; error: string };
+  whisperPolicy?: { enabled: boolean; basaltServing: boolean; allowGpuWhisper: boolean; reason: string };
   ollama: OllamaStatus;
   panes: PaneSnapshot[];
   tasks: SwarmTaskState[];
@@ -163,7 +171,7 @@ interface SwarmSnapshot {
   lastDispatchId?: string;
 }
 
-const app = new App({ name: "Pi Swarm Voice", version: "1.0.0" }, {});
+const app = new App({ name: "Pi Swarm Voice", version: "2.0.0" }, {});
 
 let snap: SwarmSnapshot | null = null;
 let activeTab: TabId = "wall";
@@ -267,6 +275,21 @@ function showToast(msg: string, isError = false): void {
   (el as any)._t = window.setTimeout(() => {
     el.className = "toast";
   }, 3000);
+}
+
+function setVoiceFeedback(level: "info" | "ok" | "warn" | "err", msg: string): void {
+  const el = document.getElementById("voiceFeedbackBanner");
+  if (!el) return;
+  const cls =
+    level === "ok"
+      ? "banner banner-ok"
+      : level === "warn"
+      ? "banner banner-warn"
+      : level === "err"
+      ? "banner banner-err"
+      : "banner banner-info";
+  el.className = cls;
+  el.textContent = `${msg} (${new Date().toLocaleTimeString()})`;
 }
 
 async function copyText(text: string, label = "Copied"): Promise<void> {
@@ -1202,9 +1225,20 @@ async function refreshMicDiagnostics(): Promise<void> {
 
 async function transcribeRecordingOrTyping(audio: Blob | null): Promise<string> {
   const input = $("dispatchInput") as HTMLTextAreaElement;
-  const text = await transcribeOrTyping(audio, input.value);
-  if (text) { input.value = text; updateParserPreview(); }
-  else { input.focus(); showToast("Whisper unavailable — type or press Win+H to dictate"); }
+  const basaltServing = Boolean(snap?.whisperPolicy?.basaltServing ?? snap?.basalt?.qwen4Loaded);
+  const text = await transcribeOrTyping(audio, input.value, { basaltServing });
+  if (text) {
+    input.value = text;
+    updateParserPreview();
+    setVoiceFeedback("ok", `\u2713 Heard: "${text.slice(0, 80)}" — ready to send`);
+  } else {
+    input.focus();
+    const reason = basaltServing
+      ? "Whisper OFF while Basalt Qwen4 is serving — press Win+H or type"
+      : "Whisper unavailable — type or press Win+H to dictate";
+    setVoiceFeedback("warn", reason);
+    showToast(reason);
+  }
   return text;
 }
 void transcribeRecordingOrTyping;
@@ -1214,6 +1248,7 @@ function handleVoiceButtonClick(): void {
 
   if (voiceBlocked()) {
     input.focus();
+    setVoiceFeedback("warn", "Win+H Dictate active — task box focused (press Win+H to speak)");
     showToast("Task box focused — press Win+H to dictate with Windows voice typing");
     return;
   }
@@ -1226,6 +1261,7 @@ function handleVoiceButtonClick(): void {
     }
     isListening = false;
     updateVoiceButtonMode();
+    setVoiceFeedback("info", "Mic stopped — review text and click Dispatch");
     return;
   }
 
@@ -1234,6 +1270,7 @@ function handleVoiceButtonClick(): void {
     voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
+    setVoiceFeedback("warn", "Browser Speech API unavailable — switched to Win+H Dictate");
     showToast("Web Speech unavailable — switched to Win+H Dictate");
     return;
   }
@@ -1248,6 +1285,7 @@ function handleVoiceButtonClick(): void {
     activeRecognition = rec;
     isListening = true;
     updateVoiceButtonMode();
+    setVoiceFeedback("info", `\u25CF Mic LIVE (${SPEECH_LOCALES[localeIndex]}) — speak now, tap again to stop`);
 
     let finalTranscript = "";
     rec.onresult = (ev: any) => {
@@ -1257,8 +1295,12 @@ function handleVoiceButtonClick(): void {
         if (ev.results[i].isFinal) finalTranscript += t;
         else interim += t;
       }
-      input.value = (finalTranscript + interim).trim();
+      const heard = (finalTranscript + interim).trim();
+      input.value = heard;
       updateParserPreview();
+      if (heard) {
+        setVoiceFeedback("ok", `\u2713 Mic heard: "${heard.slice(0, 80)}" — click Dispatch to send`);
+      }
     };
 
     rec.onerror = (ev: any) => {
@@ -1275,6 +1317,7 @@ function handleVoiceButtonClick(): void {
           else await recordNotAllowedBlock("speech");
           updateVoiceButtonMode();
           input.focus();
+          setVoiceFeedback("warn", "Mic blocked in frame — switched to Win+H Dictate (task box focused)");
           showToast("Mic blocked — switched to Win+H Dictate", true);
           void refreshMicDiagnostics();
         })();
@@ -1284,11 +1327,13 @@ function handleVoiceButtonClick(): void {
       if (err === "language-not-supported" && localeIndex < SPEECH_LOCALES.length - 1) {
         localeIndex++;
         updateVoiceButtonMode();
+        setVoiceFeedback("info", `Switched speech locale to ${SPEECH_LOCALES[localeIndex]} — tap Push to Talk again`);
         showToast(`Switched speech locale to ${SPEECH_LOCALES[localeIndex]}`);
         return;
       }
 
       updateVoiceButtonMode();
+      setVoiceFeedback("err", `Mic error: ${err} — focus task box and press Win+H`);
       showToast(`Voice error: ${err}. Tip: focus box and press Win+H.`, true);
     };
 
@@ -1296,6 +1341,9 @@ function handleVoiceButtonClick(): void {
       isListening = false;
       activeRecognition = null;
       updateVoiceButtonMode();
+      if (input.value.trim()) {
+        setVoiceFeedback("ok", `\u2713 Captured: "${input.value.trim().slice(0, 80)}" — ready to Dispatch`);
+      }
     };
 
     rec.start();
@@ -1304,6 +1352,7 @@ function handleVoiceButtonClick(): void {
     voiceBlockedBySpeechService = true;
     updateVoiceButtonMode();
     input.focus();
+    setVoiceFeedback("warn", "Speech start blocked — switched to Win+H Dictate (task box focused)");
     showToast(`Speech start blocked — use Win+H (${err instanceof Error ? err.message : String(err)})`, true);
   }
 }
@@ -1529,12 +1578,14 @@ async function callDispatch(overrideInput?: string, overrideTarget?: TargetRole)
   $("destructiveGuard").style.display = "none";
 
   setBusy(true, "dispatch");
+  const dispatchTarget = overrideTarget || selectedTarget;
+  setVoiceFeedback("info", `Sending to ${dispatchTarget === "auto" ? parsed.target : dispatchTarget} (${snap?.activeBackend || snap?.settings.backend || "herdr"})...`);
   try {
     const res = await app.callServerTool({
       name: "dispatch_task",
       arguments: {
         input: raw,
-        target: overrideTarget || selectedTarget,
+        target: dispatchTarget,
         model: selectedModel,
       },
     });
@@ -1545,7 +1596,9 @@ async function callDispatch(overrideInput?: string, overrideTarget?: TargetRole)
         inputEl.value = "";
       }
       renderAll();
+      const backendLabel = snap.activeBackend || snap.settings.backend || "herdr";
       if (latest?.status === "confirmed") {
+        setVoiceFeedback("ok", `\u2713 SENT & CONFIRMED in ${latest.target} via ${backendLabel}`);
         showToast(`CONFIRMED in ${latest.target}`);
         speakConfirmation(`Confirmed in ${latest.target}`);
       } else if (latest?.status === "sent_unconfirmed") {
@@ -1553,13 +1606,17 @@ async function callDispatch(overrideInput?: string, overrideTarget?: TargetRole)
           latest.target === "lead"
             ? " (Lead can take a moment — refresh wall pane 0 before resending)"
             : " (refresh wall to check)";
+        setVoiceFeedback("warn", `\u2713 SENT to ${latest.target} via ${backendLabel} (unconfirmed — refresh wall)`);
         showToast(`Sent to ${latest.target}${leadHint}`);
       } else {
+        setVoiceFeedback("err", `\u2717 SEND FAILED (${latest?.target || dispatchTarget}): ${latest?.error || "see Dispatch Log"}`);
         showToast(`Dispatch failed: ${latest?.error || "see Dispatch Log"}`, true);
       }
     }
   } catch (err) {
-    showToast(`Dispatch error: ${err instanceof Error ? err.message : String(err)}`, true);
+    const msg = err instanceof Error ? err.message : String(err);
+    setVoiceFeedback("err", `\u2717 SEND ERROR: ${msg}`);
+    showToast(`Dispatch error: ${msg}`, true);
   } finally {
     setBusy(false);
   }
@@ -1624,8 +1681,13 @@ async function callOpenWT(layout: "wall" | "tabs"): Promise<void> {
 
 async function callSaveSettings(e?: Event): Promise<void> {
   if (e) e.preventDefault();
+  const backendEl = document.getElementById("setBackend") as HTMLSelectElement | null;
+  const herdrWsEl = document.getElementById("setHerdrWorkspace") as HTMLInputElement | null;
+  const basaltEl = document.getElementById("setBasalt") as HTMLInputElement | null;
   const payload = {
     mode: ($("setMode") as HTMLSelectElement).value as ConnectionMode,
+    backend: ((backendEl?.value || "herdr") as PaneBackend),
+    herdrWorkspace: (herdrWsEl?.value || "pi-swarm").trim() || "pi-swarm",
     wslDistro: ($("setDistro") as HTMLInputElement).value.trim() || "Ubuntu",
     wslUser: ($("setUser") as HTMLInputElement).value.trim() || "sumow",
     sshHost: ($("setSshHost") as HTMLInputElement).value.trim() || "legion",
@@ -1633,6 +1695,7 @@ async function callSaveSettings(e?: Event): Promise<void> {
     autoRefreshSec: Number(($("setRefresh") as HTMLInputElement).value) || 0,
     defaultRepo: ($("setRepo") as HTMLInputElement).value.trim() || "~/code",
     budgetCapUsd: Number(($("setBudget") as HTMLInputElement).value) || 0.5,
+    basaltUrl: (basaltEl?.value || "http://127.0.0.1:8080").trim() || "http://127.0.0.1:8080",
     ollamaUrl: ($("setOllama") as HTMLInputElement).value.trim() || "http://localhost:11434",
   };
 
@@ -1641,6 +1704,7 @@ async function callSaveSettings(e?: Event): Promise<void> {
   saveBtn.disabled = true;
   saveBtn.textContent = "Saving...";
   saveStatus.textContent = "Saving...";
+  setVoiceFeedback("info", "Saving connection & swarm settings...");
   try {
     const res = await app.callServerTool({
       name: "update_settings",
@@ -1652,17 +1716,21 @@ async function callSaveSettings(e?: Event): Promise<void> {
       renderAll();
       scheduleAutoRefresh();
       const banner = $("settingsSavedBanner");
-      banner.textContent = `Saved connection settings (${payload.mode} · session '${payload.tmuxSession}') at ${new Date().toLocaleTimeString()}`;
+      const timeStr = new Date().toLocaleTimeString();
+      banner.textContent = `Saved connection settings (${payload.mode} · backend ${payload.backend} · session '${payload.tmuxSession}') at ${timeStr}`;
       banner.style.display = "block";
-      saveStatus.textContent = `\u2713 Saved at ${new Date().toLocaleTimeString()}`;
+      saveStatus.textContent = `\u2713 Saved at ${timeStr}`;
       saveBtn.textContent = "\u2713 Saved";
       banner.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      setVoiceFeedback("ok", `\u2713 Settings saved (${payload.backend} · Basalt ${payload.basaltUrl})`);
       showToast("Settings saved");
     }
   } catch (err) {
-    saveStatus.textContent = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+    const msg = err instanceof Error ? err.message : String(err);
+    saveStatus.textContent = `Save failed: ${msg}`;
     saveBtn.textContent = "Save Connection Settings";
-    showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`, true);
+    setVoiceFeedback("err", `\u2717 Save failed: ${msg}`);
+    showToast(`Save failed: ${msg}`, true);
   } finally {
     saveBtn.disabled = false;
     if (saveBtn.textContent === "\u2713 Saved") {

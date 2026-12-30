@@ -1191,10 +1191,12 @@ const html = `<!DOCTYPE html>
           <button class="role-pill-btn" data-target="lead" type="button">lead</button>
           <button class="role-pill-btn" data-target="worker1" type="button">worker1</button>
           <button class="role-pill-btn" data-target="worker2" type="button">worker2</button>
+          <button class="role-pill-btn" data-target="worker3" type="button">worker3</button>
           <button class="role-pill-btn" data-target="shell" type="button">shell</button>
         </div>
       </div>
       <div class="voice-hint" id="voiceModeHint"><strong>Fallback (reliable):</strong> click the task box and press <code>Win+H</code> for Windows dictation. Push to Talk uses the browser mic, which the host frame may block — it is not proven working until a transcript appears in the box.</div>
+      <div class="banner banner-info" id="voiceFeedbackBanner" role="status" aria-live="polite" style="margin-top:8px; margin-bottom:8px; font-weight:600;">Ready · Backend: Herdr (tmux fallback) · Model: Basalt Qwen4 ($0) · Whisper OFF while Basalt serving</div>
 
       <div class="swarm-opts-row" id="swarmOptsRow" style="display:none;">
         <label>Repo <code>~/code/</code><input id="swarmRepoInput" type="text" placeholder="auto-from-spec (e.g. swarm-test-stats)" style="width:200px;" /></label>
@@ -1411,6 +1413,21 @@ const html = `<!DOCTYPE html>
             <div class="field">
               <label for="setBudget">Task Budget Cap (USD)</label>
               <input id="setBudget" type="number" step="0.05" min="0" />
+            </div>
+            <div class="field">
+              <label for="setBackend">Swarm Pane Backend</label>
+              <select id="setBackend">
+                <option value="herdr">Herdr (Default, with automatic tmux fallback)</option>
+                <option value="tmux">tmux only (Force fallback)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setHerdrWorkspace">Herdr Workspace Label</label>
+              <input id="setHerdrWorkspace" type="text" placeholder="pi-swarm" />
+            </div>
+            <div class="field">
+              <label for="setBasalt">Basalt Local URL (Whisper OFF while serving)</label>
+              <input id="setBasalt" type="text" placeholder="http://127.0.0.1:8080" />
             </div>
             <div class="field">
               <label for="setOllama">Windows Ollama URL</label>

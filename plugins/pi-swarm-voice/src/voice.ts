@@ -1,7 +1,7 @@
 // Deterministic spoken-command parsing + local Whisper upload for Pi Swarm Voice.
 // Parsed before any Pi/model call. No cloud: Whisper endpoint must be localhost.
 
-export type VoiceTargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
+export type VoiceTargetRole = "lead" | "worker1" | "worker2" | "worker3" | "shell" | "ops";
 
 export interface VoiceCommandResult {
   kind: "dispatch" | "free-mode" | "stop" | "none";
@@ -22,6 +22,10 @@ const ROLE_ALIASES: Record<string, VoiceTargetRole> = {
   "worker two": "worker2",
   worker2: "worker2",
   w2: "worker2",
+  "worker 3": "worker3",
+  "worker three": "worker3",
+  worker3: "worker3",
+  w3: "worker3",
   lead: "lead",
   leader: "lead",
   architect: "lead",
@@ -113,8 +117,12 @@ export async function postAudioToTranscription(
     model?: string;
     filename?: string;
     fetchFn?: typeof fetch;
+    basaltServing?: boolean;
   } = {}
 ): Promise<string> {
+  if (opts.basaltServing) {
+    throw new Error("Whisper disabled while Basalt Qwen4 is serving (VRAM guard; use Win+H or typing)");
+  }
   const endpoints = opts.endpoint ? [opts.endpoint] : LOCAL_WHISPER_URLS;
   for (const { hostname } of endpoints.map((endpoint) => new URL(endpoint))) {
     if (!["127.0.0.1", "localhost", "::1"].includes(hostname)) {

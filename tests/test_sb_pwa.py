@@ -57,10 +57,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(self.manifest["display"], "standalone")
 
     def test_colors_come_from_the_page_palette(self):
-        self.assertEqual(self.manifest["theme_color"], "#990f3d")
-        self.assertIn("--claret: #990f3d", self.css)
-        self.assertEqual(self.manifest["background_color"], "#fff1e5")
-        self.assertIn("--paper: #fff1e5", self.css)
+        self.assertEqual(self.manifest["theme_color"], "#15181d")
+        self.assertIn("background: #15181d", self.css)
+        self.assertEqual(self.manifest["background_color"], "#0b0e13")
+        self.assertIn("--paper: #0b0e13", self.css)
 
     def test_no_urls_in_the_manifest(self):
         self.assertNotRegex(self.text, r"https?://")
@@ -137,7 +137,7 @@ class PageAppTest(unittest.TestCase):
         self.assertIn("the switchboard cannot be reached", self.app)
 
     def test_theme_color_meta_for_standalone_display(self):
-        self.assertIn('<meta name="theme-color" content="#990f3d">',
+        self.assertIn('<meta name="theme-color" content="#15181d">',
                       self.html)
 
 

@@ -101,6 +101,16 @@ p { margin: 0 0 0.5rem; }
 
 .call-state { margin: 0; }
 
+select {
+  font: inherit;
+  color: inherit;
+  min-height: 44px;
+  padding: 0.35rem 0.65rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+}
+
 .pill {
   display: inline-block;
   padding: 0.15rem 0.65rem;
@@ -327,6 +337,77 @@ textarea {
   border-left: 3px solid var(--claret);
 }
 
+/* Tokenator: the colours of the Tokenator Air JetBrains theme.
+   Blue is you or idle, red is an AI working, gold needs your answer.
+   The line under the masthead is the visor; its red eye sweeps while
+   the call is thinking. */
+:root[data-theme="tokenator"] {
+  color-scheme: dark;
+  --paper: #0b0e13;
+  --card: #171c24;
+  --ink: #c7cdd6;
+  --muted: #8a94a3;
+  --line: #2f3744;
+  --claret: #ff4d5e;
+  --teal: #4db8ff;
+  --on-accent: #ffffff;
+  --button: #b3121f;
+  --gold: #e8c547;
+  --edge: #5f6b7c;
+}
+
+[data-theme="tokenator"] body {
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+}
+
+[data-theme="tokenator"] h1 { color: #ffffff; letter-spacing: -0.02em; }
+
+[data-theme="tokenator"] .masthead {
+  border-bottom: 0;
+  background: #15181d;
+}
+
+[data-theme="tokenator"] .masthead::after {
+  content: "";
+  display: block;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, #ff1e2d, transparent)
+    72% 0 / 28% 100% no-repeat #1b4e73;
+}
+
+[data-theme="tokenator"] .masthead:has(.pill.thinking)::after {
+  animation: visor 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes visor {
+  from { background-position: 0 0; }
+  to { background-position: 100% 0; }
+}
+
+[data-theme="tokenator"] button:not(.secondary, .lane),
+[data-theme="tokenator"] .pill.disconnected {
+  background: var(--button);
+  border-color: var(--claret);
+}
+
+[data-theme="tokenator"] :is(button, input, textarea, select, .status, .conversation li, .plain-list li) {
+  border-radius: 6px;
+}
+
+[data-theme="tokenator"] :is(input[type="password"], textarea, select) {
+  background: #0e1420;
+  border-color: var(--edge);
+}
+
+[data-theme="tokenator"] ::placeholder { color: var(--muted); }
+[data-theme="tokenator"] .conversation li { border-left-color: var(--claret); }
+[data-theme="tokenator"] .conversation .who { color: var(--claret); }
+[data-theme="tokenator"] .conversation li.you { border-left-color: var(--teal); }
+[data-theme="tokenator"] .conversation li.you .who { color: var(--teal); }
+[data-theme="tokenator"] .conversation li.card { border-color: var(--gold); }
+[data-theme="tokenator"] .conversation li.card .who { color: var(--gold); }
+[data-theme="tokenator"] .plain-list li.attention { border-left-color: var(--gold); }
+
 @media (min-width: 52rem) {
   .layout { grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); }
   .conversation li.you { margin-left: 4rem; }
@@ -334,4 +415,5 @@ textarea {
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto; }
+  [data-theme="tokenator"] .masthead::after { animation: none !important; }
 }

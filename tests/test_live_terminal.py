@@ -50,6 +50,8 @@ for (const [label, states, selected, pinned, id, keepPin] of cases) {
         self.assertIn('<button id="follow-active" type="button">Following active</button>', live.PAGE)
         self.assertIn('id="live-badge" class="badge" hidden>LIVE', live.PAGE)
         self.assertIn('id="refresh-status" role="status"', live.PAGE)
+        self.assertIn('<option value="tokenator" selected>Tokenator</option>', live.PAGE)
+        self.assertIn(":root[data-theme=tokenator]", live.PAGE)
 
 
 class LiveTerminalTests(unittest.TestCase):

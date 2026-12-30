@@ -186,7 +186,7 @@ class OrderingChecks(unittest.TestCase):
     def test_audio_start_sent_before_the_microphone_starts(self):
         start = self.app.index("async function startCall")
         region = self.app[start:]
-        region = region[:region.index("\n\nfunction effectiveDark")]
+        region = region[:region.index("\n\nconst THEMES")]
         region = re.sub(r"//[^\n]*", "", region)
         self.assertLess(region.index('"audio_start"'), region.index("await "))
         # and before the microphone is even asked for
@@ -196,7 +196,7 @@ class OrderingChecks(unittest.TestCase):
     def test_epoch_guard_after_every_await(self):
         start = self.app.index("async function startCall")
         region = self.app[start:]
-        region = region[:region.index("\n\nfunction effectiveDark")]
+        region = region[:region.index("\n\nconst THEMES")]
         self.assertIn("epoch !== callEpoch", region)
         # Each long await (module load, microphone prompt) is followed
         # by a staleness check before anything is used.

@@ -224,6 +224,14 @@ class StaticPageTest(unittest.TestCase):
         self.assertIn(":focus-visible", self.css)
         self.assertIn("position: sticky", self.css)
 
+    def test_tokenator_theme_is_offered_beside_the_others(self):
+        for theme in ("auto", "light", "dark"):
+            self.assertIn(f'<option value="{theme}">', self.html)
+            self.assertIn(f'"{theme}"', self.js)
+        self.assertIn('<option value="tokenator" selected>', self.html)
+        self.assertIn('data-theme="tokenator"', self.html)  # the default
+        self.assertIn(':root[data-theme="tokenator"]', self.css)
+
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_app_js_parses(self):
         result = subprocess.run(

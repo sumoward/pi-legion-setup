@@ -1002,7 +1002,7 @@ class Queue:
                                f"missing or unparseable role verdict ({summary})")
             return "failed", "role_verdict_missing", f"missing or unparseable role verdict ({summary}); see log", rc
         if rc == BACKEND_OVERLOADED:
-            tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
+            tries = sum(row.get("reason") in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
                 work_trail.decided(evidence, "a delayed retry", "failing now",
@@ -1012,13 +1012,16 @@ class Queue:
             return "failed", "backend_overloaded", "Basalt HTTP 429 retry cap reached or work not marked idempotent; lead review required", rc
         if rc == TURN_BUDGET:
             # A clean stop with every change kept in the worktree, so one
-            # more attempt may finish it, idempotent or not.
-            if not any(row["reason"] == "turn_budget_exhausted" for row in task.get("attempts", [])):
+            # more attempt may finish it. Not a replay, so it need not be
+            # idempotent: the sandbox has no network and writes only there.
+            earlier = task.get("attempts", [])
+            if (len(earlier) + 1 < MAX_ATTEMPTS
+                    and not any(row.get("reason") == "turn_budget_exhausted" for row in earlier)):
                 evidence["retryDelaySec"] = 0
                 work_trail.decided(evidence, "one more attempt", "failing now", "out of turns for the first time")
                 return "retry", "turn_budget_exhausted", "out of turns; continuing once in the same worktree", rc
-            work_trail.decided(evidence, "lead review", "a third attempt", "out of turns twice")
-            return "failed", "turn_budget_exhausted", "out of turns twice; make the job smaller", rc
+            work_trail.decided(evidence, "lead review", "another attempt", "out of turns again, or no attempts left")
+            return "failed", "turn_budget_exhausted", "out of turns with no retry left; make the job smaller", rc
         if rc in {ROLE_STOPPED, 124}:
             work_trail.decided(evidence, "stopping", "an automatic retry", "role ceiling or timeout")
             return "failed", "role_stopped", "role ceiling or no progress; inspect worktree and log before continuing", rc
@@ -1032,7 +1035,7 @@ class Queue:
         if rc == TRANSIENT:
             # No model request was delivered: no model ran.
             evidence.update(provider="", model="")
-            tries = sum(row["reason"] in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
+            tries = sum(row.get("reason") in RETRYABLE_REASONS for row in task.get("attempts", [])) + 1
             if task.get("idempotent") is True and tries < MAX_ATTEMPTS:
                 evidence["retryDelaySec"] = 2 ** tries
                 work_trail.decided(evidence, "a delayed retry", "failing now",

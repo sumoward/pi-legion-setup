@@ -212,7 +212,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_host
                 return self._get_live(path, query)
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
-            elif self.path == '/annotation': self.send_body(ANNOTATION.read_bytes(), 'text/html; charset=utf-8')
+            elif path == '/annotation' and ANNOTATION.is_file(): self.send_body(ANNOTATION.read_bytes(), 'text/html; charset=utf-8')
             elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
             elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status(), 'default_target': voice.default_target(), 'targets': voice.available_targets()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')

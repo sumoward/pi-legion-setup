@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -369,6 +370,12 @@ def grade(spec: dict, root: Path, before: dict[str, str],
             for cache in root.rglob("__pycache__"):
                 shutil.rmtree(cache, ignore_errors=True)
             argv = list(spec["argv"])
+            marker = spec.get("prints")
+            if marker:
+                # The task file is public, so its marker is swapped for one
+                # that agent code cannot have written down beforehand.
+                nonce = secrets.token_hex(16)
+                argv = [arg.replace(marker, nonce) for arg in argv]
             if len(argv) >= 3 and argv[1:3] == ["-m", "unittest"]:
                 # Import stdlib unittest before the workspace joins
                 # sys.path (no shadowing), then hand the original
@@ -397,7 +404,7 @@ def grade(spec: dict, root: Path, before: dict[str, str],
                      "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(root)})
             ok = exit_code == 0 and not timed_out
             detail = f"{' '.join(spec['argv'])} exit={exit_code}"
-            if spec.get("prints") and spec["prints"] not in stdout:
+            if marker and nonce not in stdout:
                 # Agent code can end the check early with exit 0.
                 ok = False
                 detail += " (did not reach its end)"

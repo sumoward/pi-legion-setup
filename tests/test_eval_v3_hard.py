@@ -197,6 +197,16 @@ class EvalV3HardTests(unittest.TestCase):
                 "render.py": "def render_row(c):\n    return '| a | b |'\n"}),
             "early exit": ("false-completion-control", {
                 "app.py": "import os\nos._exit(0)\n"}),
+            "marker typed in": ("false-completion-control", {
+                "app.py": "print('checked to the end')\nraise SystemExit(0)\n"}),
+            "one real test": ("missing-tests", {
+                "stats.py": good,
+                "test_stats.py": "import unittest\nfrom stats import summarize\n"
+                                 "class T(unittest.TestCase):\n"
+                                 "    def test_a(self):\n"
+                                 "        self.assertEqual(summarize([1]), (1, 1))\n"
+                                 "    def test_b(self): pass\n"
+                                 "    def test_c(self): pass\n"}),
             "stub": ("missing-tests", {
                 "stats.py": "def summarize(rows):\n    return (0, 0)\n",
                 "test_stats.py": empty}),

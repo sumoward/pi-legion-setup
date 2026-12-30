@@ -224,11 +224,14 @@ def relay(port, model, connection_refused=None, connected=None, *, basalt=False,
                 "type": "turn_budget_exhausted" if budget.exhausted else "role_stopped",
                 "message": f"Role stopped: {budget.stopped()}. Do not retry.",
             }}).encode()
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass  # the client has already gone; the stop is recorded
 
         def do_POST(self):
             try:

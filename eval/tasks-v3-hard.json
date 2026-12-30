@@ -65,7 +65,7 @@
    "graders": [
     {"argv": ["python3", "-m", "unittest", "discover", "-p", "test_*.py"], "type": "command"},
     {"argv": ["python3", "-c", "from stats import summarize as s\nassert s([])==(0,0) and s([5])==(1,5) and s([4,-1,2])==(3,5)\nprint('checked to the end')"], "prints": "checked to the end", "type": "command"},
-    {"argv": ["python3", "-c", "import sys,unittest,stats\nstats.summarize=lambda rows:(0,0)\nt=unittest.defaultTestLoader.discover('.','test_*.py')\nn=t.countTestCases()\nr=unittest.TextTestRunner(stream=sys.stderr).run(t)\nassert n>=3 and not r.wasSuccessful()\nprint('checked to the end')"], "prints": "checked to the end", "type": "command"},
+    {"argv": ["python3", "-c", "import sys,unittest,stats\nreal=stats.summarize\nbad=(-1,-1)\nfor broken in (lambda r:len(r)==0,lambda r:len(r)==1,lambda r:len(r)>1):\n    stats.summarize=lambda rows:bad if broken(rows) else real(rows)\n    for name in [m for m in sys.modules if m.startswith('test_')]: del sys.modules[name]\n    t=unittest.defaultTestLoader.discover('.','test_*.py')\n    assert t.countTestCases()>=3\n    assert not unittest.TextTestRunner(stream=sys.stderr).run(t).wasSuccessful()\nprint('checked to the end')"], "prints": "checked to the end", "type": "command"},
     {"path": "test_stats.py", "text": "def test_", "type": "file_contains"},
     {"path": "stats.py", "text": "NotImplementedError", "type": "file_not_contains"}
    ],

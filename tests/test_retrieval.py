@@ -65,6 +65,18 @@ class T(unittest.TestCase):
             self.assertEqual([Path(h['path']).name for h in hits], ['job.log'])
             self.assertNotIn('hunter2', hits[0]['text'])
 
+    def test_hidden_or_linked_roots_and_secret_guesses_find_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / '.notes').write_text('needle\n')
+            real = root / 'real'; real.mkdir()
+            (real / 'app.log').write_text('needle token=ghp_1234567890abcdef1234567890abcdef1234\n')
+            (root / 'link').symlink_to(real)
+            for bad in ('.notes', 'link'):
+                self.assertEqual(retrieval.search('needle', [root / bad])['hitCount'], 0, bad)
+            self.assertEqual(retrieval.search('ghp_1234567890', [real])['hitCount'], 0)
+            self.assertEqual(retrieval.search('needle', [real])['hitCount'], 1)
+
     def test_source_labels(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

@@ -521,7 +521,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         claim = data.get("_claim") if isinstance(data.get("_claim"), dict) else {}
         # A job may be allowed to run longer than the usual limit.
         try:   # the supervisor takes "14400" as well as 14400
-            allowed = int(data.get("timeoutSec") or 0) / 60
+            allowed = int(float(data.get("timeoutSec") or 0)) / 60
         except (ValueError, TypeError, OverflowError):
             allowed = 0
         _mark_stale(item, claim.get("at") or item["updatedAt"], clock,

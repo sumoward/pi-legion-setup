@@ -65,6 +65,9 @@ def _worst(stamps):
 def _iter_files(roots):
     for root in roots:
         p = Path(os.path.expanduser(str(root)))
+        # Only the name itself: a checkout may live below ~/.worktrees.
+        if p.is_symlink() or (p.name.startswith('.') and p.name != '..'):
+            continue
         if p.is_file():
             yield p
         elif p.is_dir():
@@ -92,9 +95,11 @@ def search(query, roots, max_hits=20, now=None,
                 continue
             fr = freshness(path, now=now, stale_after=stale_after)
             for i, line in enumerate(text.splitlines(), 1):
+                # Redacted first, so a search cannot confirm a secret.
+                line = redact_line(line.strip())
                 if q in line.lower():
                     hits.append({'path': str(path), 'line': i,
-                                 'text': redact_line(line.strip())[:MAX_LINE],
+                                 'text': line[:MAX_LINE],
                                  'source': _source_kind(path),
                                  'freshness': fr})
                     if len(hits) >= max_hits:

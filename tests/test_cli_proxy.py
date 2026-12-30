@@ -74,15 +74,43 @@ class ConfigGateTests(unittest.TestCase):
 
 
 class RoutingTests(unittest.TestCase):
-    def test_worker_free_local_first_paid_blocked(self):
+    def test_worker_free_local_first_paid_and_cloud_blocked_by_default(self):
         plan = cli_proxy.plan_route(base_config(), role="worker")
-        self.assertEqual(plan["chain"],
+        self.assertEqual(plan["privacy"], "private")
+        self.assertEqual(plan["chain"], ["basalt-local", "basalt-direct"])
+        skipped = {row["lane"]: row["reason"] for row in plan["skipped"]}
+        self.assertIn("opencode-free", skipped)
+        self.assertIn("private/unclassified", skipped["opencode-free"])
+        self.assertIn("kimi-api", skipped)
+
+    def test_private_default_blocks_opencode_free_and_all_cloud_lanes(self):
+        config = priced_kimi(base_config())
+        for role in ("default", "worker", "worker:hard", "worker:docs",
+                     "lead", "architect", "reviewer", "local-only"):
+            plan = cli_proxy.plan_route(
+                config, role=role, allow_paid=True, allow_included=True,
+                est_input_tokens=1000, est_output_tokens=1000)
+            self.assertNotIn("opencode-free", plan["chain"],
+                             f"role={role} leaked private work to opencode-free")
+            for lid in plan["chain"]:
+                self.assertTrue(config["lanes"][lid]["privateOk"],
+                                f"role={role} routed private work to non-private lane {lid}")
+
+    def test_cloud_opt_in_unlocks_opencode_free(self):
+        config = base_config()
+        plan_public = cli_proxy.plan_route(config, role="worker", privacy="public")
+        self.assertEqual(plan_public["chain"],
                          ["basalt-local", "basalt-direct", "opencode-free"])
-        self.assertIn("kimi-api", [row["lane"] for row in plan["skipped"]])
+        plan_opt_in = cli_proxy.plan_route(config, role="reviewer", allow_cloud=True)
+        self.assertEqual(plan_opt_in["chain"][0], "opencode-free")
+
+    def test_architect_has_basalt_direct_fallback(self):
+        plan = cli_proxy.plan_route(base_config(), role="architect", proxy_up=False)
+        self.assertEqual(plan["chain"], ["basalt-direct"])
 
     def test_task_rule_beats_role_rule(self):
         plan = cli_proxy.plan_route(base_config(), role="worker", task="docs",
-                                    allow_paid=True)
+                                    allow_paid=True, allow_cloud=True)
         self.assertEqual(plan["rule"], "worker:docs")
         self.assertNotIn("kimi-api", plan["chain"])
 
@@ -92,16 +120,19 @@ class RoutingTests(unittest.TestCase):
 
     def test_paid_needs_allow_paid_and_known_price(self):
         config = base_config()
-        plan = cli_proxy.plan_route(config, role="architect", allow_paid=True)
+        plan = cli_proxy.plan_route(config, role="architect", allow_paid=True,
+                                    allow_cloud=True)
         self.assertNotIn("kimi-api", plan["chain"])  # price unknown, cap set
         plan = cli_proxy.plan_route(priced_kimi(config), role="architect",
-                                    allow_paid=True, est_input_tokens=1000,
+                                    allow_paid=True, allow_cloud=True,
+                                    est_input_tokens=1000,
                                     est_output_tokens=1000)
-        self.assertEqual(plan["chain"], ["basalt-local", "kimi-api"])
+        self.assertEqual(plan["chain"], ["basalt-local", "basalt-direct", "kimi-api"])
 
     def test_daily_cap_blocks_paid(self):
         plan = cli_proxy.plan_route(priced_kimi(base_config()),
                                     role="architect", allow_paid=True,
+                                    allow_cloud=True,
                                     spent_usd_today=4.99,
                                     est_input_tokens=100_000,
                                     est_output_tokens=100_000)
@@ -112,15 +143,17 @@ class RoutingTests(unittest.TestCase):
     def test_per_run_cap_blocks_paid(self):
         plan = cli_proxy.plan_route(priced_kimi(base_config()),
                                     role="architect", allow_paid=True,
+                                    allow_cloud=True,
                                     est_input_tokens=1_000_000,
                                     est_output_tokens=1_000_000)
         self.assertNotIn("kimi-api", plan["chain"])
 
     def test_subscription_lane_needs_explicit_selection(self):
         config = base_config()
-        plan = cli_proxy.plan_route(config, role="lead")
+        plan = cli_proxy.plan_route(config, role="lead", allow_cloud=True)
         self.assertNotIn("antigravity", plan["chain"])
-        plan = cli_proxy.plan_route(config, role="lead", allow_included=True)
+        plan = cli_proxy.plan_route(config, role="lead", allow_included=True,
+                                    allow_cloud=True)
         self.assertIn("antigravity", plan["chain"])
 
     def test_unverified_terms_lane_never_routed(self):
@@ -128,13 +161,16 @@ class RoutingTests(unittest.TestCase):
         config["rules"]["default"]["lanes"].insert(0, "codex-subscription")
         config["lanes"]["codex-subscription"]["enabled"] = True
         plan = cli_proxy.plan_route(config, role="worker",
-                                    allow_included=True)
+                                    allow_included=True, allow_cloud=True)
         self.assertNotIn("codex-subscription", plan["chain"])
 
     def test_proxy_down_means_direct_fallback_only(self):
         plan = cli_proxy.plan_route(base_config(), role="worker",
                                     proxy_up=False)
-        self.assertEqual(plan["chain"], ["basalt-direct", "opencode-free"])
+        self.assertEqual(plan["chain"], ["basalt-direct"])
+        plan_public = cli_proxy.plan_route(base_config(), role="worker",
+                                           proxy_up=False, privacy="public")
+        self.assertEqual(plan_public["chain"], ["basalt-direct", "opencode-free"])
 
     def test_kill_switch_disables_proxy_lanes(self):
         with mock.patch.dict(os.environ, {cli_proxy.KILL_SWITCH_ENV: "1"}):
@@ -144,7 +180,8 @@ class RoutingTests(unittest.TestCase):
 
     def test_local_only_rule_has_no_cloud(self):
         plan = cli_proxy.plan_route(base_config(), role="local-only",
-                                    allow_paid=True, allow_included=True)
+                                    allow_paid=True, allow_included=True,
+                                    allow_cloud=True)
         self.assertEqual(plan["chain"], ["basalt-direct"])
 
 
@@ -152,11 +189,12 @@ class ExecuteTests(unittest.TestCase):
     def test_free_to_paid_fallback_and_cost_log(self):
         config = priced_kimi(base_config())
         plan = cli_proxy.plan_route(config, role="architect", allow_paid=True,
+                                    allow_cloud=True,
                                     est_input_tokens=1000,
                                     est_output_tokens=1000)
 
         def sender(lane):
-            if lane["id"] == "basalt-local":
+            if lane["id"] in ("basalt-local", "basalt-direct"):
                 return {"ok": False, "error": "429", "inputTokens": 10,
                         "outputTokens": 0}
             return {"ok": True, "inputTokens": 1000, "outputTokens": 500}
@@ -169,18 +207,19 @@ class ExecuteTests(unittest.TestCase):
             rows = cli_proxy.read_cost_log(log)
         self.assertTrue(out["ok"])
         self.assertEqual(out["lane"], "kimi-api")
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["costUsd"], 0.0)
         self.assertTrue(rows[0]["costKnown"])
-        self.assertAlmostEqual(rows[1]["costUsd"], 0.007)
-        self.assertEqual(rows[1]["classification"], "paid")
-        self.assertEqual(rows[1]["transport"], "proxy")
+        self.assertAlmostEqual(rows[2]["costUsd"], 0.007)
+        self.assertEqual(rows[2]["classification"], "paid")
+        self.assertEqual(rows[2]["transport"], "proxy")
 
     def test_proxy_down_skips_remaining_proxy_lanes(self):
         config = priced_kimi(base_config())
         config["rules"]["worker"]["lanes"] = [
             "basalt-local", "kimi-api", "basalt-direct"]
         plan = cli_proxy.plan_route(config, role="worker", allow_paid=True,
+                                    allow_cloud=True,
                                     est_input_tokens=10, est_output_tokens=10)
         seen = []
 

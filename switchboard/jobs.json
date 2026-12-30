@@ -1131,7 +1131,7 @@
     ],
     "stopConditions": [
      "The contract has no catch_up row yet",
-     "Marking one item at a time needs a ledger schema change"
+     "Marking one event-backed item at a time needs a ledger schema change"
     ],
     "successCriteria": [
      "Items needing Brian always come before finished work",
@@ -1143,7 +1143,7 @@
     ],
     "why": "Status gives counts; Brian needs to know what is waiting on him and why"
    },
-   "prompt": "Build the catch_up route in the contract. Phrases: 'catch me up', 'what needs me', 'what is waiting on me'. First say how many things need Brian. Then one item at a time through the existing report, next and repeat: open approvals, then blocked tasks and those awaiting approval or in state unknown, then failures, then finished work. Each item gives the AI's spoken name, the task title, what happened, and the lane's own question if there is one. Read only the ledger: poll no lane and call no model. An event is marked spoken only when its item has been read, not when the list is built. Never invent a recommendation. If nothing waits, say so in one sentence.",
+   "prompt": "Build the catch_up route in the contract. Exact control phrases: 'catch me up', 'what needs me', 'what is waiting on me' (taking precedence even while connected; Route.lanes is always empty). First say how many things need Brian. Then one item at a time through the existing report, next and repeat: open approvals, then blocked tasks and those awaiting approval or in state unknown, then failures, then finished work. Each item gives the AI's spoken name, the task title, what happened, and the lane's own question if there is one. Read only the ledger: poll no lane and call no model. Event-backed items are marked spoken via mark_spoken(event_id) only when read, not when the list is built; unresolved open approvals and blocked/awaiting_approval/unknown tasks remain listed until resolved (no schema change). Never invent a recommendation. If nothing waits, say so in one sentence.",
    "timeoutSec": 2700,
    "title": "Catch me up",
    "verifyArgv": [

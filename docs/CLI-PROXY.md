@@ -95,6 +95,22 @@ Enforcement is in code, not just docs: config validation rejects any
 `subscription-oauth` lane on proxy transport and any `direct-only`
 lane on proxy transport, and `unverified` lanes are never routed.
 
+### Privacy gate (default-deny for private/unclassified work)
+
+`config/cli-proxy.json` sets `"failover": { "defaultPrivacy": "private" }`
+and marks every local lane (`basalt-local`, `basalt-direct`, `ollama-local`)
+with `"privateOk": true` and every external/cloud lane (including
+`opencode-free`, subscription lanes, and paid API lanes) with
+`"privateOk": false`. Any lane omitting `privateOk` defaults to
+`costClass == "local"`.
+
+In `cli_proxy.plan_route()`, private or unclassified work cannot route
+to `opencode-free` or any other cloud lane unless the caller explicitly
+opts in with `--allow-cloud` (`allow_cloud=True`) or `--privacy public`
+(`privacy="public"`). The `architect` rule includes `basalt-direct`
+immediately after `basalt-local` so design work stays local even when
+the loopback proxy is down.
+
 Sources checked 2026-12-21:
 
 - Anthropic, Claude Code legal and compliance:

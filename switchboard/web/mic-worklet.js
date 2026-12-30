@@ -62,8 +62,8 @@ class MicResampler extends AudioWorkletProcessor {
       const samples = new Int16Array(out.length);
       for (let i = 0; i < out.length; i++) {
         const v = out[i];
-        samples[i] = v >= 1 ? 32767 : v <= -1 ? -32768
-          : Math.round(v * 32768);
+        // Clamped after rounding: 32768 would wrap round to a loud click.
+        samples[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
       }
       this.port.postMessage(samples);
     }

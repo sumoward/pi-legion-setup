@@ -162,6 +162,14 @@ _STATEMENT_WORDS = frozenset(
 _STRIP = ".,?!;:\"'()[]{}“”‘’"
 
 
+# Without a comma, "Everyone ..." is only a question to all when it starts
+# like one: "Everyone what do you think", not "Everyone said it was fine".
+_QUESTION_WORDS = frozenset(
+    {"what", "how", "which", "who", "why", "when", "where", "should", "please"}
+)
+_EVERYONE = frozenset({"everyone", "everybody"})
+
+
 class _Tok:
     """One normalised token, remembering where it came from.
 
@@ -281,7 +289,7 @@ def _match_number(tokens, start):
     return value, index
 
 
-def _control(originals, tokens):
+def _control(originals, tokens, connected=None):
     """Exact control phrases, or None. Runs before everything else."""
     words = _words(tokens)
     # Optional politeness around a control phrase: "please stop",
@@ -330,11 +338,16 @@ def _control(originals, tokens):
         if len(core) > 2:
             return Route("ask_all", text=_text_from(originals, core, 2))
         return None
-    if phrase[:1] in {("everyone",), ("everybody",)} and len(core) > 1:
+    if (
+        phrase[0] in _EVERYONE
+        and len(core) > 1
+        and (core[0].comma
+             or (connected is None and phrase[1] in _QUESTION_WORDS))
+    ):
         return Route("ask_all", text=_text_from(originals, core, 1))
 
     # Cancel: "cancel task 14", "cancel fourteen", "cancel that",
-    # "stop Paul", "cancel Paul and Claude".
+    # "stop task 14", "stop Paul", "cancel Paul and Claude".
     if phrase[0] in {"cancel", "stop"}:
         rest = core[1:]
         if phrase[0] == "cancel" and _words(rest) in {
@@ -343,10 +356,8 @@ def _control(originals, tokens):
             ("this",),
         }:
             return Route("cancel")
-        start = 1
-        if phrase[0] == "cancel" and phrase[1:2] == ("task",):
-            start = 2
-        if phrase[0] == "cancel":
+        start = 2 if phrase[1:2] == ("task",) else 1
+        if phrase[0] == "cancel" or start == 2:
             number = _match_number(core, start)
             if number is not None and number[1] == len(core):
                 return Route("cancel", ref=number[0])
@@ -418,6 +429,28 @@ def _leading_dispatch(originals, tokens):
     return Route("dispatch", lanes=lanes, text=text)
 
 
+def _not_for_focus(tokens):
+    """True for words that must not become work for the focused lane.
+
+    They name somebody else, or are a command said by halves: "Paul said
+    it was fine", "Claude", "ask everyone", "cancel task". Asking who it
+    is for is cheap; a wrong task is not.
+    """
+    words = _words(tokens)
+    if words[0] == "please":
+        words, tokens = words[1:], tokens[1:]
+    if not words:
+        return True
+    if words[0] in _EVERYONE or words[0] == "cancel" or words[:2] == ("stop", "task"):
+        return True
+    if words[0] in {"ask", "tell"} and words[1:2] in {
+        ("everyone",), ("everybody",), ("all",)
+    }:
+        return True
+    start = 1 if words[0] in {"ask", "tell", "hey"} else 0
+    return _match_name(tokens, start) is not None
+
+
 def parse(text, focus=None, connected=None):
     """Route one utterance. Pure: no model, clock or I/O.
 
@@ -435,7 +468,7 @@ def parse(text, focus=None, connected=None):
     if not tokens:
         return Route("hold", text="")
 
-    route = _control(originals, tokens)
+    route = _control(originals, tokens, connected)
     if route is not None:
         return route
 
@@ -447,7 +480,7 @@ def parse(text, focus=None, connected=None):
     if route is not None:
         return route
 
-    if focus is not None:
+    if focus is not None and not _not_for_focus(tokens):
         return Route("dispatch", lanes=(focus,), text=full)
 
     return Route("hold", text=full)

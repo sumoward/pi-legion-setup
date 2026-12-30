@@ -97,3 +97,10 @@ any file in this repository.
 On the old machine, run `bash switchboard/install.sh --uninstall`.
 The units are removed and disabled; the token files and `~/pi-logs`
 are kept, so returning is just an install run again.
+
+## After a restart, and backups
+
+- A task you had confirmed but that was not sent yet is announced and sent when the gateway starts again. "No" still stops it.
+- A task that was being sent at that moment is marked `unknown` and you are told, because it may or may not have arrived.
+- While the gateway runs, it copies the ledger once a day to `~/.local/share/switchboard/backups` and keeps the newest 14 copies. It also deletes conversation text older than 90 days. Tasks, events, approvals and costs are kept.
+- An AI's own program does not inherit keys or tokens from the gateway. It still runs as your user, so it could read files your user can read, including `~/.config/switchboard/switchboard.env`.

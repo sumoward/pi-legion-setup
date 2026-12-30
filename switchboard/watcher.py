@@ -12,6 +12,9 @@ failure is spoken at once, a finished task is shown and waits for
   other lanes keep their schedule; one task whose poll raises never
   stops the other tasks on the same lane. ``start()`` while the loop
   is already running does nothing.
+- Each lane is asked on its own thread and waited for at most
+  ``LANE_WAIT`` seconds. One that hangs is left to finish and is not
+  asked again until it has; the other lanes keep their schedule.
 - Repeats are recognised only by ``(task id, event key)``, never by
   the event's words: the ledger stores each key once (a sha256 of the
   key, never its text), so two different events with the same words
@@ -35,6 +38,9 @@ import time
 __all__ = ["Watcher"]
 
 logger = logging.getLogger("switchboard.watcher")
+
+# The longest one lane may hold up the checks on the others.
+LANE_WAIT = 5.0
 
 # Lane event kind -> task state, the same mapping the core uses.
 _EVENT_STATES = {
@@ -63,6 +69,7 @@ class Watcher:
                            for lane_id in self.lanes}
         self._next_due: dict = {}
         self._seen: dict = {}   # lane id -> open task ids at its last poll
+        self._polling: dict = {}  # lane id -> its latest poll thread
         self._lock = threading.RLock()
         self._stop_flag = threading.Event()
         self._checked = threading.Event()
@@ -142,7 +149,7 @@ class Watcher:
         for lane_id in self.lanes:
             self._next_due.setdefault(lane_id, now + self._intervals[lane_id])
         for lane_id in list(self.lanes):
-            self._poll_lane(lane_id)
+            self._check_lane(lane_id, self._stop_flag)
 
     def tick(self):
         """One pass: poll the lanes whose interval has come, and any
@@ -150,7 +157,28 @@ class Watcher:
         now = self._now()
         for lane_id in list(self._next_due):
             if self._next_due[lane_id] <= now or self._has_new_task(lane_id):
-                self._poll_lane(lane_id)
+                self._check_lane(lane_id, self._stop_flag)
+
+    def _check_lane(self, lane_id, stop):
+        """Poll one lane on its own thread, unless it is still busy."""
+        self._next_due[lane_id] = self._now() + self._intervals[lane_id]
+        last = self._polling.get(lane_id)
+        if stop.is_set() or (last is not None and last.is_alive()):
+            return
+        errors = []
+
+        def work():
+            try:
+                self._poll_lane(lane_id, stop)
+            except Exception as exc:   # the ledger, not the lane
+                errors.append(exc)
+
+        thread = self._polling[lane_id] = threading.Thread(
+            target=work, name=f"switchboard-poll-{lane_id}", daemon=True)
+        thread.start()
+        thread.join(LANE_WAIT)
+        if errors:
+            raise errors[0]
 
     def _has_new_task(self, lane_id):
         if self._intervals[lane_id] <= self.poll_interval:
@@ -158,7 +186,7 @@ class Watcher:
         return any(task["id"] not in self._seen.get(lane_id, ())
                    for task in self.ledger.open_tasks(lane=lane_id))
 
-    def _poll_lane(self, lane_id):
+    def _poll_lane(self, lane_id, stop):
         """Poll one lane's open tasks; a broken lane backs off.
 
         One task whose poll raises never stops the other tasks on the
@@ -169,7 +197,7 @@ class Watcher:
         tasks = self.ledger.open_tasks(lane=lane_id)
         self._seen[lane_id] = {task["id"] for task in tasks}
         for task in tasks:
-            if self._stop_flag.is_set():
+            if stop.is_set():
                 return
             try:
                 failed += self._poll_task(task)

@@ -46,7 +46,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .base import Health, Lane, LaneError, LaneEvent, task_client_id, task_field
+from .base import (
+    Health, Lane, LaneError, LaneEvent, lane_environment, task_client_id,
+    task_field)
 
 # Queue directories the supervisor maintains (supervisor/pi_supervisor.py
 # STATES).  "held"/"retry" are result statuses whose records live back
@@ -175,7 +177,7 @@ class PiQueueLane(Lane):
     sets those), which is how tests use a real temporary queue without
     touching the real one.  ``command`` overrides the supervisor argv
     prefix (list or string); ``supervisor`` overrides just the script
-    path.  ``env`` is merged over the process environment; a value of
+    path.  ``env`` is merged over the process environment without its secrets; a value of
     ``None`` removes that variable.  ``repo`` is the checkout jobs
     work in unless a task names its own.
     """
@@ -264,13 +266,7 @@ class PiQueueLane(Lane):
     # -- environment / subprocess ----------------------------------------
 
     def _merged_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        for key, value in self._env_overrides.items():
-            if value is None:
-                env.pop(key, None)
-            else:
-                env[key] = str(value)
-        return env
+        return lane_environment(self._env_overrides)
 
     def _subprocess_env(self) -> dict[str, str]:
         env = self._merged_env()

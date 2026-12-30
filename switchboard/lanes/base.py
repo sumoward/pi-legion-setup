@@ -21,6 +21,8 @@ object with a ``client_id`` attribute or a mapping with a
 from __future__ import annotations
 
 import abc
+import os
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +33,29 @@ COST_CLASSES = ("free", "included", "paid")
 # requires a lane that cannot confirm an outcome to report "unknown";
 # "unknown" is therefore a fifth kind, never a success.
 EVENT_KINDS = ("progress", "question", "completion", "failure", "unknown")
+
+
+# Names that hold a secret: DEVIN_API_KEY, VOICE_TOKEN, AWS_ACCESS_KEY_ID.
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:APIKEY|KEY|TOKEN|PAT|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
+    re.IGNORECASE)
+
+
+def lane_environment(overrides: Mapping[str, str | None] | None = None) -> dict[str, str]:
+    """The environment for a lane's own program, without our secrets.
+
+    The gateway holds the device token and other lanes' keys; a lane's
+    program is not handed them. What a lane does need is named in its
+    ``env`` overrides, where ``None`` removes a variable.
+    """
+    env = {name: value for name, value in os.environ.items()
+           if not _SECRET_NAME.search(name)}
+    for name, value in (overrides or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
+    return env
 
 
 class LaneError(RuntimeError):

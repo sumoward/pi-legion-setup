@@ -24,6 +24,7 @@ from pathlib import Path
 
 BACKUP_PREFIX = "ledger-backup-"
 KEEP_BACKUPS = 14
+BACKUP_EVERY_SEC = 24 * 60 * 60
 TURN_RETENTION_SEC = 90 * 24 * 60 * 60  # 90 days
 
 
@@ -149,6 +150,20 @@ def run(ledger, backup_dir=None, now=None):
         summary["error"] = str(exc)
     summary["turns_pruned"] = prune_turns(ledger, now)
     return summary
+
+
+def run_if_due(ledger, backup_dir=None, now=None):
+    """``run``, unless a copy was made in the last day; then None.
+
+    Asking the files, not a timer, keeps a gateway that restarts often
+    from pushing out the older copies.
+    """
+    now = time.time() if now is None else now
+    folder = _backup_dir_for(ledger, backup_dir)
+    if any(0 <= now - path.stat().st_mtime < BACKUP_EVERY_SEC
+           for path in folder.glob(f"{BACKUP_PREFIX}*.db")):
+        return None
+    return run(ledger, backup_dir=backup_dir, now=now)
 
 
 def _is_ledger(path):

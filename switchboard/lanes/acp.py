@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import hashlib
 import os
 import queue
 import shlex
@@ -56,7 +57,9 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from .base import Health, Lane, LaneError, LaneEvent, task_client_id, task_field
+from .base import (
+    Health, Lane, LaneError, LaneEvent, lane_environment, task_client_id,
+    task_field)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -218,7 +221,6 @@ class AcpLane(Lane):
         self._sessions_by_id: dict[str, _Session] = {}
         self._tasks: dict[str, _Task] = {}
         self._by_client_id: dict[str, str] = {}
-        self._task_counter = 0
 
     def close(self) -> None:
         """Stop the agent process (tests and shutdown; not the contract)."""
@@ -279,13 +281,7 @@ class AcpLane(Lane):
     # -- process plumbing -----------------------------------------------------
 
     def _merged_env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        for key, value in self._env_overrides.items():
-            if value is None:
-                env.pop(key, None)
-            else:
-                env[key] = str(value)
-        return env
+        return lane_environment(self._env_overrides)
 
     def _spawn_locked(self) -> None:
         """Start the agent process and its reader thread.  Holds the lock."""
@@ -731,8 +727,10 @@ class AcpLane(Lane):
         with self._lock:
             session = _Session(session_id)
             self._sessions_by_id[session_id] = session
-            self._task_counter += 1
-            external_id = f"{self.id}-{self._task_counter}"
+            # From the client id, not a counter: after a restart an old
+            # id must never name somebody else's new task.
+            digest = hashlib.sha256(client_id.encode("utf-8")).hexdigest()
+            external_id = f"{self.id}-{digest[:12]}"
             record = _Task(external_id, session, title or prompt)
             self._tasks[external_id] = record
             self._by_client_id[client_id] = external_id

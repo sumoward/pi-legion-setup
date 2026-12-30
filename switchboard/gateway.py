@@ -111,6 +111,7 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import housekeeping
 from .call import Call
 from .router import parse as parse_route
 from .speech import PiSpeech, SentenceError
@@ -142,6 +143,7 @@ MAX_TEXT_CHARS = 8000
 MAX_CLIENT_ID_CHARS = 128
 _REMEMBERED_REPLIES = 256
 _POLL_SECONDS = 0.25
+_HOUSEKEEPING_SECONDS = 3600.0  # how often to look whether a backup is due
 SPEECH_URL_ENV = "SWITCHBOARD_SPEECH_URL"
 SPEECH_TOKEN_ENV = "VOICE_TOKEN"  # the name pi-speech itself uses
 LEAD_SECONDS = 0.2           # sound sent ahead of playback
@@ -383,6 +385,13 @@ class EngineSpeakSink:
         await asyncio.gather(self._task, return_exceptions=True)
 
 
+def _speech_priority(out):
+    """News that needs Brian (a question, a failure) goes first and
+    survives "stop"; it carries the ledger event it came from."""
+    data = getattr(out, "data", None)
+    return "interrupt" if isinstance(data, dict) and "event_id" in data else "reply"
+
+
 class _Voice:
     """The spoken half of one connection, from audio_start to audio_stop."""
 
@@ -415,6 +424,7 @@ class _Voice:
         self.call = Call(
             self._gateway.switchboard, session=self._gateway.session,
             speak_sink=self._sink, emit=self._emit,
+            priority_for=_speech_priority,
             frame_for=lambda out: self._gateway._frames_for_outs([out])[0][0])
         self.call.set_headphones(self.headphones)
         self.call.attach_listen(self._listen)
@@ -493,6 +503,7 @@ class Gateway:
         self._replies = OrderedDict()   # client_id -> (text, [frame json])
         self._inflight = {}             # client_id -> (text, asyncio.Task)
         self._owned_ledger = None
+        self._housekeeper = None        # daily backup of the owned ledger
 
     # -- addresses ---------------------------------------------------------
 
@@ -893,9 +904,10 @@ class Gateway:
             # Taken now, so that a stop also silences the answers to
             # messages still waiting their turn.
             call, text = voice.call, message.get("text")
-            if (call is not None and isinstance(text, str)
-                    and parse_route(text).kind in ("stop", "hang_up")):
-                await call.stop_speaking()
+            if call is not None and isinstance(text, str):
+                route = parse_route(text).kind
+                if route in ("stop", "hang_up"):
+                    await call.stop_speaking(everything=route == "hang_up")
             texts.put_nowait((message, call, call and call.turn))
         elif kind == "stop":
             # Stop speaking only; the core keeps work and reports.
@@ -1020,12 +1032,19 @@ class Gateway:
             # the session (focus, held text, report) is kept.
             logger.info("call connection closed")
         finally:
-            poller.cancel()
-            await voice.stop()
-            texts.put_nowait(None)
-            await asyncio.gather(writer, return_exceptions=True)
-            if self._active is connection:
-                self._active = None
+            # Whatever goes wrong while ending the call, the slot is
+            # freed, or every later connection would be refused.
+            try:
+                poller.cancel()
+                try:
+                    await voice.stop()
+                except Exception:
+                    logger.warning("the call did not end cleanly")
+                texts.put_nowait(None)
+                await asyncio.gather(writer, return_exceptions=True)
+            finally:
+                if self._active is connection:
+                    self._active = None
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -1046,6 +1065,10 @@ class Gateway:
         ws_logger.handlers = [logging.NullHandler()]
         ws_logger.propagate = False
         ws_logger.setLevel(logging.CRITICAL)
+        # Work confirmed before a restart but never sent is picked up first.
+        recover = getattr(self.switchboard, "recover", None)
+        if callable(recover):
+            await asyncio.to_thread(recover, self.session)
         if self.watcher is not None:
             # Open tasks are checked before work is accepted, but a
             # slow service may not keep the page away for long.
@@ -1066,9 +1089,26 @@ class Gateway:
         sockets = getattr(self._server, "sockets", None) or []
         if sockets:
             self._bound_port = sockets[0].getsockname()[1]
+        if self._owned_ledger is not None:
+            self._housekeeper = asyncio.ensure_future(self._keep_house())
         return self
 
+    async def _keep_house(self):
+        """A checked copy of the ledger once a day, and clean-up."""
+        while True:
+            try:
+                summary = await asyncio.to_thread(
+                    housekeeping.run_if_due, self._owned_ledger)
+                if summary is not None and not summary["ok"]:
+                    logger.warning("the daily ledger backup failed")
+            except Exception:
+                logger.warning("ledger housekeeping failed")
+            await asyncio.sleep(_HOUSEKEEPING_SECONDS)
+
     async def close(self):
+        if self._housekeeper is not None:
+            self._housekeeper.cancel()
+            self._housekeeper = None
         if self._active is not None:
             try:
                 await self._active.close(code=1001, reason="gateway stopping")

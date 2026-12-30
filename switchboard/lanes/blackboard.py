@@ -82,6 +82,9 @@ def external_id_for(client_id: Any) -> str:
     return f"bb-{_slug(client_id)}-{digest}"
 
 
+_EXTERNAL_ID = re.compile(r"bb-[A-Za-z0-9_-]+")
+
+
 def _text_field(task: Any, *names: str) -> str:
     for name in names:
         value = task_field(task, name)
@@ -249,6 +252,12 @@ class BlackboardLane(Lane):
             self._by_client_id[client_id] = external_id
             return external_id
 
+        # A folder made here would not be the shared one, and nobody
+        # would ever read the note.
+        health = self._check_health()
+        if not health.ok:
+            raise LaneError(health.detail)
+
         title = _text_field(task, "title") or _text_field(task, "prompt", "purpose")
         ask = _text_field(task, "prompt", "purpose") or title
         if not ask:
@@ -278,7 +287,6 @@ class BlackboardLane(Lane):
         note = Note(status="open", fields=fields)
         entry = f"{_now()} {FROM} created the note"
         try:
-            self.outbox.mkdir(parents=True, exist_ok=True)
             path.write_text(self._render(note, [entry]), encoding="utf-8")
         except OSError as exc:
             raise LaneError(f"{self.name} could not write the note: {exc}") from exc
@@ -329,6 +337,8 @@ class BlackboardLane(Lane):
         return None
 
     def _poll(self, external_id: str) -> list[LaneEvent]:
+        if not _EXTERNAL_ID.fullmatch(str(external_id)):
+            return [self.unknown_event(external_id, "not one of our notes")]
         try:
             note = self._read_note(external_id)
             reply = self._read_reply(external_id)
@@ -406,6 +416,8 @@ class BlackboardLane(Lane):
     def _cancel(self, external_id: str) -> bool:
         """Mark only our own untouched note cancelled; never touch
         anything another AI wrote or edited, and never move or delete."""
+        if not _EXTERNAL_ID.fullmatch(str(external_id)):
+            return False  # never a path to somewhere else
         path = self.outbox / f"{external_id}{NOTE_SUFFIX}"
         try:
             if path.is_symlink():

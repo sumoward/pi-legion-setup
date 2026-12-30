@@ -43,6 +43,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -55,6 +56,7 @@ SEND_FAILED_MESSAGE = "could not send to the speech engine"
 log = logging.getLogger("switchboard.speech")
 
 SEND_WAIT = 5.0  # seconds a sentence waits for the connection
+STABLE_SECONDS = 10.0  # a connection this old was a good one
 CLOSE_WAIT = 1.0  # seconds a slow engine may take to say goodbye
 
 
@@ -166,6 +168,11 @@ class PiSpeech:
 
 
 async def _urllib_get(url: str, token: str | None) -> tuple[int, bytes]:
+    # On a thread: a slow engine must not hold up the call's own loop.
+    return await asyncio.to_thread(_blocking_get, url, token)
+
+
+def _blocking_get(url: str, token: str | None) -> tuple[int, bytes]:
     headers = {"Authorization": "Bearer " + token} if token else {}
     request = urllib.request.Request(url, headers=headers)
     try:
@@ -176,8 +183,8 @@ async def _urllib_get(url: str, token: str | None) -> tuple[int, bytes]:
 
 
 class _Stream:
-    """Shared reconnect loop: clean frames reset the drop count, a
-    reconnect never does, and every reconnect waits for a growing
+    """Shared reconnect loop: a clean frame on a connection that has
+    lasted resets the drop count, a reconnect never does, and every reconnect waits for a growing
     backoff first."""
 
     def __init__(self, engine: PiSpeech, path: str) -> None:
@@ -237,12 +244,15 @@ class _Stream:
         while True:
             try:
                 await self._open()
+                opened = time.monotonic()
                 while True:
                     frame = await self.ws.recv()
                     # Only a frame received cleanly resets the count; the
                     # "ready" every new connection starts with, or an
-                    # error, does not.
-                    if self._dispatch(frame) not in ("ready", "error"):
+                    # error, does not. Nor does one on a connection that
+                    # keeps dropping, or the limit would never be reached.
+                    if (self._dispatch(frame) not in ("ready", "error")
+                            and time.monotonic() - opened >= STABLE_SECONDS):
                         drops = 0
             except asyncio.CancelledError:
                 await self._close()

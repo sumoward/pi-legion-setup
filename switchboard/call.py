@@ -124,6 +124,9 @@ class Call:
         self._speak_lost = False
         self._sentence_told = False
         self._closed = False
+        # After an interruption: what the queue kept waits for the next
+        # answer, it does not carry on by itself.
+        self._halted = False
 
     # -- state ---------------------------------------------------------------
 
@@ -253,7 +256,8 @@ class Call:
                 logger.info("dropped speech inside the echo guard window")
                 return
         if kind in _STOP_KINDS:
-            await self.interrupt()  # also drops answers still to come
+            # Also drops answers still to come.
+            await self.interrupt(everything=kind == "hang_up")
         await self.utterance(text)
 
     # -- one utterance through the core --------------------------------------
@@ -341,6 +345,8 @@ class Call:
             return
         items = self.queue.enqueue(getattr(out, "text", "") or "",
                                    self._priority_for(out))
+        if items:
+            self._halted = False
         lane = getattr(out, "lane", None)
         self._lane_pairs.extend((item, lane) for item in items)
 
@@ -348,7 +354,7 @@ class Call:
         """Speak what is queued; with nothing to say, go idle if asked."""
         if self._closed:
             return
-        if self.queue:
+        if self.queue and not self._halted:
             self._start_play()
         elif self._idle_pending:
             self._idle_pending = False
@@ -359,7 +365,7 @@ class Call:
     def _lane_for(self, item):
         for index, (queued_item, lane) in enumerate(self._lane_pairs):
             if queued_item is item:
-                del self._lane_pairs[:index + 1]
+                del self._lane_pairs[index]
                 return lane
         return None
 
@@ -371,7 +377,7 @@ class Call:
 
     def _played(self, _task):
         # An answer may have come in while the loop was ending.
-        if self.queue and not self._closed:
+        if self.queue and not self._closed and not self._halted:
             self._start_play()
 
     async def _play_loop(self):
@@ -426,16 +432,26 @@ class Call:
             elif self._state == "speaking":
                 await self._set_state("listening")
 
-    async def interrupt(self):
-        """Stop the sound at once; the interrupted answer never carries on."""
+    async def interrupt(self, everything=False):
+        """Stop the sound at once; the interrupted answer never carries on.
+
+        With ``everything`` (hang up) nothing is kept for later either.
+        """
         self._turn += 1
+        self._halted = True
         was_speaking = self._state == "speaking" or self._current_audio is not None
         play = self._play_task
         if (play is not None and not play.done()
                 and play is not asyncio.current_task()):
             play.cancel()
         audio_id, self._current_audio = self._current_audio, None
-        self.queue.stop()  # drops the reply; keeps interrupts/reports
+        if everything:
+            self.queue.clear()
+        else:
+            self.queue.stop()  # drops the reply; keeps interrupts/reports
+        kept = {id(item) for item in self.queue.pending()}
+        self._lane_pairs = [pair for pair in self._lane_pairs
+                            if id(pair[0]) in kept]
         if audio_id is not None and self._speak is not None:
             try:
                 await self._speak.cancel(audio_id)
@@ -446,13 +462,13 @@ class Call:
         if self._state in ("speaking", "thinking"):
             await self._set_state("listening")
 
-    async def stop_speaking(self):
+    async def stop_speaking(self, everything=False):
         """The client's ``stop`` frame: stop the sound, keep the work.
 
         An answer still to come is shown, but not spoken either.
         """
         if not self._closed:
-            await self.interrupt()
+            await self.interrupt(everything)
 
     # -- lifecycle -------------------------------------------------------------
 

@@ -452,7 +452,8 @@ function handleFrame(frame) {
     const existing = cards.find((card) =>
       String(card.approval) === String(frame.approval));
     if (existing) {
-      if (detail) existing.detail = detail;
+      // Together: the list must say what a tap would accept.
+      if (detail) { existing.detail = detail; existing.text = text; }
     } else {
       cards.push({ approval: frame.approval, text: text, detail: detail,
         used: false });

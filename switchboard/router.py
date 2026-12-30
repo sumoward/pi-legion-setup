@@ -41,6 +41,19 @@ ALIASES = {
     "chat gpt": "codex",
     "chat g p t": "codex",
     "open code": "opencode",
+    # What pi-speech 0.2.0 wrote for these names, in ten voices. Not
+    # "copy it", which it also wrote: those are ordinary words.
+    "quinn": "qwen",
+    "quen": "qwen",
+    "copperlet": "copilot",
+    "coppel it": "copilot",
+    "tokener": "tokenator",
+    "grouk": "grok",
+    "copilet": "copilot",
+    "copylet": "copilot",
+    "copile it": "copilot",
+    "copyl it": "copilot",
+    "groak": "grok",
 }
 
 _KINDS = frozenset(
@@ -51,6 +64,7 @@ _KINDS = frozenset(
         "ask_all",
         "status",
         "cancel",
+        "forget",
         "stop",
         "switchboard",
         "hang_up",
@@ -149,6 +163,10 @@ _CONNECT_PREFIXES = (
     ("connect", "to"),
     ("let", "me", "talk", "to"),
     ("i", "want", "to", "talk", "to"),
+    # The engine drops or changes the small word. Last: "to" goes first.
+    ("put", "me", "through", "the"),
+    ("put", "me", "through"),
+    ("put", "me", "to"),
 )
 
 # Words that turn a leading name into a statement about that lane rather
@@ -366,6 +384,13 @@ def _control(originals, tokens, connected=None):
         matched = _match_name_list(core, 1)
         if matched is not None and matched[1] == len(core):
             return Route("cancel", lanes=matched[0])
+        return None
+
+    # Forget: only with a number, so "forget it" is never a command.
+    if phrase[:2] == ("forget", "task"):
+        number = _match_number(core, 2)
+        if number is not None and number[1] == len(core):
+            return Route("forget", ref=number[0])
         return None
 
     # Approval: "approve 2", "approve two", "show approval 2". Showing the

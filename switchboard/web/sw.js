@@ -17,7 +17,7 @@
  * gets plain words saying the switchboard cannot be reached.
  */
 
-const VERSION = "switchboard-v1";
+const VERSION = "switchboard-v2";
 
 // Page files only. No messages, no ledger, no conversation, no socket.
 const PAGE_FILES = [
@@ -28,6 +28,8 @@ const PAGE_FILES = [
   "./audio.js",
   "./mic-worklet.js",
   "./manifest.webmanifest",
+  "./icon-192.png",
+  "./icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -42,7 +44,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(
-      keys.filter((key) => key !== VERSION).map((key) => caches.delete(key)));
+      keys.filter((key) => key.startsWith("switchboard-") && key !== VERSION).map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
 });
@@ -59,8 +61,10 @@ self.addEventListener("fetch", (event) => {
     try {
       const fresh = await fetch(request);
       if (isPageFile && fresh.ok) { // an error never replaces the page
-        const cache = await caches.open(VERSION);
-        await cache.put(request, fresh.clone());
+        const copy = fresh.clone();
+        try { // a full disk must not cost the page we already have
+          await (await caches.open(VERSION)).put(request, copy);
+        } catch (err) { /* the older copy stays */ }
       }
       return fresh;
     } catch (err) {

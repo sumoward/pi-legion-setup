@@ -122,7 +122,7 @@ class Core:
     def __init__(self):
         self.handled, self.waiting, self.answers = [], [], {}
 
-    def handle(self, session, text):
+    def handle(self, session, text, client_id=None):
         self.handled.append(text)
         return self.answers.get(text, [])
 
@@ -280,7 +280,7 @@ class TroubleTest(VoiceCase):
         self.addCleanup(gate.set)
         handle = self.core.handle
 
-        def slow(session, text):
+        def slow(session, text, client_id=None):
             if text == "slow":
                 gate.wait(5)
             return handle(session, text)

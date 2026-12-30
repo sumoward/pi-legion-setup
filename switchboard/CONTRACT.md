@@ -89,7 +89,7 @@ A dispatch waits 2 seconds before it is sent, so "no" or "cancel that" can stop 
 
 ## WebSocket, `/ws`
 
-JSON text frames. Client: `hello`, `text {text, client_id}`, `audio_start`, `audio_stop`, `stop`, `tap {approval, digest}`. Server: `state {call}`, `say {id, lane, text}`, `show {lane, text}`, `card {approval}`, `heard {text}`, `open {approval, target, text}`, `error {message}`.
+JSON text frames. Client: `hello`, `text {text, client_id}`, `audio_start`, `audio_stop`, `stop`, `tap {approval, digest}`. Server: `state {call}`, `say {id, lane, text}`, `show {lane, text}`, `card {approval}`, `heard {text}`, `open {approval, target, text}`, `error {message}`, `cut` (stop playing the sound already sent).
 Binary frames: client sends 16 kHz mono PCM16; server sends 44.1 kHz mono PCM16 for the last `say`.
 Call states: `idle listening thinking speaking`.
 Checks, before anything else: exact `Host`, exact `Origin`, device token, one active call.

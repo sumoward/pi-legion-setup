@@ -1,20 +1,20 @@
 [Unit]
 Description=Switchboard gateway (page, /health and /ws, loopback 8793)
 After=network.target
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Never give up: after a fault is fixed it must come back by itself.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# The ledger and its backups are for this user only.
+UMask=0077
 WorkingDirectory=__REPO_DIR__
 Environment=SWITCHBOARD_SPEECH_URL=http://127.0.0.1:8794
 EnvironmentFile=-%h/.config/switchboard/switchboard.env
 EnvironmentFile=-%h/.config/switchboard/pi-speech.env
 ExecStart=/usr/bin/python3 -m switchboard.gateway --host 127.0.0.1 --port 8793
 Restart=always
-RestartSec=5
-StandardOutput=append:%h/pi-logs/switchboard-gateway.log
-StandardError=append:%h/pi-logs/switchboard-gateway.log
+RestartSec=10
 
 [Install]
 WantedBy=default.target

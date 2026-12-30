@@ -264,7 +264,7 @@ class AcpLane(Lane):
             return Health(False, f"{self.name} has no agent command "
                                  "in its lane file entry")
         executable = self._argv[0]
-        if "/" not in executable and shutil.which(executable) is None:
+        if shutil.which(executable) is None:
             return Health(False, f"{self.name} agent command not found: "
                                  f"{executable}")
         with self._lock:
@@ -537,13 +537,14 @@ class AcpLane(Lane):
         for option in options:
             if not isinstance(option, dict):
                 continue
-            option_kind = str(option.get("kind") or "")
-            if option_kind == wanted or (
-                    not allowed and option_kind.startswith("reject")):
-                option_id = option.get("id")
+            # The protocol's kinds: allow_once, allow_always, reject_once,
+            # reject_always. "Always" would outlive the lane file: never.
+            if str(option.get("kind") or "") in (wanted, f"{wanted}_once"):
+                option_id = option.get("optionId")
                 break
-        result = ({"outcome": "selected", "optionId": option_id}
-                  if option_id is not None else {"outcome": "cancelled"})
+        result = {"outcome": (
+            {"outcome": "selected", "optionId": option_id}
+            if option_id is not None else {"outcome": "cancelled"})}
         try:
             self._respond(message["id"], result=result)
         except LaneError:
@@ -631,7 +632,8 @@ class AcpLane(Lane):
             ctx.turn = turn
             ctx.cancel = threading.Event()
         if need_session:
-            result = self._request("session/new", {"cwd": os.getcwd()})
+            result = self._request("session/new", {
+                "cwd": os.getcwd(), "mcpServers": []})
             session_id = result.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
                 raise LaneError(f"{self.name} did not open a session")
@@ -720,7 +722,8 @@ class AcpLane(Lane):
         prompt = _text_field(task, "prompt") or title
         if not prompt:
             raise LaneError(f"{self.name} dispatch needs a title or prompt")
-        result = self._request("session/new", {"cwd": os.getcwd()})
+        result = self._request("session/new", {
+                "cwd": os.getcwd(), "mcpServers": []})
         session_id = result.get("sessionId")
         if not isinstance(session_id, str) or not session_id:
             raise LaneError(f"{self.name} did not open a session")

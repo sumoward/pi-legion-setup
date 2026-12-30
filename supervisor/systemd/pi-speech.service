@@ -1,8 +1,8 @@
 [Unit]
 Description=pi-speech speech engine (loopback listen and speak)
 After=network.target
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Never give up: after a fault is fixed it must come back by itself.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -16,9 +16,7 @@ ExecStart=%h/.local/bin/pi-speech serve --data %h/.local/share/pi-speech
 # It uses about 2 GB; a leak restarts it instead of filling the machine.
 MemoryMax=4G
 Restart=always
-RestartSec=5
-StandardOutput=append:%h/pi-logs/pi-speech.log
-StandardError=append:%h/pi-logs/pi-speech.log
+RestartSec=10
 
 [Install]
 WantedBy=default.target

@@ -104,6 +104,7 @@ import json
 import logging
 import mimetypes
 import os
+import signal
 import sys
 import time
 import uuid
@@ -114,7 +115,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import housekeeping
 from .call import Call
 from .router import parse as parse_route
-from .speech import PiSpeech, SentenceError
+from .speech import VOICES, PiSpeech, SentenceError
 
 __all__ = [
     "DEFAULT_HOST",
@@ -454,8 +455,15 @@ def speech_from_env(environ=None):
     if not url:
         return None
     parts = urlsplit(url)
-    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "::1", "localhost"):
-        raise GatewayError(f"{SPEECH_URL_ENV} must be an http address on this machine")
+    here = (parts.scheme == "http"
+            and parts.hostname in ("127.0.0.1", "::1", "localhost"))
+    # Tailscale Serve gives another of your own machines such a name.
+    tailnet = (parts.scheme == "https"
+               and (parts.hostname or "").endswith(".ts.net"))
+    if not (here or tailnet):
+        raise GatewayError(
+            f"{SPEECH_URL_ENV} must be an http address on this machine, or "
+            "an https address on your tailnet (.ts.net)")
     return PiSpeech(url, token=environ.get(SPEECH_TOKEN_ENV, "").strip())
 
 
@@ -782,7 +790,8 @@ class Gateway:
         """
         try:
             outs = await asyncio.to_thread(
-                self.switchboard.handle, self.session, text)
+                self.switchboard.handle, self.session, text,
+                client_id if remember else None)
             frames, final_call = self._frames_for_outs(outs)
         except Exception:
             # Never echo exception text: it may carry paths or keys.
@@ -1164,6 +1173,8 @@ def build_gateway(
         token = token_from_env(environ)
     configs = registry.load_config(lane_path)
     lanes = registry.load_lanes(configs=configs)
+    if speech is not None:
+        speech.voices = {c.id: c.voice for c in configs if c.voice in VOICES}
     ledger = Ledger(str(ledger_path) if ledger_path is not None
                     else str(_DEFAULT_LEDGER))
     gateway = Gateway(
@@ -1247,6 +1258,9 @@ def main(argv=None, environ=None):
 
     async def run():
         await gateway.start()
+        # systemd stops a service with SIGTERM: close the call and ledger.
+        asyncio.get_running_loop().add_signal_handler(
+            signal.SIGTERM, gateway._server.close)
         print(f"switchboard gateway listening on {gateway.url} "
               "(loopback only)", flush=True)
         try:

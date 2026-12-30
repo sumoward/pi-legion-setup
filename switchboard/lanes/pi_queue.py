@@ -482,7 +482,10 @@ class PiQueueLane(Lane):
 
         # A failed judge/tester or failed verification is a failure
         # wherever the record ended up; it never reads as success.
-        if failed_roles or result.get("verification") == "failed":
+        # Only a job already waiting for its next try is not over yet.
+        retrying = state == "queued" and status == "retry"
+        if not retrying and (
+                failed_roles or result.get("verification") == "failed"):
             who = " and ".join(failed_roles) if failed_roles else "verification"
             summary = f"{self.name} failed {title}: the {who} did not pass it."
             if detail:

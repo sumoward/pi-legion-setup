@@ -9,7 +9,7 @@ The success criteria of the job, each with a test:
 - Offline shows a clear message: the offline listener in app.js and
   the plain fallback response in sw.js.
 
-Plus the prompt: installable (manifest, standalone, runtime link,
+Plus the prompt: installable (manifest, standalone, link,
 registered worker), screen awake during a call (wake lock asked in
 the tap, released in endCall, re-acquired when the page becomes
 visible), and plain words when the switchboard cannot be reached.
@@ -99,7 +99,7 @@ class ServiceWorkerTest(unittest.TestCase):
     def test_update_replaces_the_old_page_on_next_open(self):
         self.assertIn("self.skipWaiting()", self.sw)
         self.assertIn("self.clients.claim()", self.sw)
-        self.assertIn("keys.filter((key) => key !== VERSION)", self.sw)
+        self.assertIn('key.startsWith("switchboard-") && key !== VERSION', self.sw)
         self.assertIn("caches.delete(key)", self.sw)
 
     def test_no_secrets_or_urls_in_the_worker(self):
@@ -115,9 +115,9 @@ class PageAppTest(unittest.TestCase):
     def test_service_worker_registered(self):
         self.assertIn('navigator.serviceWorker.register("sw.js")', self.app)
 
-    def test_manifest_link_added_at_runtime(self):
-        self.assertIn('link.rel = "manifest"', self.app)
-        self.assertIn('link.href = "manifest.webmanifest"', self.app)
+    def test_manifest_link_is_in_the_page(self):
+        self.assertIn('<link rel="manifest" href="manifest.webmanifest">',
+                      read("index.html"))
 
     def test_wake_lock_held_during_the_call(self):
         self.assertIn('"wakeLock" in navigator', self.app)

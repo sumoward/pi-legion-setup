@@ -68,6 +68,7 @@ logger = logging.getLogger("switchboard.call")
 
 PROTECT_SECONDS = 0.3
 TALK_LIMIT = 15.0  # longest wait for Brian to finish talking
+NOISE_WAIT = 3.0  # after a sound: how long words may take to come
 CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
 _STOP_KINDS = frozenset(("stop", "hang_up"))
@@ -127,6 +128,10 @@ class Call:
         # After an interruption: what the queue kept waits for the next
         # answer, it does not carry on by itself.
         self._halted = False
+        self._barged = False       # halted by a sound, not by "stop"
+        self._playing = None       # (SpeechItem, lane) being said
+        self._cut = None           # news that a sound cut off
+        self._repeated = None      # said again once; never in a loop
 
     # -- state ---------------------------------------------------------------
 
@@ -233,11 +238,28 @@ class Call:
         self._quiet.clear()
         if (self._state in ("speaking", "thinking")
                 or self._current_audio is not None):
-            await self.interrupt()
+            await self.interrupt(barged=True)
 
     async def speech_end(self):
         """Mic VAD ended an utterance; the final transcript decides."""
         self._quiet.set()
+        if self._barged:
+            turn = self._turn
+            await asyncio.sleep(NOISE_WAIT)
+            if turn == self._turn:
+                self._only_noise()
+
+    def _only_noise(self):
+        """No words came: a cough must not hold back waiting news."""
+        if self._barged and not self._closed:
+            self._barged = self._halted = False
+            if self._cut is not None and self._cut[0] is not self._repeated:
+                self._repeated = self._cut[0]
+                self.queue.again(self._repeated)
+                self._lane_pairs.append(self._cut)
+            self._cut = None
+            if self.queue:
+                self._start_play()
 
     async def handle_final(self, text, ms=0):
         """One final transcript from the engine."""
@@ -247,6 +269,7 @@ class Call:
             guarded = self._protected() and not self._headphones
         text = (text or "").strip()
         if not text or self._closed or self._state == "idle":
+            self._only_noise()
             return
         kind = parse_route(text).kind
         if guarded:
@@ -254,7 +277,9 @@ class Call:
                 # Almost certainly the switchboard's own voice:
                 # never a dispatch, never reaches the core.
                 logger.info("dropped speech inside the echo guard window")
+                self._only_noise()
                 return
+        self._barged = False
         if kind in _STOP_KINDS:
             # Also drops answers still to come.
             await self.interrupt(everything=kind == "hang_up")
@@ -392,6 +417,7 @@ class Call:
                 if item is None:
                     break
                 lane = self._lane_for(item)
+                self._playing = (item, lane)
                 self._audio_seq += 1
                 audio_id = f"say-{self._audio_seq}"
                 self._current_audio = audio_id
@@ -432,13 +458,19 @@ class Call:
             elif self._state == "speaking":
                 await self._set_state("listening")
 
-    async def interrupt(self, everything=False):
+    async def interrupt(self, everything=False, barged=False):
         """Stop the sound at once; the interrupted answer never carries on.
 
         With ``everything`` (hang up) nothing is kept for later either.
+        ``barged``: a sound did it, and it may prove to be only a cough.
         """
         self._turn += 1
         self._halted = True
+        # Before anything is awaited: a "stop" meanwhile must win.
+        self._barged, self._cut = barged, None
+        if (barged and self._current_audio is not None
+                and self._playing[0].priority != "reply"):
+            self._cut = self._playing
         was_speaking = self._state == "speaking" or self._current_audio is not None
         play = self._play_task
         if (play is not None and not play.done()
@@ -459,6 +491,7 @@ class Call:
                 pass  # the engine is gone; the message comes separately
         if was_speaking:
             self._protect_until = self._clock() + PROTECT_SECONDS
+            await self._push({"type": "cut"})  # sound already sent goes too
         if self._state in ("speaking", "thinking"):
             await self._set_state("listening")
 

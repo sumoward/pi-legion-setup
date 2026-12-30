@@ -150,6 +150,9 @@ class DevinLane(Lane):
             id, name or "Paul", live=False, cost_class=cost_class,
             private_ok=private_ok, allow_paid=allow_paid)
         self.url = (url or DEFAULT_BASE_URL).rstrip("/")
+        parts = urllib.parse.urlsplit(self.url)
+        if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "::1"):
+            raise ValueError("the Paul lane sends its key over https only")
         self.timeout = float(timeout)
         self._sleep = sleep
         self._clock = clock

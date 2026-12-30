@@ -20,7 +20,8 @@ frame.
 
 Voice name per lane: ``PiSpeech(voices={"claude": "..."})`` maps a lane
 id to the voice name used for that lane.  Any other lane uses the
-engine's own default voice: the engine refuses names it does not know.
+engine's own default voice: the engine refuses names it does not know,
+so the gateway passes on only the names in ``VOICES``.
 
 Reconnect with a limit: a dropped connection is re-opened up to
 ``max_reconnects`` times, waiting ``backoff_base * 2**drops`` seconds
@@ -54,6 +55,10 @@ GAVE_UP_MESSAGE = "the speech engine connection keeps failing; giving up"
 SEND_FAILED_MESSAGE = "could not send to the speech engine"
 
 log = logging.getLogger("switchboard.speech")
+
+# The voices pi-speech 0.2.0 lists at /voices; its default is supertonic-F1.
+VOICES = frozenset(f"supertonic-{kind}{n}" for kind in "MF" for n in range(1, 6))
+MAX_HEALTH_BYTES = 64 * 1024
 
 SEND_WAIT = 5.0  # seconds a sentence waits for the connection
 STABLE_SECONDS = 10.0  # a connection this old was a good one
@@ -177,9 +182,9 @@ def _blocking_get(url: str, token: str | None) -> tuple[int, bytes]:
     request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status, response.read()
+            return response.status, response.read(MAX_HEALTH_BYTES)
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        return error.code, error.read(MAX_HEALTH_BYTES)
 
 
 class _Stream:
@@ -327,6 +332,8 @@ class SpeakStream(_Stream):
         await self._send(frame)
 
     async def cancel(self, id: str) -> None:
+        if self.ws is None:
+            return  # nothing is being said over a lost connection
         await self._send({"type": "cancel", "id": id})
 
     def _dispatch(self, frame) -> str | None:

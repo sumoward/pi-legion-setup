@@ -26,7 +26,7 @@ from wsl.pi_plan_gate import plan_gate_errors  # noqa: E402
 JOBS = Path(__file__).with_name("jobs.json")
 QUEUE = Path(os.environ.get("PI_QUEUE_DIR", Path.home() / "pi-queue"))
 SUPERVISOR = Path(os.environ.get("PI_SUPERVISOR", ROOT / "supervisor" / "pi_supervisor.py"))
-STATES = ("queued", "claimed", "done", "failed", "held", "rejected", "cancelled")
+STATES = ("queued", "claimed", "done", "needs_review", "failed", "held", "rejected", "cancelled")
 
 
 def load():
@@ -90,7 +90,14 @@ def opened(data):
         gates = json.loads(JOBS.with_name("gates.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         gates = {}
-    return {phase for phase in data["phases"] if str(gates.get(phase, "")).strip()}
+    except ValueError as exc:
+        sys.exit(f"switchboard/gates.json cannot be read: {exc}")
+    if not isinstance(gates, dict):
+        sys.exit("switchboard/gates.json must name each phase and its record")
+    # A gate is open only by a written record, never by a bare true or "no".
+    return {phase for phase in data["phases"]
+            if isinstance(gates.get(phase), str)
+            and gates[phase].strip().lower() not in ("", "closed", "no", "false", "0")}
 
 
 def situation(job, done, gates):

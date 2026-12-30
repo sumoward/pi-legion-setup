@@ -39,7 +39,7 @@ EVENT_KINDS = ("progress", "question", "completion", "failure", "unknown")
 # passed on, and never a name that looks like a secret.
 _PASSED_ON = re.compile(
     r"(?:HOME|PATH|USER|LOGNAME|SHELL|PWD|LANG|LANGUAGE|TZ|TERM|TMPDIR"
-    r"|SSH_AUTH_SOCK|DBUS_SESSION_BUS_ADDRESS|(?:LC|XDG|WSL|PI)_\w+"
+    r"|SSH_AUTH_SOCK|HERDR_BIN|DBUS_SESSION_BUS_ADDRESS|(?:LC|XDG|WSL|PI)_\w+"
     r"|(?:HTTPS?|ALL|NO)_PROXY)", re.IGNORECASE)
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL", re.IGNORECASE)
 

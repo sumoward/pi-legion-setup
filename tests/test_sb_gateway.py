@@ -53,7 +53,7 @@ class SpySwitchboard:
         self.ledger = inner.ledger
         self.handled = []
 
-    def handle(self, session, text):
+    def handle(self, session, text, client_id=None):
         self.handled.append(text)
         return self.inner.handle(session, text)
 

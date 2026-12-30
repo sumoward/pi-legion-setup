@@ -142,6 +142,9 @@ class FakeAgent:
                                 f"unknown method {method}")
 
     def handle_session_new(self, message: dict) -> None:
+        if not isinstance(message["params"].get("mcpServers"), list):
+            self.send_error(message["id"], -32602, "mcpServers is required")
+            return
         self.session_counter += 1
         session_id = f"fake-session-{self.session_counter}"
         self.cancel_events[session_id] = threading.Event()
@@ -235,9 +238,11 @@ class FakeAgent:
                        "sessionId": session_id,
                        "toolCall": {"kind": kind, "title": title},
                        "options": [
-                           {"id": "allow", "kind": "allow",
+                           {"optionId": "always", "kind": "allow_always",
+                            "name": "Always allow"},
+                           {"optionId": "allow", "kind": "allow_once",
                             "name": "Allow once"},
-                           {"id": "reject", "kind": "reject_once",
+                           {"optionId": "reject", "kind": "reject_once",
                             "name": "Reject"},
                        ],
                    }})
@@ -250,10 +255,12 @@ class FakeAgent:
             os._exit(EXIT_WAIT_TIMEOUT)
         result = reply.get("result")
         result = result if isinstance(result, dict) else {}
+        outcome = result.get("outcome")
+        outcome = outcome if isinstance(outcome, dict) else {}
         self.note(event="permission_reply", session_id=session_id,
                   tool_kind=kind, request_id=request_id,
-                  outcome=result.get("outcome"),
-                  option_id=result.get("optionId"))
+                  outcome=outcome.get("outcome"),
+                  option_id=outcome.get("optionId"))
 
 
 def main(argv=None) -> int:

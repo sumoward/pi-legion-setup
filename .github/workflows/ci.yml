@@ -81,7 +81,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install PyYAML==6.0.3
+          # websockets: without it the gateway tests skip themselves.
+          python3 -m pip install PyYAML==6.0.3 websockets==15.0.1
           python3 - <<'PY'
           import json, pathlib, subprocess, sys
           import yaml

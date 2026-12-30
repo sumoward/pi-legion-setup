@@ -1,0 +1,24 @@
+[Unit]
+Description=pi-speech speech engine (loopback listen and speak)
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+# Its own token only: the engine never sees the device token.
+Environment=HOST=127.0.0.1 PORT=8794
+EnvironmentFile=-%h/.config/switchboard/pi-speech.env
+# Both are links the person makes once (docs/SWITCHBOARD.md); without
+# them the installer does not enable this unit.
+ExecStart=%h/.local/bin/pi-speech serve --data %h/.local/share/pi-speech
+# It uses about 2 GB; a leak restarts it instead of filling the machine.
+MemoryMax=4G
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/pi-logs/pi-speech.log
+StandardError=append:%h/pi-logs/pi-speech.log
+
+[Install]
+WantedBy=default.target

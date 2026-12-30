@@ -1,0 +1,348 @@
+[
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "Claude, review pull request 92.",
+  "text": "review pull request 92"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "clawed review the voice page",
+  "text": "review the voice page"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Paul, fix the SSH autostart.",
+  "text": "fix the ssh autostart"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Devin, write the release notes",
+  "text": "write the release notes"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "pi"
+  ],
+  "say": "Pi, run the queue.",
+  "text": "run the queue"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "pi"
+  ],
+  "say": "Pie, add a test for the parser",
+  "text": "add a test for the parser"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "pi"
+  ],
+  "say": "Pi Swarm, add a test for the parser",
+  "text": "add a test for the parser"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "antigravity"
+  ],
+  "say": "Anti gravity, check the calendar script",
+  "text": "check the calendar script"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "tokenator"
+  ],
+  "say": "Token eater, what is outstanding?",
+  "text": "what is outstanding"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "tokenator"
+  ],
+  "say": "Muse, file the blog draft",
+  "text": "file the blog draft"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "Hey Claude, look at the ledger",
+  "text": "look at the ledger"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Ask Paul to check the failing build",
+  "text": "check the failing build"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "gemini"
+  ],
+  "say": "Tell Gemini to summarise the spec",
+  "text": "summarise the spec"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "claude",
+   "paul"
+  ],
+  "say": "Claude and Paul, both review this independently",
+  "text": "both review this independently"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "claude",
+   "paul",
+   "pi"
+  ],
+  "say": "Claude, Paul and Pi, review the plan",
+  "text": "review the plan"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "grok"
+  ],
+  "say": "Grok, find three posts about ghost buses",
+  "text": "find three posts about ghost buses"
+ },
+ {
+  "kind": "dispatch",
+  "lanes": [
+   "codex"
+  ],
+  "say": "Chat GPT, compare these two designs",
+  "text": "compare these two designs"
+ },
+ {
+  "kind": "connect",
+  "lanes": [
+   "codex"
+  ],
+  "say": "Put me through to ChatGPT"
+ },
+ {
+  "focus": "claude",
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "and check the tests too",
+  "text": "and check the tests too"
+ },
+ {
+  "focus": "claude",
+  "kind": "dispatch",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Paul, take the next one",
+  "text": "take the next one"
+ },
+ {
+  "kind": "hold",
+  "say": "Paul's pull request is broken",
+  "text": "paul's pull request is broken"
+ },
+ {
+  "focus": "claude",
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "Paul's pull request is broken",
+  "text": "paul's pull request is broken"
+ },
+ {
+  "kind": "hold",
+  "say": "fix the thing Claude wrote",
+  "text": "fix the thing claude wrote"
+ },
+ {
+  "kind": "hold",
+  "say": "so I was thinking about the",
+  "text": "so i was thinking about the"
+ },
+ {
+  "kind": "hold",
+  "say": "pick up the milk",
+  "text": "pick up the milk"
+ },
+ {
+  "kind": "connect",
+  "lanes": [
+   "claude"
+  ],
+  "say": "Put me through to Claude"
+ },
+ {
+  "kind": "connect",
+  "lanes": [
+   "pi"
+  ],
+  "say": "Let me talk to Pi"
+ },
+ {
+  "kind": "connect",
+  "lanes": [
+   "antigravity"
+  ],
+  "say": "Connect me to anti-gravity"
+ },
+ {
+  "connected": "claude",
+  "kind": "talk",
+  "lanes": [
+   "claude"
+  ],
+  "say": "what do you think of that idea",
+  "text": "what do you think of that idea"
+ },
+ {
+  "connected": "claude",
+  "kind": "talk",
+  "lanes": [
+   "claude"
+  ],
+  "say": "Paul said it was fine",
+  "text": "paul said it was fine"
+ },
+ {
+  "connected": "claude",
+  "kind": "connect",
+  "lanes": [
+   "qwen"
+  ],
+  "say": "Put me through to Qwen"
+ },
+ {
+  "connected": "claude",
+  "kind": "switchboard",
+  "say": "Switchboard"
+ },
+ {
+  "connected": "claude",
+  "kind": "switchboard",
+  "say": "Back to the switchboard"
+ },
+ {
+  "connected": "claude",
+  "kind": "stop",
+  "say": "stop"
+ },
+ {
+  "kind": "stop",
+  "say": "Stop."
+ },
+ {
+  "kind": "stop",
+  "say": "Be quiet"
+ },
+ {
+  "focus": "claude",
+  "kind": "dispatch",
+  "lanes": [
+   "claude"
+  ],
+  "say": "stop the tests from failing",
+  "text": "stop the tests from failing"
+ },
+ {
+  "kind": "cancel",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Stop Paul"
+ },
+ {
+  "kind": "cancel",
+  "ref": 14,
+  "say": "Cancel task 14"
+ },
+ {
+  "kind": "cancel",
+  "ref": 14,
+  "say": "cancel task fourteen"
+ },
+ {
+  "kind": "status",
+  "say": "Status"
+ },
+ {
+  "kind": "status",
+  "say": "Everyone, status"
+ },
+ {
+  "kind": "status",
+  "lanes": [
+   "paul"
+  ],
+  "say": "Status of Paul"
+ },
+ {
+  "kind": "ask_all",
+  "say": "Ask everyone what we should build next",
+  "text": "what we should build next"
+ },
+ {
+  "kind": "ask_all",
+  "say": "Everyone, is this plan too big?",
+  "text": "is this plan too big"
+ },
+ {
+  "kind": "next",
+  "say": "Next"
+ },
+ {
+  "kind": "repeat",
+  "say": "Say that again"
+ },
+ {
+  "kind": "approval",
+  "ref": 2,
+  "say": "Approve 2"
+ },
+ {
+  "kind": "approval",
+  "ref": 2,
+  "say": "approve two"
+ },
+ {
+  "connected": "claude",
+  "kind": "hang_up",
+  "say": "Hang up"
+ },
+ {
+  "kind": "hang_up",
+  "say": "That's it"
+ },
+ {
+  "kind": "hold",
+  "say": "",
+  "text": ""
+ }
+]

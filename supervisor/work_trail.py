@@ -38,6 +38,8 @@ def uncertainty(attempt):
             notes.append("no verification command passed; the work is untested")
         return notes
     if state == "held":
+        if attempt.get("reason", "").startswith("dependency_"):
+            return ["the job has not run; it needs another job's work first"]
         return ["the job has not run; restore the local profile"]
     if state == "retry":
         return ["a retry is pending; this is not the final outcome"]
@@ -52,7 +54,8 @@ def append(path, key, task, attempt):
         "attempt": len(task["attempts"]),
         "inputs": {name: task.get(name) for name in (
             "title", "purpose", "prompt", "repo", "localProfile", "model",
-            "plan", "acceptanceCriteria", "verifyArgv", "timeoutSec", "idempotent")},
+            "plan", "acceptanceCriteria", "verifyArgv", "timeoutSec", "idempotent",
+            "files", "dependsOn")},
         "decisions": attempt.get("decisions", []),
         "commands": attempt.get("commands", []),
         "verification": attempt.get("verification", "not reached"),

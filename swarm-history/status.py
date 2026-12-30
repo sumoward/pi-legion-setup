@@ -113,6 +113,22 @@ def _ts(value, fallback=""):
     return fallback
 
 
+# Work with no sign of life for this long is not shown as running.
+STALE_AFTER_MINUTES = 120
+
+
+def _mark_stale(item, seen_at, now, limit=STALE_AFTER_MINUTES):
+    try:
+        seen = datetime.fromisoformat(seen_at.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return   # no usable time: unknown, so nothing is claimed
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=timezone.utc)
+    age = int((now - seen).total_seconds() // 60)
+    if age > limit:
+        item.update(stale=True, staleMinutes=age)
+
+
 def _claim_handoff(state, data):
     """Sanitized handoff from a live claim, or None.
 
@@ -142,6 +158,11 @@ def _queue_item(state, path, data):
         "updatedAt": _ts(data.get("updatedAt") or data.get("updated_at")
                          or result.get("at"), _mtime_iso(path)),
     }
+    if state == "queued":
+        # Pre-dispatch expectations; None means unknown, never guessed.
+        item["expectedCostUsd"] = _num(data.get("expectedCostUsd",
+                                                data.get("expectedCost")))
+        item["expectedMinutes"] = _num(data.get("expectedMinutes"))
     if reason:
         item["reason"] = reason
     # A conflicting_payloads receipt is not a live hold by itself:
@@ -495,9 +516,22 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
             jobs.append(item)
     jobs.sort(key=lambda j: j["updatedAt"], reverse=True)
 
+    clock = now or datetime.now(timezone.utc)
+    for _, data, item in raw_by_state["claimed"]:
+        claim = data.get("_claim") if isinstance(data.get("_claim"), dict) else {}
+        # A job may be allowed to run longer than the usual limit.
+        try:   # the supervisor takes "14400" as well as 14400
+            allowed = int(float(data.get("timeoutSec") or 0)) / 60
+        except (ValueError, TypeError, OverflowError):
+            allowed = 0
+        _mark_stale(item, claim.get("at") or item["updatedAt"], clock,
+                    max(STALE_AFTER_MINUTES, allowed))
+    for job in jobs:
+        if job["status"] == "running":
+            _mark_stale(job, job["updatedAt"], clock)
     claimed = queue["claimed"]
-    running_jobs = [j for j in jobs if j["status"] == "running"]
-    current_tasks = ([{"kind": "queue", **i} for i in claimed]
+    running_jobs = [j for j in jobs if j["status"] == "running" and not j.get("stale")]
+    current_tasks = ([{"kind": "queue", **i} for i in claimed if not i.get("stale")]
                      + [{"kind": "job", **j} for j in running_jobs])
     # Most recently active first, so the output cap below cannot hide
     # live work behind a long tail of older claimed entries.
@@ -514,7 +548,8 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         for record in reversed(job["handoffs"]):
             if record["status"] == "stopped" and record["summary"]:
                 return record["summary"]
-        return "job blocked"
+        # Plain and honest: no recorded reason is unknown, not a guess.
+        return "blocked: no recorded reason (unknown)"
 
     blocked = (
         [{"kind": "job", "id": j["id"], "title": j["title"],
@@ -532,6 +567,12 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
         + [{"kind": "queue", "id": i["id"], "title": i["title"],
             "reason": i.get("reason") or "held", "actionable": True}
            for i in queue["queued"] if i.get("held")]
+        + [{"kind": kind, "id": i["id"], "title": i["title"],
+            "reason": f"stale: no sign of life for {i['staleMinutes']} minutes",
+            # A dead claim holds a slot; an old job file does not.
+            "actionable": kind == "queue"}
+           for kind, items in (("queue", claimed), ("job", jobs))
+           for i in items if i.get("stale")]
         # Historical failures are listed for visibility but do not mask
         # current activity in the headline state.
         + [{"kind": "queue", "id": i["id"], "title": i["title"],
@@ -605,14 +646,19 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
     except Exception:
         factory = None
 
+    generated = (now or datetime.now(timezone.utc)).isoformat()
     return {
         "factory": factory,
         "buildLedger": build_ledger,
         "schemaVersion": SCHEMA_VERSION,
-        "generatedAt": (now or datetime.now(timezone.utc)).isoformat(),
+        "generatedAt": generated,
         "state": state,
         "control": control,
         "summary": {
+            # Honest numbers: stamped as-of time plus a verified flag;
+            # missing roots or warnings mean unverified, never green.
+            "asOf": generated,
+            "verified": not (roots_missing or warnings),
             "queued": len(queue["queued"]),
             "claimed": len(claimed),
             "done": len(queue["done"]),
@@ -624,6 +670,7 @@ def build_status(queue_root="~/pi-queue", swarm_dir="~/code/.swarm", now=None,
             "prReady": len(pr_ready),
             "jobs": len(jobs),
             "runningJobs": len(running_jobs),
+            "stale": sum(bool(i.get("stale")) for i in claimed + jobs),
         },
         "currentTask": current,
         "currentTasks": current_tasks[:MAX_ITEMS],

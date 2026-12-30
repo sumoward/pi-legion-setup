@@ -11,6 +11,8 @@ import history
 import live
 import voice
 
+ANNOTATION = Path(__file__).with_name('annotation.html')
+
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8><title>Pi Swarm History</title>
 <style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0}header{padding:20px 28px;border-bottom:3px solid #990f3d}
 h1{margin:0}.sub{color:#0d7680}main{display:grid;grid-template-columns:360px 1fr;gap:0;min-height:80vh}
@@ -19,7 +21,7 @@ h1{margin:0}.sub{color:#0d7680}main{display:grid;grid-template-columns:360px 1fr
 #view{padding:20px 28px;overflow:auto;max-height:85vh}.ev{border-left:3px solid #0d7680;padding:8px 12px;margin:10px 0;background:#fff8f0}
 .ev.thinking{border-color:#990f3d;font-style:italic}.ev.tool_call{border-color:#333}.kind{text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#0d7680}
 pre{white-space:pre-wrap;font-size:12px}button,input,select{font:inherit;padding:6px 10px;margin:2px}</style></head><body>
-<header><h1>Pi Swarm History</h1><div class=sub id=stats>loading…</div>
+<header><h1>Pi Swarm History</h1><a href=/annotation>Annotate traces</a><div class=sub id=stats>loading…</div>
 <input id=q placeholder="Search events"> <select id=kind><option value="">all kinds</option></select>
 <button onclick=step(-1)>◀ Prev</button><button onclick=step(1)>Next ▶</button>
 <input type=range id=slider min=0 value=0 style=width:300px> <span id=pos></span></header>
@@ -33,7 +35,7 @@ async function load(){
  if(payload===lastPayload)return;  // unchanged: keep place, filters, open logs
  lastPayload=payload; D=JSON.parse(payload);
  const keepKind=kind.value;
- stats.textContent=`${D.summary.sessions} sessions · ${D.summary.events} events · ${D.summary.queue} queue jobs · agents: ${D.summary.agents.join(', ')}`;
+ stats.textContent=`${D.summary.sessions} sessions · ${D.summary.events} events · ${D.summary.queue} queue jobs · agents: ${D.summary.agents.join(', ')} · failed at: ${Object.entries(D.failures).map(([k,n])=>k+' '+n).join(', ')}`;
  sessions.innerHTML=D.sessions.map((s,i)=>`<div class="sess${keyOf(s)===curKey?' on':''}" onclick=pick(${i})><span class=agent>${esc(s.agent)}</span> ${esc(s.started.slice(0,16).replace('T',' '))}<br><small>${esc(s.cwd)}<br>${esc(s.model)} · ${s.events.length} events · ${esc(s.source||'session')}</small></div>`).join('')
  +'<h3>Queue / handoffs</h3>'+D.queue.map(j=>`<div class=sess><b>${esc(j.state)}</b> ${esc(j.id)}<br><small>${esc(j.summary)}</small></div>`).join('');
  let kinds=[...new Set(D.sessions.flatMap(s=>s.events.map(e=>e.kind)))];
@@ -210,6 +212,7 @@ def make_handler(sessions, queue, logs='~/pi-logs', host='127.0.0.1', allow_host
                 return self._get_live(path, query)
             if self.path == '/api/health': self.send_body('{"ok":true}', 'application/json')
             elif self.path == '/api/data': self.send_body(json.dumps(history.data(sessions, queue, logs)), 'application/json')
+            elif path == '/annotation' and ANNOTATION.is_file(): self.send_body(ANNOTATION.read_bytes(), 'text/html; charset=utf-8')
             elif self.path == '/voice': self.send_body(voice.PAGE, 'text/html; charset=utf-8')
             elif self.path == '/api/voice/status': self.send_json({'whisper': voice.whisper_status(), 'default_target': voice.default_target(), 'targets': voice.available_targets()})
             elif self.path in ('/', '/index.html'): self.send_body(PAGE, 'text/html; charset=utf-8')

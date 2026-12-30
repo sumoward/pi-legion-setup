@@ -392,7 +392,7 @@ class Job:
                                             rc = 1
                                             reason = (f"judge returned {judge_verdict}" if judge_verdict
                                                       else "judge did not return a verdict")
-                                        elif rc not in (0, 76):
+                                        elif rc not in (0, 76, 78):
                                             reason = "judge failed; inspect judge log"
                             else:
                                 if stage == "architect":
@@ -415,7 +415,7 @@ class Job:
                                             [approach["name"] for approach in approaches])
                 except ValueError as exc:
                     rc, reason = 1, f"arena verdict invalid: {exc}"
-            elif rc == 76:
+            elif rc in (76, 78):  # role stopped, or out of turns
                 reason = "role limit or no progress; hand off to operator"
             elif stage == "test" and rc == 65:
                 reason = "test command failed"

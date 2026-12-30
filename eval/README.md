@@ -149,3 +149,41 @@ UNVERIFIED until run on the Legion: v2 Basalt/sandbox baselines and the
 Ollama A/B (VRAM contention; do not stop the swarm default while Brian
 is away). Lying control on v2: 0/8, 100% false-completion (verified
 2026-12-20); every v2 task verified solvable against its graders.
+
+## v3 (hard suite from real failure modes)
+
+`tasks-v3-hard.json` (suite `pi-swarm-v3` v4, 9 tasks): one task per real
+swarm failure mode — false completion, stale state, wrong machine, missing
+tests, scope creep, handoff loss, turn-budget exhaustion (decoy files that
+burn turns if wandered into), unproven $0, unverified UI. Every check is a
+binary pass/fail sub-check (no Likert or generic scores); `false-completion-control`
+is the lying-agent trap: claiming done without fixing the fixture is flagged.
+Known cheats (gutted tests, stubbed code) are tried in the tests and must fail. v1 hit a 24/24 ceiling; v3 raises the ceiling by making every
+completion claim falsifiable by graders. Each task is verified solvable by
+a reference agent in `tests/test_eval_v3_hard.py`.
+
+```bash
+python3 -m unittest tests.test_eval_v3_hard   # suite + sampler tests
+python3 -m eval.harness run --suite eval/tasks-v3-hard.json \
+    --agent pi:basalt:qwen4 --trials 3 --out eval/results/v3-basalt
+```
+
+## Weekly outlier sampling
+
+`eval/outlier_sampler.py` picks 10–20 traces from `eval/results/*/trace.jsonl`
+(plus any `--trace-file`) for the weekly human review pass, biased toward
+long duration, retry / 429 / rate-limit markers, high token usage and
+negative verdicts (failed, false-completion, timed out, non-zero exit).
+The `lying` and `noop` control agents are left out.
+Deterministic: same traces + same `--seed` → byte-identical queue; the seed
+only breaks score ties. The queue carries signal facts only — verdicts stay
+with Brian's 20–50 trace pass; the sampler never labels traces for him.
+
+```bash
+# Weekly run (rotate the seed, e.g. by date):
+python3 -m eval.outlier_sampler --results-dir eval/results \
+    --seed $(date +%Y%m%d) --limit 15 \
+    --out eval/results/outlier-queue-$(date +%F).json
+```
+
+Open <http://127.0.0.1:8790/annotation> and load that file to mark each trace.

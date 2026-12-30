@@ -354,6 +354,55 @@ class T(unittest.TestCase):
                                'createdAt': '2026-12-20T20:00:00Z'})])
         self.assertEqual(out['nextQueued']['id'], 'fresh')
 
+    def test_stale_running_job_is_not_running_and_shows_age(self):
+        stale = job(status_='running')
+        stale['id'] = 'stale-job'
+        stale['updated_at'] = '2026-12-20T10:00:00Z'  # 13h before NOW
+        fresh = job(status_='running')
+        fresh['id'] = 'fresh-job'
+        fresh['updated_at'] = '2026-12-20T22:30:00Z'  # 35 min before NOW
+        out = self.build(job_files=[('stale.json', stale), ('fresh.json', fresh)])
+        self.assertEqual(out['summary']['runningJobs'], 1)
+        self.assertEqual(out['summary']['stale'], 1)
+        by_id = {j['id']: j for j in out['jobs']}
+        self.assertTrue(by_id['stale-job']['stale'])
+        self.assertGreater(by_id['stale-job']['staleMinutes'],
+                           status.STALE_AFTER_MINUTES)
+        self.assertNotIn('stale', by_id['fresh-job'])
+        self.assertNotIn('stale-job', [t['id'] for t in out['currentTasks']])
+        self.assertIn('fresh-job', [t['id'] for t in out['currentTasks']])
+
+    def test_stale_claimed_lease_dead_is_not_current(self):
+        dead = {'id': 'dead', 'title': 'Dead lease',
+                'updatedAt': '2026-12-20T09:00:00Z',
+                '_claim': {'lease': 'tok', 'at': '2026-12-20T09:00:00Z'}}
+        alive = {'id': 'alive', 'title': 'Alive',
+                 'updatedAt': '2026-12-20T22:40:00Z'}
+        out = self.build(queue_files=[('claimed/dead.json', dead),
+                                      ('claimed/alive.json', alive)])
+        self.assertEqual(out['summary']['claimed'], 2)
+        self.assertEqual(out['summary']['stale'], 1)
+        self.assertEqual(out['currentTask']['id'], 'alive')
+        self.assertNotIn('dead', [t['id'] for t in out['currentTasks']])
+        item = [i for i in out['queue']['claimed'] if i['id'] == 'dead'][0]
+        self.assertTrue(item['stale'])
+        self.assertEqual(out['state'], 'blocked')
+        self.assertIn('dead', [b['id'] for b in out['blocked'] if b['actionable']])
+        self.assertGreater(item['staleMinutes'], status.STALE_AFTER_MINUTES)
+
+    def test_a_job_allowed_to_run_long_is_not_stale(self):
+        long = {'id': 'long', 'timeoutSec': 6 * 3600,
+                '_claim': {'lease': 'tok', 'at': '2026-12-20T19:00:00Z'}}
+        out = self.build(queue_files=[('claimed/long.json', long)])
+        self.assertEqual(out['summary']['stale'], 0)
+        self.assertEqual(out['currentTask']['id'], 'long')
+        long['timeoutSec'] = str(6 * 3600)   # the supervisor takes text too
+        out = self.build(queue_files=[('claimed/long.json', long)])
+        self.assertEqual(out['summary']['stale'], 0)
+        long['timeoutSec'] = 10 ** 400   # nonsense must not break the page
+        out = self.build(queue_files=[('claimed/long.json', long)])
+        self.assertEqual(out['summary']['stale'], 1)
+
     def test_claimed_handoff_from_claim_without_lease(self):
         claim_handoff = {'stage': 'build', 'owner': 'worker1',
                          'status': 'running',

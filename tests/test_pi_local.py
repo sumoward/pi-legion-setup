@@ -563,10 +563,31 @@ f.check("repeated tool failure");
                 self.assertFalse(rate_limited.is_set())
                 self.assertEqual(budget.turns, 1)
                 self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited), 1)
-                self.assertIn(b"429", post())
+                self.assertIn(b"403", post())   # out of turns: not throttling
                 self.assertFalse(rate_limited.is_set())
                 self.assertEqual(connect.call_count, 4)
-                self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited), pi_local.ROLE_STOPPED)
+                self.assertEqual(pi_local.run_headless(unsuccessful, budget, rate_limited), pi_local.TURN_BUDGET)
+
+    def test_a_refused_turn_says_why_and_not_to_retry(self):
+        payload = json.dumps({"model": "qwen4"}).encode()
+        raw = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n" +
+               f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+        for guard, kind in ((True, "turn_budget_exhausted"), (False, "role_stopped")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                if guard:
+                    (Path(directory) / "ready").touch()
+                budget = pi_local.RoleBudget("lead", Path(directory))
+                budget.turn_limit = 0
+                client, server = socket.socketpair()
+                with client, server:
+                    client.sendall(raw)
+                    client.shutdown(socket.SHUT_WR)
+                    pi_local.relay(8080, "qwen4", budget=budget)(server, None, None)
+                    head, _, body = client.recv(4096).partition(b"\r\n\r\n")
+                self.assertIn(b" 403 ", head.splitlines()[0])
+                self.assertEqual(json.loads(body)["error"]["type"], kind)
+                rc = pi_local.run_headless([sys.executable, "-c", "pass"], budget)
+                self.assertEqual(rc, pi_local.TURN_BUDGET if guard else pi_local.ROLE_STOPPED)
 
     def test_only_basalt_gets_relay_owned_affinity_stable_per_agent(self):
         payload = json.dumps({"model": "qwen4"}).encode()

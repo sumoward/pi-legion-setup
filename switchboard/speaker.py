@@ -339,6 +339,11 @@ class SpeechQueue:
             self._pending["reply"].clear()
             return dropped
 
+    def again(self, item: SpeechItem) -> None:
+        """Put back an item that was cut off; it is spoken first."""
+        with self._lock:
+            self._pending[item.priority].appendleft(item)
+
     def clear(self) -> None:
         """Drop everything, current included (for hang-up)."""
         with self._lock:

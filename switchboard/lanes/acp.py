@@ -632,7 +632,8 @@ class AcpLane(Lane):
             ctx.turn = turn
             ctx.cancel = threading.Event()
         if need_session:
-            result = self._request("session/new", {"cwd": os.getcwd()})
+            result = self._request("session/new", {
+                "cwd": os.getcwd(), "mcpServers": []})
             session_id = result.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
                 raise LaneError(f"{self.name} did not open a session")
@@ -721,7 +722,8 @@ class AcpLane(Lane):
         prompt = _text_field(task, "prompt") or title
         if not prompt:
             raise LaneError(f"{self.name} dispatch needs a title or prompt")
-        result = self._request("session/new", {"cwd": os.getcwd()})
+        result = self._request("session/new", {
+                "cwd": os.getcwd(), "mcpServers": []})
         session_id = result.get("sessionId")
         if not isinstance(session_id, str) or not session_id:
             raise LaneError(f"{self.name} did not open a session")

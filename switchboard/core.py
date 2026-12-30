@@ -180,6 +180,7 @@ class _Pending:
     session: str
     send_at: float
     timer: object = None
+    told: bool = False  # Brian knows that it could not be saved yet
 
 
 @dataclass
@@ -1074,7 +1075,8 @@ class Switchboard:
                 continue
             if task["state"] != "queued" or task["id"] in known:
                 outs.append(self._say(
-                    state, f"{name} already has that as task {task['id']}.",
+                    state, f"That was already {name}, task {task['id']}. It is "
+                           f"{task['state'].replace('_', ' ')}.",
                     lane=lane_id, data={"task_id": task["id"]}))
                 continue
             batch.append(task["id"])
@@ -1188,9 +1190,13 @@ class Switchboard:
         if self._set_state(task_id, "running") is None:
             name = _spoken_name(pending.lane_id, lane)
             _key, state = self._session(pending.session)
+            self._wait_to_send(pending.session, pending.task, RECOVERED_DELAY)
+            self._pending[task_id].told = True
+            if pending.told:
+                return None
             return self._say(
-                state, f"I could not save task {task_id}, so {name} was not "
-                       "sent it.",
+                state, f"I could not save task {task_id}, so {name} does not "
+                       "have it yet. I will keep trying.",
                 lane=pending.lane_id, data={"task_id": task_id})
         self._sending[task_id] = (pending, self._now())
         external_id = error = None

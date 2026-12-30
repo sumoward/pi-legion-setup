@@ -117,7 +117,8 @@ name means the engine's default, which the switchboard itself also uses.
    --https=8444 8794`) and set
    `SWITCHBOARD_SPEECH_URL=https://<old hostname>:8444` in the Dell's
    `switchboard.env`. Both need the same `pi-speech.env`. Only https
-   tailnet names are accepted besides this machine. There is no
+   tailnet names are accepted besides this machine; use one of your own,
+   because the speech token is sent there. There is no
    speech while the old machine sleeps.
 5. Pi and Qwen run on the old machine only: they read local files or a
    local address there. Switch them off in the Dell's own lane file. The

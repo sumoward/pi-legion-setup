@@ -59,6 +59,8 @@ make_token() {
     echo "ENV_FILE=${file} exists (token kept)"
     return
   fi
+  # A last line without its newline would swallow the token.
+  if [[ -s "$file" && -n "$(tail -c1 "$file")" ]]; then echo >> "$file"; fi
   (umask 077; python3 -c 'import secrets, sys; print(sys.argv[1] + "=" + secrets.token_urlsafe(32))' "$name" >> "$file")
   chmod 600 "$file"
   echo "ENV_FILE=${file} created (token generated, not shown)"
@@ -146,6 +148,8 @@ for u in "${UNITS[@]}"; do
   why="$(missing_for "$u")"
   if [[ -n "$why" ]]; then
     echo "UNIT=${u} enable skipped (${why})"
+    # Typing works without speech; nothing works without the gateway.
+    [[ "$u" != pi-switchboard.service ]] || failed=1
     continue
   fi
   systemctl --user enable --now "$u" >/dev/null 2>&1 || true

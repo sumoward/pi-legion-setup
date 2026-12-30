@@ -129,6 +129,9 @@ class Call:
         # answer, it does not carry on by itself.
         self._halted = False
         self._barged = False       # halted by a sound, not by "stop"
+        self._playing = None       # (SpeechItem, lane) being said
+        self._cut = None           # news that a sound cut off
+        self._repeated = None      # said again once; never in a loop
 
     # -- state ---------------------------------------------------------------
 
@@ -235,8 +238,7 @@ class Call:
         self._quiet.clear()
         if (self._state in ("speaking", "thinking")
                 or self._current_audio is not None):
-            await self.interrupt()
-            self._barged = True
+            await self.interrupt(barged=True)
 
     async def speech_end(self):
         """Mic VAD ended an utterance; the final transcript decides."""
@@ -251,6 +253,11 @@ class Call:
         """No words came: a cough must not hold back waiting news."""
         if self._barged and not self._closed:
             self._barged = self._halted = False
+            if self._cut is not None and self._cut[0] is not self._repeated:
+                self._repeated = self._cut[0]
+                self.queue.again(self._repeated)
+                self._lane_pairs.append(self._cut)
+            self._cut = None
             if self.queue:
                 self._start_play()
 
@@ -410,6 +417,7 @@ class Call:
                 if item is None:
                     break
                 lane = self._lane_for(item)
+                self._playing = (item, lane)
                 self._audio_seq += 1
                 audio_id = f"say-{self._audio_seq}"
                 self._current_audio = audio_id
@@ -450,14 +458,19 @@ class Call:
             elif self._state == "speaking":
                 await self._set_state("listening")
 
-    async def interrupt(self, everything=False):
+    async def interrupt(self, everything=False, barged=False):
         """Stop the sound at once; the interrupted answer never carries on.
 
         With ``everything`` (hang up) nothing is kept for later either.
+        ``barged``: a sound did it, and it may prove to be only a cough.
         """
         self._turn += 1
         self._halted = True
-        self._barged = False
+        # Before anything is awaited: a "stop" meanwhile must win.
+        self._barged, self._cut = barged, None
+        if (barged and self._current_audio is not None
+                and self._playing[0].priority != "reply"):
+            self._cut = self._playing
         was_speaking = self._state == "speaking" or self._current_audio is not None
         play = self._play_task
         if (play is not None and not play.done()

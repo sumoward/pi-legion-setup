@@ -196,6 +196,25 @@ class TestShape(TmpHomeCase):
         self.assertFalse((unit_dst / "pi-speech.service").exists())
         self.assertTrue(env_file(self.home).is_file())   # token kept
 
+    def test_token_gets_its_own_line(self):
+        env = env_file(self.home)
+        env.parent.mkdir(parents=True)
+        env.write_text("EXTRA=1")  # no newline at the end
+        self.assertEqual(run_install(self.home, self.stub).returncode, 0)
+        self.assertEqual(env.read_text().splitlines()[0], "EXTRA=1")
+        self.assertGreater(len(token_of(self.home)), 10)
+
+    def test_a_skipped_gateway_is_a_failure(self):
+        for name, body in (("systemctl", "exit 0"), ("loginctl", "echo yes"),
+                           ("curl", "exit 0")):
+            (self.stub / name).write_text(f"#!/bin/sh\n{body}\n")
+            (self.stub / name).chmod(0o755)
+        proc = run_install(self.home, self.stub)
+        if "pi-switchboard.service enable skipped" in proc.stdout:
+            self.assertEqual(proc.returncode, 1)
+        else:  # websockets is installed here
+            self.assertNotIn("switchboard.service enable", proc.stdout)
+
     def test_guide_covers_the_six_things(self):
         guide = GUIDE.read_text().lower()
         for section in ("## start", "## stop", "## health",

@@ -33,9 +33,12 @@ class TestCore(WithLedger):
         again = self.core(StubLane("pi"), StubLane("paul"))
         said = self.said(again, "Pi and Paul, build it", client_id="m1")
         self.assertEqual(len(self.ledger.open_tasks()), 2)
-        self.assertIn("already has that as task 1", said[0])
+        self.assertIn("already Pi, task 1. It is queued", said[0])
+        self.ledger.set_state(1, "cancelled")
+        said = self.said(self.core(StubLane("pi")), "Pi, build it", client_id="m1")
+        self.assertIn("It is cancelled", said[0])
         again.handle("g", "Pi, build it", client_id="m2")
-        self.assertEqual(len(self.ledger.open_tasks()), 3)
+        self.assertEqual(len(self.ledger.open_tasks()), 2)  # 1 is cancelled
 
     def test_one_unsaved_task_does_not_hide_the_others(self):
         core, real = self.core(StubLane("pi"), StubLane("paul")), self.ledger.create_task
@@ -49,14 +52,20 @@ class TestCore(WithLedger):
         self.assertIn("Pi, task 1", said[0])
         self.assertIn("Paul was not sent anything", said[1])
 
-    def test_nothing_is_sent_when_its_state_cannot_be_saved(self):
-        lane = StubLane("pi")
+    def test_a_task_is_kept_and_tried_again_when_its_state_cannot_be_saved(self):
+        lane, real = StubLane("pi"), self.ledger.set_state
         core = self.core(lane)
         core.handle("g", "Pi, build it")
         self.ledger.set_state = lambda *a, **kw: (_ for _ in ()).throw(OSError())
         self.now = 3.0
-        self.assertIn("could not save task 1", core.tick("g")[0].text)
+        self.assertIn("keep trying", core.tick("g")[0].text)
+        self.now = 20.0
+        self.assertEqual(core.tick("g"), [])  # said once
         self.assertEqual(lane.sent, [])
+        self.ledger.set_state = real
+        self.now = 40.0
+        core.tick("g")
+        self.assertEqual(len(lane.sent), 1)
 
     def test_forget_closes_only_an_unknown_task(self):
         self.ledger.create_task("a", "pi", "one", state="unknown")
@@ -115,6 +124,35 @@ class TestCall(unittest.IsolatedAsyncioTestCase):
         await self.call.speech_end()
         await asyncio.sleep(0.02)
         self.assertEqual(self.spoken[-1], "Paul is blocked.")
+
+    async def test_news_cut_by_a_cough_is_said_again_once(self):
+        await self.call.stop_speaking()
+        self.call._halted = False
+        await self.call.play()
+        await asyncio.sleep(0.01)
+        for _ in range(2):  # the second cough cuts the repeat
+            await self.call.speech_start()
+            await self.call.handle_final("")
+            await asyncio.sleep(0.01)
+        self.assertEqual(self.spoken[1:], ["Paul is blocked."] * 2)
+
+    async def test_stop_during_a_cough_wins(self):
+        gate, held, real = asyncio.Event(), [], self.call._push
+
+        async def slow(frame):
+            if frame["type"] == "cut" and not held:
+                held.append(1)  # only the first is held up
+                await gate.wait()
+            await real(frame)
+        self.call._push = slow
+        sound = asyncio.ensure_future(self.call.speech_start())
+        await asyncio.sleep(0)
+        await self.call.stop_speaking()
+        gate.set()
+        await sound
+        await self.call.handle_final("")
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.spoken, ["A long reply."])
 
     async def test_a_cough_after_stop_starts_nothing(self):
         await self.call.stop_speaking()

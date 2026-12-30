@@ -142,6 +142,9 @@ class FakeAgent:
                                 f"unknown method {method}")
 
     def handle_session_new(self, message: dict) -> None:
+        if not isinstance(message["params"].get("mcpServers"), list):
+            self.send_error(message["id"], -32602, "mcpServers is required")
+            return
         self.session_counter += 1
         session_id = f"fake-session-{self.session_counter}"
         self.cancel_events[session_id] = threading.Event()

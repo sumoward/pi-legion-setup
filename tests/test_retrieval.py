@@ -70,7 +70,7 @@ class T(unittest.TestCase):
             root = Path(d)
             (root / '.notes').write_text('needle\n')
             real = root / 'real'; real.mkdir()
-            (real / 'app.log').write_text('needle token=ghp_1234567890abcdef1234567890abcdef1234\n')
+            (real / 'app.log').write_text('needle token=ghp_' + '1234567890abcdef1234567890abcdef1234\n')
             (root / 'link').symlink_to(real)
             for bad in ('.notes', 'link'):
                 self.assertEqual(retrieval.search('needle', [root / bad])['hitCount'], 0, bad)

@@ -253,6 +253,7 @@ class Switchboard:
         self._cancel_late = set()   # of those, the ones to cancel on arrival
         self._recovered = {}        # session key -> task ids to announce
         self._slow = {}             # lane id -> calls that outlasted us
+        self._client_id = None      # of the message being handled
 
     # -- clock -----------------------------------------------------------
 
@@ -359,8 +360,12 @@ class Switchboard:
 
     # -- entry points ------------------------------------------------------
 
-    def handle(self, session, text):
-        """Handle one utterance; return what to say/show/do."""
+    def handle(self, session, text, client_id=None):
+        """Handle one utterance; return what to say/show/do.
+
+        The same ``client_id`` never makes a second task, even after a
+        restart: a page sends a message again when it saw no answer.
+        """
         with self._lock:
             session_key, state = self._session(session)
             text = "" if text is None else str(text)
@@ -376,7 +381,11 @@ class Switchboard:
             outs.extend(self._drain_outbox(session_key))
             outs.extend(ready)
             self._log_turn(session_key, "user", text)
-            outs.extend(self._route(session_key, state, text))
+            self._client_id = client_id
+            try:
+                outs.extend(self._route(session_key, state, text))
+            finally:
+                self._client_id = None
             return self._finish(session_key, state, outs, pre_logged=ready)
 
     def tick(self, session=None):
@@ -469,7 +478,9 @@ class Switchboard:
 
     def _route(self, session_key, state, text):
         words = _normalise(text)
-        if words in _NO_WORDS:
+        # In a live talk with nothing waiting to be sent, "no" is an answer.
+        if words in _NO_WORDS and (
+                state.connected is None or self._pending_batch(state)):
             return self._no(state)
         if words in _YES_WORDS and self._pending_batch(state):
             sent = [self._send(task_id) for task_id in self._pending_batch(state)]
@@ -504,6 +515,8 @@ class Switchboard:
             return self._status(state, route.lanes)
         if kind == "cancel":
             return self._cancel(state, route)
+        if kind == "forget":
+            return [self._forget(state, route.ref)]
         if kind == "stop":
             # Stop speaking only: work, pending dispatches and the
             # unspoken report all survive. A running live answer is
@@ -1047,9 +1060,23 @@ class Switchboard:
             title = _title(text)
             # A fresh row and a fresh dict per lane: two lanes get two
             # tasks that share no mutable text or state.
-            task = self.ledger.create_task(
-                f"sb-{uuid.uuid4().hex}", lane_id, title, prompt=str(text))
-            task = dict(task)
+            key = (f"sb-{uuid.uuid4().hex}" if self._client_id is None
+                   else f"sb-{self._client_id}-{lane_id}")
+            try:
+                known = {t["id"] for t in self.ledger.open_tasks(lane=lane_id)}
+                task = dict(self.ledger.create_task(
+                    key, lane_id, title, prompt=str(text)))
+            except Exception:
+                # Said per lane: the others may well have been sent.
+                outs.append(self._say(
+                    state, f"I could not save that for {name}, so {name} "
+                           "was not sent anything.", lane=lane_id))
+                continue
+            if task["state"] != "queued" or task["id"] in known:
+                outs.append(self._say(
+                    state, f"{name} already has that as task {task['id']}.",
+                    lane=lane_id, data={"task_id": task["id"]}))
+                continue
             batch.append(task["id"])
             state.task_ids.append(task["id"])
             self._wait_to_send(session_key, task)
@@ -1158,7 +1185,13 @@ class Switchboard:
         task = dict(pending.task)  # the lane may mutate what it is given
         # Written first: after a crash in the middle of handing over,
         # "running" without an external id means it may have arrived.
-        self._set_state(task_id, "running")
+        if self._set_state(task_id, "running") is None:
+            name = _spoken_name(pending.lane_id, lane)
+            _key, state = self._session(pending.session)
+            return self._say(
+                state, f"I could not save task {task_id}, so {name} was not "
+                       "sent it.",
+                lane=pending.lane_id, data={"task_id": task_id})
         self._sending[task_id] = (pending, self._now())
         external_id = error = None
         try:
@@ -1262,6 +1295,26 @@ class Switchboard:
             return [self._say(state, "There is nothing to cancel.")]
         return [self._cancel_task(state, tid) for tid in candidates]
 
+    def _forget(self, state, task_id):
+        """Close a task nobody can confirm. It stops nothing at the lane."""
+        task = self.ledger.get_task(task_id)
+        if task is None:
+            return self._say(state, f"There is no task {task_id}.")
+        name = _spoken_name(task["lane"], self.lanes.get(task["lane"]))
+        data = {"task_id": task_id}
+        if task["state"] != "unknown":
+            return self._say(
+                state, f"{name}, task {task_id} is {task['state']}. I only "
+                       "forget a task whose state is unknown.",
+                lane=task["lane"], data=data)
+        if self._set_state(task_id, "cancelled") is None:
+            return self._say(state, f"I could not save that for task {task_id}.",
+                             lane=task["lane"], data=data)
+        return self._say(
+            state, f"I have stopped tracking {name}, task {task_id}. If it "
+                   "arrived, the work may still go on.",
+            lane=task["lane"], data=data)
+
     def _cancel_task(self, state, task_id):
         task = self.ledger.get_task(task_id)
         if task is None:
@@ -1296,7 +1349,8 @@ class Switchboard:
             self._set_state(task_id, "unknown")
             return self._say(
                 state, f"I can't cancel {name}, task {task_id} from here: it "
-                       "may have arrived. Please check there.",
+                       "may have arrived. Please check there, then say "
+                       f"forget task {task_id}.",
                 lane=lane_id, data={"task_id": task_id})
         if lane is not None and task.get("external_id"):
             try:

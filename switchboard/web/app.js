@@ -132,6 +132,7 @@ const conversationEmpty = el("conversation-empty");
 const messageForm = el("message-form");
 const messageInput = el("message");
 const stopButton = el("stop");
+const headphonesBox = el("headphones");
 const callButton = el("call");
 const taskList = el("task-list");
 const tasksEmpty = el("tasks-empty");
@@ -251,9 +252,11 @@ function renderLanes() {
     button.appendChild(stateEl);
     button.addEventListener("click", () => {
       const current = messageInput.value;
-      if (!current.startsWith(name + ",")) {
-        messageInput.value = name + ", " + current;
-      }
+      // Choosing another AI replaces the name, it does not add one.
+      const named = lanes.map((other) => String(other.name || other.id) + ",")
+        .find((start) => current.startsWith(start));
+      const rest = named ? current.slice(named.length).trimStart() : current;
+      messageInput.value = name + ", " + rest;
       messageInput.focus();
       messageInput.setSelectionRange(
         messageInput.value.length, messageInput.value.length);
@@ -412,6 +415,12 @@ function handleFrame(frame) {
     return;
   }
 
+  if (frame.type === "cut") {
+    // Interrupted: the sound already sent here must stop as well.
+    if (speaker) speaker.stop();
+    return;
+  }
+
   if (frame.type === "say") {
     if (frame.id !== null && frame.id !== undefined) {
       if (seenSayIds.has(frame.id)) return;
@@ -537,7 +546,7 @@ function connect() {
     if (socket !== ws) return;
     setStatus("Connected.", false);
     updateControls();
-    ws.send(JSON.stringify({ type: "hello" }));
+    sayHello();
     // Resend anything unanswered with its original client_id.
     pumpQueue();
   });
@@ -696,6 +705,16 @@ messageInput.addEventListener("keydown", (event) => {
     messageForm.requestSubmit();
   }
 });
+
+// With headphones the switchboard cannot hear itself, so it listens
+// for more than stop words while it speaks.
+function sayHello() {
+  if (!isConnected()) return;
+  socket.send(JSON.stringify(
+    { type: "hello", headphones: headphonesBox.checked }));
+}
+
+headphonesBox.addEventListener("change", sayHello);
 
 stopButton.addEventListener("click", () => {
   if (speaker) speaker.stop(); // drop queued speech at once
@@ -888,10 +907,6 @@ function releaseWakeLock() {
 }
 
 function registerPageApp() {
-  const link = document.createElement("link");
-  link.rel = "manifest";
-  link.href = "manifest.webmanifest";
-  document.head.appendChild(link);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch(() => {
       // Offline caching simply will not happen; the page still works.

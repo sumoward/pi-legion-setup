@@ -6,6 +6,8 @@
 <meta name="theme-color" content="#990f3d">
 <title>Switchboard</title>
 <link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -59,6 +61,7 @@
 
       <div class="button-row">
         <button id="call" type="button">Start call</button>
+        <label for="headphones"><input id="headphones" type="checkbox"> I'm wearing headphones</label>
       </div>
       <p class="hint">Start call talks through the microphone (with echo cancellation)
         and plays the replies aloud. Typing does everything speech does.</p>

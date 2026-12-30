@@ -51,6 +51,7 @@ _KINDS = frozenset(
         "ask_all",
         "status",
         "cancel",
+        "forget",
         "stop",
         "switchboard",
         "hang_up",
@@ -366,6 +367,13 @@ def _control(originals, tokens, connected=None):
         matched = _match_name_list(core, 1)
         if matched is not None and matched[1] == len(core):
             return Route("cancel", lanes=matched[0])
+        return None
+
+    # Forget: only with a number, so "forget it" is never a command.
+    if phrase[:2] == ("forget", "task"):
+        number = _match_number(core, 2)
+        if number is not None and number[1] == len(core):
+            return Route("forget", ref=number[0])
         return None
 
     # Approval: "approve 2", "approve two", "show approval 2". Showing the

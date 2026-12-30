@@ -99,7 +99,7 @@ class StaticPageTest(unittest.TestCase):
             self.assertTrue((WEB / name).is_file(), name)
         self.assertEqual(
             sorted(url for _tag, url in self.page.resources),
-            ["app.css", "app.js"])
+            ["app.css", "app.js", "icon-192.png", "manifest.webmanifest"])
 
     def test_no_external_url_anywhere(self):
         for name, text in (("index.html", self.html),
@@ -175,7 +175,7 @@ class StaticPageTest(unittest.TestCase):
         self.assertIn('aria-live="polite"', self.html)
 
     def test_protocol_frames_the_page_speaks(self):
-        for frame in ('{ type: "hello" }', '{ type: "stop" }',
+        for frame in ('type: "hello"', '{ type: "stop" }',
                       'type: "text"', "client_id: next.clientId"):
             self.assertIn(frame, self.js)
         for kind in ("state", "say", "show", "card", "heard", "error"):
@@ -193,7 +193,7 @@ class StaticPageTest(unittest.TestCase):
         self.assertIn("setTimeout", self.js)
         # Hello is resent on every open, before queued messages.
         open_handler = self.js.split('addEventListener("open"', 1)[1]
-        self.assertLess(open_handler.index('"hello"'),
+        self.assertLess(open_handler.index('sayHello()'),
                         open_handler.index("pumpQueue()"))
         # A client_id is made once per message, never remade on resend:
         # one definition and one call site.

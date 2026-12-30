@@ -138,9 +138,9 @@ class StaticChecks(unittest.TestCase):
         html = read("index.html")
         resources = re.findall(
             r'<(?:script[^>]+src|link[^>]+href)="([^"]+)"', html)
-        # Still exactly the SB-09 pair; audio.js and mic-worklet.js
+        # Page files only; audio.js and mic-worklet.js
         # are reached by import and addModule, never by a resource tag.
-        self.assertEqual(sorted(resources), ["app.css", "app.js"])
+        self.assertEqual(sorted(resources), ["app.css", "app.js", "icon-192.png", "manifest.webmanifest"])
         self.assertIn('import("./audio.js")', read("app.js"))
 
     def test_call_button_and_playback_receipts(self):

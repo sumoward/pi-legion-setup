@@ -24,6 +24,8 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
+from .ledger import _redact
+
 MAX_CHARS = 199  # every spoken sentence is under 200 characters
 PRIORITIES = ("interrupt", "reply", "report")
 
@@ -251,7 +253,8 @@ def speakable(text: str | None) -> list[str]:
     """Short sentences worth hearing; no code, links, hashes, paths, Markdown."""
     if not text:
         return []
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # A key an AI repeats is never said aloud.
+    text = _redact(text.replace("\r\n", "\n").replace("\r", "\n"))
     sentences: list[str] = []
     for segment in _segments(text):
         cleaned = _clean(segment)

@@ -183,12 +183,10 @@ class TestShape(TmpHomeCase):
                 continue
             self.assertNotIn(token.encode(), path.read_bytes(), str(path))
 
-    def test_uninstall_removes_units_keeps_token_and_logs(self):
+    def test_uninstall_removes_units_keeps_token(self):
         self.assertEqual(run_install(self.home, self.stub).returncode, 0)
         unit_dst = self.home / ".config" / "systemd" / "user"
         self.assertTrue((unit_dst / "pi-switchboard.service").is_file())
-        logs = self.home / "pi-logs"
-        (logs / "switchboard-gateway.log").write_text("old line\n")
 
         proc = run_install(self.home, self.stub, "--uninstall")
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -197,8 +195,6 @@ class TestShape(TmpHomeCase):
         self.assertFalse((unit_dst / "pi-switchboard.service").exists())
         self.assertFalse((unit_dst / "pi-speech.service").exists())
         self.assertTrue(env_file(self.home).is_file())   # token kept
-        self.assertEqual((logs / "switchboard-gateway.log").read_text(),
-                         "old line\n")                    # logs kept
 
     def test_guide_covers_the_six_things(self):
         guide = GUIDE.read_text().lower()

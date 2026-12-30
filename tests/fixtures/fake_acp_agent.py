@@ -235,9 +235,11 @@ class FakeAgent:
                        "sessionId": session_id,
                        "toolCall": {"kind": kind, "title": title},
                        "options": [
-                           {"id": "allow", "kind": "allow",
+                           {"optionId": "always", "kind": "allow_always",
+                            "name": "Always allow"},
+                           {"optionId": "allow", "kind": "allow_once",
                             "name": "Allow once"},
-                           {"id": "reject", "kind": "reject_once",
+                           {"optionId": "reject", "kind": "reject_once",
                             "name": "Reject"},
                        ],
                    }})
@@ -250,10 +252,12 @@ class FakeAgent:
             os._exit(EXIT_WAIT_TIMEOUT)
         result = reply.get("result")
         result = result if isinstance(result, dict) else {}
+        outcome = result.get("outcome")
+        outcome = outcome if isinstance(outcome, dict) else {}
         self.note(event="permission_reply", session_id=session_id,
                   tool_kind=kind, request_id=request_id,
-                  outcome=result.get("outcome"),
-                  option_id=result.get("optionId"))
+                  outcome=outcome.get("outcome"),
+                  option_id=outcome.get("optionId"))
 
 
 def main(argv=None) -> int:

@@ -128,7 +128,8 @@ class Ledger:
     def __init__(self, path):
         self.path = str(path)
         if self.path != ":memory:":
-            Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+            self.path = str(Path(self.path).expanduser())
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             self.path, check_same_thread=False, isolation_level=None, timeout=5.0)
@@ -332,8 +333,10 @@ class Ledger:
 
         Pass an explicit 0.0 only for a proven-free cost.
         """
-        if usd is not None and usd < 0:
-            raise ValueError("usd cannot be negative")
+        if usd is not None and not 0 <= usd < float("inf"):
+            raise ValueError("usd must be a real amount, not negative")
+        if usd == 0 and not basis:
+            raise ValueError("a zero cost needs its basis; leave it unknown")
         with self._lock, self._write():
             cur = self._conn.execute(
                 "INSERT INTO costs (task_id, provider, model, units, unit, usd, basis)"

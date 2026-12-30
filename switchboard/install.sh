@@ -22,7 +22,6 @@ UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/switchboard"
 ENV_FILE="${CONFIG_DIR}/switchboard.env"
 SPEECH_ENV_FILE="${CONFIG_DIR}/pi-speech.env"
-LOG_DIR="$HOME/pi-logs"
 UNITS=("pi-switchboard.service" "pi-speech.service")
 
 DRY_RUN=0
@@ -41,8 +40,13 @@ done
 missing_for() {
   case "$1" in
     pi-switchboard.service)
-      /usr/bin/python3 -c 'import websockets' >/dev/null 2>&1 ||
-        echo "python3-websockets is missing: sudo apt-get install python3-websockets" ;;
+      # websockets.asyncio.server came with version 13; older ones fail.
+      /usr/bin/python3 -c 'import websockets.asyncio.server' >/dev/null 2>&1 ||
+        if command -v pacman >/dev/null 2>&1; then
+          echo "websockets 13 or newer is missing: sudo pacman -S python-websockets"
+        else
+          echo "websockets 13 or newer is missing: sudo apt-get install python3-websockets"
+        fi ;;
     pi-speech.service)
       [[ -x "$HOME/.local/bin/pi-speech" && -d "$HOME/.local/share/pi-speech" ]] ||
         echo "speech engine not linked: see docs/SWITCHBOARD.md" ;;
@@ -51,11 +55,11 @@ missing_for() {
 
 make_token() {
   local file="$1" name="$2"
-  if [[ -s "$file" ]]; then
+  if grep -qE "^${name}=.+" "$file" 2>/dev/null; then
     echo "ENV_FILE=${file} exists (token kept)"
     return
   fi
-  (umask 077; python3 -c 'import secrets, sys; print(sys.argv[1] + "=" + secrets.token_urlsafe(32))' "$name" > "$file")
+  (umask 077; python3 -c 'import secrets, sys; print(sys.argv[1] + "=" + secrets.token_urlsafe(32))' "$name" >> "$file")
   chmod 600 "$file"
   echo "ENV_FILE=${file} created (token generated, not shown)"
 }
@@ -67,7 +71,7 @@ has_user_systemd() {
 if (( UNINSTALL )); then
   if (( DRY_RUN )); then
     echo "DRY_RUN=1 UNINSTALL would remove from ${UNIT_DST}: ${UNITS[*]}"
-    echo "DRY_RUN=1 would keep: ${ENV_FILE}, ${SPEECH_ENV_FILE} and ${LOG_DIR}"
+    echo "DRY_RUN=1 would keep: ${ENV_FILE} and ${SPEECH_ENV_FILE}"
     exit 0
   fi
   for u in "${UNITS[@]}"; do
@@ -81,7 +85,6 @@ if (( UNINSTALL )); then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
   echo "TOKEN_KEPT=${ENV_FILE} ${SPEECH_ENV_FILE}"
-  echo "LOGS_KEPT=${LOG_DIR}"
   echo "LINGER=PRESERVED (unchanged so other user services keep running)"
   exit 0
 fi
@@ -109,7 +112,7 @@ if (( DRY_RUN )); then
   exit 0
 fi
 
-mkdir -p "$UNIT_DST" "$CONFIG_DIR" "$LOG_DIR"
+mkdir -p "$UNIT_DST" "$CONFIG_DIR"
 
 make_token "$ENV_FILE" SWITCHBOARD_DEVICE_TOKEN
 make_token "$SPEECH_ENV_FILE" VOICE_TOKEN
@@ -137,6 +140,8 @@ if ! has_user_systemd; then
 fi
 
 systemctl --user daemon-reload
+failed=0
+gateway=0
 for u in "${UNITS[@]}"; do
   why="$(missing_for "$u")"
   if [[ -n "$why" ]]; then
@@ -149,6 +154,8 @@ for u in "${UNITS[@]}"; do
   fi
   st="$(systemctl --user is-active "$u" 2>/dev/null || echo inactive)"
   echo "UNIT=${u} active=${st}"
+  [[ "$st" == active ]] || failed=1
+  [[ "$u" != pi-switchboard.service ]] || gateway=1
 done
 
 if command -v loginctl >/dev/null 2>&1; then
@@ -161,10 +168,15 @@ if command -v loginctl >/dev/null 2>&1; then
   echo "LINGER=${linger}"
 fi
 
-if command -v curl >/dev/null 2>&1; then
+if (( gateway )) && command -v curl >/dev/null 2>&1; then
   if curl --noproxy '*' -fsS --max-time 2 --retry 8 --retry-delay 1 --retry-connrefused "http://127.0.0.1:8793/health" >/dev/null 2>&1; then
     echo "HEALTH_GATEWAY=OK"
   else
     echo "HEALTH_GATEWAY=DOWN"
+    failed=1
   fi
 fi
+if (( failed )); then
+  echo "Not everything started. See: journalctl --user -u pi-switchboard.service -u pi-speech.service -n 50" >&2
+fi
+exit "$failed"

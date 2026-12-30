@@ -68,6 +68,7 @@ logger = logging.getLogger("switchboard.call")
 
 PROTECT_SECONDS = 0.3
 TALK_LIMIT = 15.0  # longest wait for Brian to finish talking
+NOISE_WAIT = 3.0  # after a sound: how long words may take to come
 CALL_STATES = ("idle", "listening", "thinking", "speaking")
 # Final transcripts may act on these during the echo guard window.
 _STOP_KINDS = frozenset(("stop", "hang_up"))
@@ -127,6 +128,7 @@ class Call:
         # After an interruption: what the queue kept waits for the next
         # answer, it does not carry on by itself.
         self._halted = False
+        self._barged = False       # halted by a sound, not by "stop"
 
     # -- state ---------------------------------------------------------------
 
@@ -234,10 +236,23 @@ class Call:
         if (self._state in ("speaking", "thinking")
                 or self._current_audio is not None):
             await self.interrupt()
+            self._barged = True
 
     async def speech_end(self):
         """Mic VAD ended an utterance; the final transcript decides."""
         self._quiet.set()
+        if self._barged:
+            turn = self._turn
+            await asyncio.sleep(NOISE_WAIT)
+            if turn == self._turn:
+                self._only_noise()
+
+    def _only_noise(self):
+        """No words came: a cough must not hold back waiting news."""
+        if self._barged and not self._closed:
+            self._barged = self._halted = False
+            if self.queue:
+                self._start_play()
 
     async def handle_final(self, text, ms=0):
         """One final transcript from the engine."""
@@ -247,6 +262,7 @@ class Call:
             guarded = self._protected() and not self._headphones
         text = (text or "").strip()
         if not text or self._closed or self._state == "idle":
+            self._only_noise()
             return
         kind = parse_route(text).kind
         if guarded:
@@ -254,7 +270,9 @@ class Call:
                 # Almost certainly the switchboard's own voice:
                 # never a dispatch, never reaches the core.
                 logger.info("dropped speech inside the echo guard window")
+                self._only_noise()
                 return
+        self._barged = False
         if kind in _STOP_KINDS:
             # Also drops answers still to come.
             await self.interrupt(everything=kind == "hang_up")
@@ -439,6 +457,7 @@ class Call:
         """
         self._turn += 1
         self._halted = True
+        self._barged = False
         was_speaking = self._state == "speaking" or self._current_audio is not None
         play = self._play_task
         if (play is not None and not play.done()
@@ -459,6 +478,7 @@ class Call:
                 pass  # the engine is gone; the message comes separately
         if was_speaking:
             self._protect_until = self._clock() + PROTECT_SECONDS
+            await self._push({"type": "cut"})  # sound already sent goes too
         if self._state in ("speaking", "thinking"):
             await self._set_state("listening")
 

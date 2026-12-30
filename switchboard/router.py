@@ -41,6 +41,19 @@ ALIASES = {
     "chat gpt": "codex",
     "chat g p t": "codex",
     "open code": "opencode",
+    # What pi-speech 0.2.0 wrote for these names, in ten voices. Not
+    # "copy it", which it also wrote: those are ordinary words.
+    "quinn": "qwen",
+    "quen": "qwen",
+    "copperlet": "copilot",
+    "coppel it": "copilot",
+    "tokener": "tokenator",
+    "grouk": "grok",
+    "copilet": "copilot",
+    "copylet": "copilot",
+    "copile it": "copilot",
+    "copyl it": "copilot",
+    "groak": "grok",
 }
 
 _KINDS = frozenset(
@@ -150,6 +163,10 @@ _CONNECT_PREFIXES = (
     ("connect", "to"),
     ("let", "me", "talk", "to"),
     ("i", "want", "to", "talk", "to"),
+    # The engine drops or changes the small word. Last: "to" goes first.
+    ("put", "me", "through", "the"),
+    ("put", "me", "through"),
+    ("put", "me", "to"),
 )
 
 # Words that turn a leading name into a statement about that lane rather

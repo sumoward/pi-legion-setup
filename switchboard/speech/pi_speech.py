@@ -56,8 +56,8 @@ SEND_FAILED_MESSAGE = "could not send to the speech engine"
 
 log = logging.getLogger("switchboard.speech")
 
-# The voices that come with pi-speech 0.2.0: five male, five female.
-VOICES = frozenset(f"{kind}{n}" for kind in "MF" for n in range(1, 6))
+# The voices pi-speech 0.2.0 lists at /voices; its default is supertonic-F1.
+VOICES = frozenset(f"supertonic-{kind}{n}" for kind in "MF" for n in range(1, 6))
 MAX_HEALTH_BYTES = 64 * 1024
 
 SEND_WAIT = 5.0  # seconds a sentence waits for the connection

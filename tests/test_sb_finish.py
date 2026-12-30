@@ -69,6 +69,19 @@ class TestCore(WithLedger):
         self.assertEqual(parse("forget it", focus="pi").kind, "dispatch")
 
 
+class TestNamesAsHeard(unittest.TestCase):
+    def test_names_as_the_speech_engine_writes_them(self):
+        for text, lane in (("Put me through to Quinn.", "qwen"),
+                           ("Put me through to copile it.", "copilot"),
+                           ("Put me through Paul.", "paul"),
+                           ("Put me through the Grok.", "grok"),
+                           ("Put me to Tokenator.", "tokenator")):
+            self.assertEqual((parse(text).kind, parse(text).lanes),
+                             ("connect", (lane,)), text)
+        self.assertEqual(parse("Quinn, check the build.").lanes, ("qwen",))
+        self.assertEqual(parse("Copy it, check the build.").kind, "hold")
+
+
 class TestCall(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.spoken, self.frames = [], []
@@ -115,7 +128,7 @@ class TestSettings(unittest.TestCase):
     def test_every_ai_has_a_voice_the_engine_knows(self):
         lanes = json.loads((ROOT / "config/switchboard-lanes.json").read_text())["lanes"]
         self.assertEqual([l["id"] for l in lanes if l["voice"] not in VOICES], [])
-        self.assertNotIn("M1", [l["voice"] for l in lanes])  # the switchboard's own
+        self.assertNotIn("supertonic-F1", [l["voice"] for l in lanes])  # the switchboard's own
 
     def test_speech_may_run_on_another_tailnet_machine(self):
         def url(value):

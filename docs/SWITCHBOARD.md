@@ -98,7 +98,8 @@ cp config/switchboard-lanes.json ~/.config/switchboard/lanes.json
 SWITCHBOARD_LANES=<home folder>/.config/switchboard/lanes.json
 ```
 
-`voice` is one of the engine's own voices, M1 to M5 or F1 to F5. Any other
+`voice` is one of the engine's own voices, `supertonic-M1` to
+`-M5` or `supertonic-F1` to `-F5`. Any other
 name means the engine's default, which the switchboard itself also uses.
 
 ## Moving to the Dell

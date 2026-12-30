@@ -30,6 +30,7 @@ Stop and report if it cannot be met; do not change it inside a job.
 | `talk` | send `text` to the connected lane |
 | `ask_all` | put the same question to every live lane |
 | `status` | read the summary; `lanes` narrows it |
+| `catch_up` | say what needs Brian, then failures, then finished work; an item counts as heard only once it is read (SB-25) |
 | `cancel` | cancel task number `ref`, or the running work of `lanes` |
 | `stop` | stop speaking; never cancels work |
 | `switchboard` | leave the conversation and clear focus |

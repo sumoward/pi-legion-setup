@@ -1101,6 +1101,116 @@
     "unittest",
     "tests.test_sb_housekeeping"
    ]
+  },
+  {
+   "dependsOn": [
+    "SB-07"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/router.py",
+    "switchboard/core.py",
+    "tests/test_sb_catch_up.py"
+   ],
+   "hard": true,
+   "key": "SB-25",
+   "phase": "P5",
+   "plan": {
+    "assumptions": [
+     "The contract's catch_up row is on this branch; the reference utterances are extended after this job lands, so test the phrases in this job's own file"
+    ],
+    "how": "Fixed phrases and one ledger read, ordered by what needs a decision",
+    "inputs": [
+     "switchboard/CONTRACT.md with the catch_up amendment",
+     "switchboard/ledger.py: pending_events, mark_spoken and open_tasks"
+    ],
+    "nonGoals": [
+     "Model-written summaries or recommendations",
+     "Changing how status works",
+     "Editing the contract or the reference utterances"
+    ],
+    "stopConditions": [
+     "The contract has no catch_up row yet",
+     "Marking one item at a time needs a ledger schema change"
+    ],
+    "successCriteria": [
+     "Items needing Brian always come before finished work",
+     "Stopping after the first item leaves the rest unheard and offered next time",
+     "A hung lane does not delay the answer",
+     "With nothing waiting, the reply is one sentence",
+     "A lane's text is read out and never routed",
+     "A connected conversation still receives ordinary sentences"
+    ],
+    "why": "Status gives counts; Brian needs to know what is waiting on him and why"
+   },
+   "prompt": "Build the catch_up route in the contract. Phrases: 'catch me up', 'what needs me', 'what is waiting on me'. First say how many things need Brian. Then one item at a time through the existing report, next and repeat: open approvals, then blocked tasks and those awaiting approval or in state unknown, then failures, then finished work. Each item gives the AI's spoken name, the task title, what happened, and the lane's own question if there is one. Read only the ledger: poll no lane and call no model. An event is marked spoken only when its item has been read, not when the list is built. Never invent a recommendation. If nothing waits, say so in one sentence.",
+   "timeoutSec": 2700,
+   "title": "Catch me up",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_catch_up",
+    "tests.test_sb_golden",
+    "tests.test_sb_router",
+    "tests.test_sb_core"
+   ]
+  },
+  {
+   "dependsOn": [
+    "SB-17",
+    "SB-25"
+   ],
+   "escalateTo": "Claude or Paul",
+   "files": [
+    "switchboard/lanes/devin.py",
+    "switchboard/core.py",
+    "tests/test_sb_pr_cards.py"
+   ],
+   "hard": true,
+   "key": "SB-26",
+   "phase": "P5",
+   "plan": {
+    "assumptions": [
+     "Claude or Paul has put the confirmed field name in the job note; the sandbox has no network"
+    ],
+    "how": "Structured link from the lane, strict address check, card made when Brian hears the item",
+    "inputs": [
+     "switchboard/approvals.py: request, pending and allowed targets",
+     "switchboard/lanes/devin.py: completion events",
+     "Devin's current API documentation for the pull request field"
+    ],
+    "nonGoals": [
+     "Merging or approving on GitHub",
+     "Cards for anything but pull requests",
+     "Checking CI state"
+    ],
+    "stopConditions": [
+     "The pull request field name cannot be confirmed from Devin's documentation or a saved real reply"
+    ],
+    "successCriteria": [
+     "A finished task with a valid address gives one card with the right number",
+     "Asking twice within 10 minutes reuses the card; after expiry a new one is made",
+     "An address found only in message text gives no card",
+     "Another owner, another host, http, or extra path or query text gives no card",
+     "Voice still cannot accept, and nothing is merged"
+    ],
+    "why": "Approval cards work but nothing creates one, so the feature is unused"
+   },
+   "prompt": "Give approval cards their first real source. In the Devin lane, when a session is complete and the reply has a pull request address in its own structured field, put that address in the completion event's link. Never take an address from message text. In catch_up, for a finished task whose link is exactly https://github.com/sumoward/<repo>/pull/<number>, offer a card with the action 'Review pull request <number>'. Create the card when that item is read, not when the event arrives, because cards expire after 10 minutes. Reuse an open card for the same target. A tap opens the page and nothing else.",
+   "timeoutSec": 2700,
+   "title": "Pull request approval cards",
+   "verifyArgv": [
+    "python3",
+    "-B",
+    "-m",
+    "unittest",
+    "tests.test_sb_pr_cards",
+    "tests.test_sb_approvals",
+    "tests.test_sb_lane_devin",
+    "tests.test_sb_catch_up"
+   ]
   }
  ],
  "maxAttempts": 2,
@@ -1108,7 +1218,8 @@
   "P1": "Text switchboard",
   "P2": "Voice both ways",
   "P3": "All the AIs",
-  "P4": "Always on, phone and approvals"
+  "P4": "Always on, phone and approvals",
+  "P5": "Catch-up and real approvals"
  },
  "schemaVersion": 1
 }

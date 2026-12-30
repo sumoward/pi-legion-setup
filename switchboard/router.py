@@ -275,6 +275,8 @@ def _match_number(tokens, start):
         return None
     word = tokens[start].word
     if word.isdigit():
+        if not word.isascii() or len(word) > 100:
+            return None  # "²", or more digits than any task has
         return int(word), start + 1
     if word not in _NUMBERS:
         return None

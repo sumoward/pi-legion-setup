@@ -202,6 +202,8 @@ class Ledger:
         return dict(row)
 
     def get_task(self, task_id):
+        if not 0 < task_id < 2 ** 63:   # more than the table can hold
+            return None
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()

@@ -1065,10 +1065,6 @@ class Gateway:
         ws_logger.handlers = [logging.NullHandler()]
         ws_logger.propagate = False
         ws_logger.setLevel(logging.CRITICAL)
-        # Work confirmed before a restart but never sent is picked up first.
-        recover = getattr(self.switchboard, "recover", None)
-        if callable(recover):
-            await asyncio.to_thread(recover, self.session)
         if self.watcher is not None:
             # Open tasks are checked before work is accepted, but a
             # slow service may not keep the page away for long.
@@ -1089,6 +1085,11 @@ class Gateway:
         sockets = getattr(self._server, "sockets", None) or []
         if sockets:
             self._bound_port = sockets[0].getsockname()[1]
+        # Work confirmed before a restart but never sent. Only once the
+        # port is ours: a second gateway must not send it as well.
+        recover = getattr(self.switchboard, "recover", None)
+        if callable(recover):
+            await asyncio.to_thread(recover, self.session)
         if self._owned_ledger is not None:
             self._housekeeper = asyncio.ensure_future(self._keep_house())
         return self

@@ -35,10 +35,13 @@ COST_CLASSES = ("free", "included", "paid")
 EVENT_KINDS = ("progress", "question", "completion", "failure", "unknown")
 
 
-# Names that hold a secret: DEVIN_API_KEY, VOICE_TOKEN, AWS_ACCESS_KEY_ID.
-_SECRET_NAME = re.compile(
-    r"(?:^|_)(?:APIKEY|KEY|TOKEN|PAT|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)",
-    re.IGNORECASE)
+# What a program needs to run here, and our own settings; nothing else is
+# passed on, and never a name that looks like a secret.
+_PASSED_ON = re.compile(
+    r"(?:HOME|PATH|USER|LOGNAME|SHELL|PWD|LANG|LANGUAGE|TZ|TERM|TMPDIR"
+    r"|SSH_AUTH_SOCK|DBUS_SESSION_BUS_ADDRESS|(?:LC|XDG|WSL|PI)_\w+"
+    r"|(?:HTTPS?|ALL|NO)_PROXY)", re.IGNORECASE)
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL", re.IGNORECASE)
 
 
 def lane_environment(overrides: Mapping[str, str | None] | None = None) -> dict[str, str]:
@@ -49,7 +52,7 @@ def lane_environment(overrides: Mapping[str, str | None] | None = None) -> dict[
     ``env`` overrides, where ``None`` removes a variable.
     """
     env = {name: value for name, value in os.environ.items()
-           if not _SECRET_NAME.search(name)}
+           if _PASSED_ON.fullmatch(name) and not _SECRET_NAME.search(name)}
     for name, value in (overrides or {}).items():
         if value is None:
             env.pop(name, None)

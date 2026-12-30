@@ -80,24 +80,34 @@ class TestRestart(WithLedger):
         lane = StubLane("pi")
         core = self.core(lane)
         core.recover("g")
-        self.assertIn("Sending it now", core.tick("g")[0].text)
+        self.now = 1000.0                   # nobody there yet: it waits
+        core.tick()
+        self.assertEqual((lane.sent, core._pending), ([], {}))
+        self.assertIn("unless you say no", core.tick("g")[0].text)
+        self.now = 1005.0
+        core.tick("g")
         self.assertEqual(lane.sent, [])     # "no" can still stop it
-        self.now = 3.0
+        self.now = 1011.0
         core.tick("g")
         self.assertEqual(len(lane.sent), 1)
         self.assertEqual(self.ledger.get_task(1)["external_id"], "x-1")
         core.recover("g")                   # nothing left to pick up
-        self.now = 9.0
+        self.now = 2000.0
         core.tick("g")
         self.assertEqual(len(lane.sent), 1)
+
+    def test_a_huge_task_number_is_no_task(self):
+        said = self.core(StubLane("pi")).handle("g", "cancel task " + "9" * 30)
+        self.assertIn("There is no task", said[0].text)
 
     def test_no_still_stops_a_recovered_task(self):
         self.core(StubLane("pi")).handle("g", "Pi, run the queue")
         lane = StubLane("pi")
         core = self.core(lane)
         core.recover("g")
+        core.tick("g")
         core.handle("g", "no")
-        self.now = 9.0
+        self.now = 99.0
         core.tick("g")
         self.assertEqual((lane.sent, self.ledger.get_task(1)["state"]),
                          ([], "cancelled"))
@@ -108,7 +118,9 @@ class TestRestart(WithLedger):
         core = self.core(lane)
         core.recover("g")
         self.assertIn("can't tell whether it arrived", core.tick("g")[0].text)
-        self.now = 9.0
+        said = core.handle("g", "cancel task 1")[-1].text
+        self.assertIn("may have arrived", said)     # never "Cancelled"
+        self.now = 99.0
         core.tick("g")
         self.assertEqual((lane.sent, self.ledger.get_task(1)["state"]),
                          ([], "unknown"))
@@ -144,10 +156,24 @@ class TestSlowLane(WithLedger):
     def test_cancelled_while_being_sent_is_cancelled_at_the_lane(self):
         core = self.core(self.lane)
         self.send_slowly(core)
-        core.handle("g", "cancel that")
+        said = core.handle("g", "cancel that")[-1].text
+        self.assertIn("still being sent", said)
+        self.assertEqual(self.ledger.get_task(1)["state"], "running")
         self.lane.gate.set()
-        self.until(lambda: self.lane.cancelled == ["x-1"])
-        self.assertEqual(self.ledger.get_task(1)["state"], "cancelled")
+        self.until(lambda: self.ledger.get_task(1)["state"] == "cancelled")
+        self.assertEqual(self.lane.cancelled, ["x-1"])
+        self.assertIn("Cancelled Pi", core.tick("g")[-1].text)
+
+    def test_a_dispatch_that_never_ends_is_said_once(self):
+        core = self.core(self.lane)
+        self.send_slowly(core)
+        self.assertIn("Still being sent", core.handle("g", "status")[1].text)
+        self.now = 70.0
+        said = [out.text for out in core.tick("g")]
+        self.assertEqual(len(said), 1)
+        self.assertIn("still not taken task 1", said[0])
+        self.now = 500.0
+        self.assertEqual(core.tick("g"), [])
 
     def test_a_late_cancel_the_lane_refuses_is_said(self):
         self.lane.cancels = False
@@ -155,8 +181,9 @@ class TestSlowLane(WithLedger):
         self.send_slowly(core)
         core.handle("g", "cancel that")
         self.lane.gate.set()
-        self.until(lambda: self.ledger.get_task(1)["state"] == "unknown")
-        self.assertIn("could not cancel it", core.tick("g")[-1].text)
+        self.until(lambda: core._outbox)
+        self.assertIn("would not cancel task 1", core.tick("g")[-1].text)
+        self.assertEqual(self.ledger.get_task(1)["state"], "running")
 
     def test_status_asks_a_hung_lane_once(self):
         for n in range(5):
@@ -190,7 +217,9 @@ class TestSlowLane(WithLedger):
 
 class TestLanes(WithLedger):
     SECRETS = {"DEVIN_API_KEY": "a", "SWITCHBOARD_DEVICE_TOKEN": "b",
-               "VOICE_TOKEN": "c", "AWS_ACCESS_KEY_ID": "d", "GH_TOKEN": "e"}
+               "VOICE_TOKEN": "c", "AWS_ACCESS_KEY_ID": "d", "GH_TOKEN": "e",
+               "DATABASE_URL": "f", "OPENAI_KEY2": "g", "PGPASS": "h",
+               "apiToken": "i", "PI_API_KEY": "j"}
 
     def test_lane_programs_do_not_inherit_secrets(self):
         with mock.patch.dict(os.environ, {**self.SECRETS, "PI_LOG_DIR": "/x"}):
@@ -241,6 +270,10 @@ class TestRouting(unittest.TestCase):
         route = parse("stop task 14", focus="pi")
         self.assertEqual((route.kind, route.ref), ("cancel", 14))
         self.assertEqual(parse("stop 14", focus="pi").kind, "dispatch")
+
+    def test_odd_numbers_are_not_a_crash(self):
+        for number in ("\u00b2", "9" * 5000):
+            self.assertEqual(parse("cancel task " + number).kind, "hold")
 
     def test_everyone_without_a_comma(self):
         self.assertEqual(parse("Everyone what do you think").kind, "ask_all")
@@ -377,7 +410,7 @@ class TestGateway(WithLedger, unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(sys.modules,
                              {"websockets": types.SimpleNamespace(serve=serve)}):
             await gateway.start()
-        self.assertIn(1, gateway.switchboard._pending)
+        self.assertEqual(gateway.switchboard._recovered, {"gateway": [1]})
         backups = self.folder / "backups"
         for _ in range(200):
             if list(backups.glob("ledger-backup-*.db")):
@@ -385,6 +418,20 @@ class TestGateway(WithLedger, unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
         await gateway.close()
         self.assertEqual(len(list(backups.glob("ledger-backup-*.db"))), 1)
+
+
+    async def test_a_gateway_that_cannot_start_sends_nothing(self):
+        self.core(StubLane("pi")).handle("gateway", "Pi, run the queue")
+        gateway = gateway_module.Gateway(self.core(StubLane("pi")), token="t")
+
+        async def serve(*args, **options):
+            raise OSError("address in use")
+
+        with mock.patch.dict(sys.modules,
+                             {"websockets": types.SimpleNamespace(serve=serve)}):
+            with self.assertRaises(OSError):
+                await gateway.start()
+        self.assertEqual(gateway.switchboard._recovered, {})
 
 
 class TestDailyBackup(WithLedger):

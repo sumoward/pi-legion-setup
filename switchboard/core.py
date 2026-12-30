@@ -75,8 +75,9 @@ API decisions (the contract leaves these open; later jobs rely on them):
   seconds. A slow dispatch is recorded when it ends; a lane still busy
   with an earlier call is not asked for status again until it is back.
 - ``recover(session)``, called once before work is accepted, picks up
-  confirmed tasks a restart cut off. One never handed over is sent
-  after the usual delay. One that was being handed over may or may not
+  confirmed tasks a restart cut off. One never handed over waits until
+  ``tick(session)`` has announced it, so somebody is there to say "no",
+  and is sent ``RECOVERED_DELAY`` seconds later. One that was being handed over may or may not
   have arrived, so it becomes ``unknown`` and that is said.
 - Text coming back from a lane is data: it is spoken (through
   ``speaker.speakable``) and stored, never routed as a command.
@@ -105,6 +106,11 @@ BUSY_MESSAGE = "the local model is busy"
 # The longest one lane may hold up everybody else. A call that takes
 # longer goes on by itself, and its result is taken in when it comes.
 LANE_WAIT = 3.0
+# A task still being handed over after this long is mentioned, once.
+SEND_LIMIT = 60.0
+# A task picked up after a restart is announced first; saying so takes
+# longer than the usual delay, and "no" must still be in time.
+RECOVERED_DELAY = 10.0
 _OUT_KINDS = ("say", "show", "card", "state")
 _SPOKEN_NAMES = {"codex": "ChatGPT", "pi": "Pi"}
 _NO_WORDS = {"no", "nope", "don't", "dont", "do not", "never mind", "nevermind"}
@@ -242,7 +248,10 @@ class Switchboard:
         self._threads = {}          # session key -> live answer threads
         self._asks = {}             # ask key -> _Ask, running (SB-19)
         self._told_news = set()     # events already handed to the page
-        self._sending = set()       # task ids being handed to a lane
+        self._sending = {}          # task id -> (_Pending, since), being handed over
+        self._said_slow = set()     # of those, the ones mentioned as slow
+        self._cancel_late = set()   # of those, the ones to cancel on arrival
+        self._recovered = {}        # session key -> task ids to announce
         self._slow = {}             # lane id -> calls that outlasted us
 
     # -- clock -----------------------------------------------------------
@@ -389,6 +398,7 @@ class Switchboard:
                     state.response_outs = []
                 return outs
             session_key = str(session)
+            self._announce_recovered(session_key)
             outs = self._check_asks(session_key)
             outs.extend(self._drain_outbox(session_key))
             state = self._sessions.get(session_key)
@@ -1053,41 +1063,53 @@ class Switchboard:
             state.focus = lane_ids[0] if len(lane_ids) == 1 and batch else None
         return outs
 
-    def _wait_to_send(self, session_key, task):
+    def _wait_to_send(self, session_key, task, delay=None):
         """Send ``task`` after the delay in which "no" can stop it."""
+        delay = self.dispatch_delay if delay is None else delay
         pending = _Pending(task=task, lane_id=task["lane"],
-                           session=session_key,
-                           send_at=self._now() + self.dispatch_delay)
+                           session=session_key, send_at=self._now() + delay)
         self._pending[task["id"]] = pending
         pending.timer = self._schedule(
-            self.dispatch_delay, lambda tid=task["id"]: self._timer_fired(tid))
+            delay, lambda tid=task["id"]: self._timer_fired(tid))
 
     def recover(self, session):
         """Pick up confirmed tasks that a restart cut off; see the top."""
         with self._lock:
             session_key, state = self._session(session)
-            waiting = []
+            waiting = self._recovered.setdefault(session_key, [])
             for task in self.ledger.open_tasks():
                 task_id = task["id"]
                 if (task["external_id"] or task_id in self._pending
-                        or task_id in self._sending):
+                        or task_id in self._sending or task_id in waiting):
                     continue
                 name = _spoken_name(task["lane"], self.lanes.get(task["lane"]))
                 if task["state"] == "queued":
-                    self._wait_to_send(session_key, task)
                     waiting.append(task_id)
-                    words = "had not been sent when I restarted. Sending it now."
                 elif task["state"] == "running":
                     self._set_state(task_id, "unknown")
-                    words = ("was being sent when I restarted. "
-                             "I can't tell whether it arrived.")
-                else:
-                    continue
-                self._outbox.append((session_key, self._say(
-                    state, f"{name}, task {task_id}, {task['title']}, {words}",
-                    lane=task["lane"], data={"task_id": task_id})))
-            if waiting:
-                state.last_batch = waiting
+                    self._outbox.append((session_key, self._say(
+                        state, f"{name}, task {task_id}, {task['title']}, was "
+                               "being sent when I restarted. I can't tell "
+                               "whether it arrived.",
+                        lane=task["lane"], data={"task_id": task_id})))
+
+    def _announce_recovered(self, session_key):
+        """Somebody is listening: say what was not sent, then send it."""
+        batch = []
+        for task_id in self._recovered.pop(session_key, ()):
+            task = self.ledger.get_task(task_id)
+            if task is None or task["state"] != "queued":
+                continue  # cancelled meanwhile
+            _key, state = self._session(session_key)
+            name = _spoken_name(task["lane"], self.lanes.get(task["lane"]))
+            self._wait_to_send(session_key, task, RECOVERED_DELAY)
+            batch.append(task_id)
+            state.last_batch = batch
+            self._outbox.append((session_key, self._say(
+                state, f"{name}, task {task_id}, {task['title']}, had not been "
+                       "sent when I restarted. I'll send it now unless you "
+                       "say no.",
+                lane=task["lane"], data={"task_id": task_id})))
 
     def _pending_batch(self, state):
         return [tid for tid in state.last_batch if tid in self._pending]
@@ -1102,6 +1124,16 @@ class Switchboard:
 
     def _flush_due(self):
         now = self._now()
+        for task_id, (pending, since) in self._sending.items():
+            if now - since >= SEND_LIMIT and task_id not in self._said_slow:
+                self._said_slow.add(task_id)
+                name = _spoken_name(pending.lane_id,
+                                    self.lanes.get(pending.lane_id))
+                _key, state = self._session(pending.session)
+                self._outbox.append((pending.session, self._say(
+                    state, f"{name} has still not taken task {task_id}. "
+                           "I can't tell whether it will arrive.",
+                    lane=pending.lane_id, data={"task_id": task_id})))
         for task_id in [tid for tid, p in self._pending.items()
                         if now >= p.send_at]:
             pending = self._pending.get(task_id)
@@ -1127,7 +1159,7 @@ class Switchboard:
         # Written first: after a crash in the middle of handing over,
         # "running" without an external id means it may have arrived.
         self._set_state(task_id, "running")
-        self._sending.add(task_id)
+        self._sending[task_id] = (pending, self._now())
         external_id = error = None
         try:
             if lane is None:
@@ -1145,39 +1177,21 @@ class Switchboard:
     def _sent_late(self, pending, external_id, error):
         """A slow dispatch has ended. If the task was cancelled while it
         ran, the lane is told so now that there is an id to name."""
-        task_id, lane_id = pending.task["id"], pending.lane_id
-        try:
-            stopped = self.ledger.get_task(task_id)["state"] == "cancelled"
-        except Exception:
-            stopped = False
-        if not stopped:
-            out = self._sent(pending, external_id, error)
-        else:
-            self._sending.discard(task_id)
-            if error is not None:
-                return
-            lane, out = self.lanes[lane_id], None
-            self._set_state(task_id, "cancelled", external_id=str(external_id))
-            try:
-                gone = self._ask_lane(
-                    lane_id, lambda: lane.cancel(str(external_id)))
-            except Exception:
-                gone = False
-            if not gone:
-                self._set_state(task_id, "unknown")
-                name = _spoken_name(lane_id, lane)
-                _key, state = self._session(pending.session)
-                out = self._say(
-                    state, f"{name} had already started task {task_id} and I "
-                           "could not cancel it. Its state is unknown.",
-                    lane=lane_id, data={"task_id": task_id})
+        task_id = pending.task["id"]
+        wanted = task_id in self._cancel_late
+        out = self._sent(pending, external_id, error)
+        if wanted and error is None:
+            _key, state = self._session(pending.session)
+            out = self._cancel_task(state, task_id)
         if out is not None:
             self._outbox.append((pending.session, out))
 
     def _sent(self, pending, external_id, error):
         """Record how a dispatch ended; a failure is an Out to speak."""
         task_id = pending.task["id"]
-        self._sending.discard(task_id)
+        self._sending.pop(task_id, None)
+        self._said_slow.discard(task_id)
+        self._cancel_late.discard(task_id)
         if error is not None:
             name = _spoken_name(pending.lane_id,
                                 self.lanes.get(pending.lane_id))
@@ -1268,7 +1282,22 @@ class Switchboard:
             self._set_state(task_id, "cancelled")
             return self._say(state, f"Cancelled {name}, task {task_id}.",
                              lane=lane_id, data={"task_id": task_id})
+        if task_id in self._sending:
+            self._cancel_late.add(task_id)
+            return self._say(
+                state, f"{name}, task {task_id} is still being sent. "
+                       "I'll cancel it when it arrives.",
+                lane=lane_id, data={"task_id": task_id})
         lane = self.lanes.get(lane_id)
+        if lane is None and task.get("external_id") or (
+                not task.get("external_id")
+                and task["state"] in ("running", "unknown")):
+            # It may be there, and there is nobody or nothing to ask by.
+            self._set_state(task_id, "unknown")
+            return self._say(
+                state, f"I can't cancel {name}, task {task_id} from here: it "
+                       "may have arrived. Please check there.",
+                lane=lane_id, data={"task_id": task_id})
         if lane is not None and task.get("external_id"):
             try:
                 cancelled = self._ask_lane(
@@ -1351,6 +1380,8 @@ class Switchboard:
         state_now, note = task["state"], ""
         if task_id in self._pending:
             note = "Waiting to send."
+        elif task_id in self._sending:
+            note = "Still being sent."
         elif lane is None:
             state_now = "unknown"
             self._set_state(task_id, "unknown")

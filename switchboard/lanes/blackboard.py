@@ -82,7 +82,7 @@ def external_id_for(client_id: Any) -> str:
     return f"bb-{_slug(client_id)}-{digest}"
 
 
-_EXTERNAL_ID = re.compile(r"bb-[A-Za-z0-9_-]+")
+_EXTERNAL_ID = re.compile(r"bb-[A-Za-z0-9._-]+")
 
 
 def _text_field(task: Any, *names: str) -> str:

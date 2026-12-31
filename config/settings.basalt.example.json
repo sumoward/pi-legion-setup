@@ -2,7 +2,7 @@
   "packages": [
     "npm:@erikenz/pi-model-fallback",
     "npm:pi-antigravity-acp-provider",
-    "npm:@gotgenes/pi-permission-system",
+    "npm:@gotgenes/pi-permission-system@58.1.0",
     "npm:pi-advisor-flow"
   ],
   "defaultProvider": "basalt",

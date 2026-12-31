@@ -31,6 +31,55 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall-autostar
 
 ## 2. Clean Rollback
 
+### Permission System Upgrade and Rollback
+
+Do not run the stock setup over the deployed Legion profile to force this
+upgrade: it intentionally refuses to replace a different or unpinned version.
+Rehearse in disposable Windows and WSL profiles first. For each existing
+profile, stop new dispatch and finish active Pi sessions before changing the
+extension. No Administrator or sudo is needed for the per-user package change.
+
+1. Run `pi --version` and `pi list` in Windows and in native WSL separately.
+   Record the package source, installed version, and user/project scope from
+   each profile; check affected repositories for project-level overrides.
+   If the starting version or scope differs from the reviewed baseline, stop
+   and review it rather than assuming it is 54.1.0.
+2. Follow the [Legion baseline and backup procedure](../LEGION-HARDENING-RUNBOOK.md#1-record-the-baseline-and-back-up).
+   Separately copy the permission-specific files not covered by that procedure.
+   Verify the snapshot includes the effective agent directory's `settings.json` and the affected
+   projects' `.pi/settings.json`, existing global and project permission
+   `config.json` / `config.local.json`, and agent definitions. Record which
+   files were absent. Keep snapshots private and outside the checkout.
+3. From a human terminal in each profile with the package installed at user
+   scope, run the following and stop if either command fails. For a reviewed
+   project-scope install, run the install from that trusted project with
+   `--local` appended instead. Do not install into an additional scope.
+
+   ```text
+   pi install npm:@gotgenes/pi-permission-system@58.1.0
+   pi list
+   ```
+
+4. Confirm the exact pin and unchanged policy files, then start a fresh Pi
+   session. Check `/permission-system:settings path` and
+   `/permission-system:rules`, normal allow/ask/deny behavior, that protected
+   edits prompt for each call and deny without a human, and the new Bash path
+   and skill-read decisions. Use inert fixtures, not live policy changes.
+   See the [behavior notes](../../SAFETY-EXTENSIONS.md#permission-system-5810).
+   Do not resume dispatch until the checks pass. Live Legion behavior is
+   unverified until Muse records the evidence.
+5. If any check fails, keep dispatch stopped and close the test Pi sessions.
+   For the reviewed 54.1.0 baseline, run the following in the same profile and
+   scope (again, add `--local` only for the project install). Restore the
+   backed-up settings and policy files to their original locations, then
+   repeat `pi list` and rerun the baseline approval and denial checks in a
+   fresh session before resuming dispatch.
+
+   ```text
+   pi install npm:@gotgenes/pi-permission-system@54.1.0
+   pi list
+   ```
+
 ### Revert Windows Pi Configs & Extensions
 ```powershell
 Copy-Item C:\Users\sumow\.pi\agent\settings.json.bak.<timestamp> C:\Users\sumow\.pi\agent\settings.json -Force

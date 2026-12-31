@@ -27,7 +27,7 @@ $RepoRoot  = Split-Path -Parent $ScriptDir
 
 Refresh-SessionPath
 Write-StepHeader "03-wsl-pi-tmux-ssh.ps1 — Models, Extensions, WSL Pi, tmux & SSH"
-$extensionPins = @("@erikenz/pi-model-fallback@0.1.1", "@gotgenes/pi-permission-system@54.1.0")
+$extensionPins = @("@erikenz/pi-model-fallback@0.1.1", "@gotgenes/pi-permission-system@58.1.0")
 
 # -------------------------------------------------------------------------
 # 1. Windows Pi models.json, model-fallback.json, safety rules & local extensions (UTF-8 NO BOM)

@@ -18,6 +18,7 @@ Work merged after the v0.1.0 cut belongs here.
 - `pi-supervisor.sh guards --run` runs the checks listed in `supervisor/guards.json`. Recording
   a `test` or `check` correction now needs `--guard-id`.
 - The queue's lead restates the goal before planning. Testers and judges must show proof of a failure.
+- The History, Build Ledger and local Voice pages use the Tokenator colours.
 - Tokenator theme on the Switchboard and Live Terminal pages. It is the default; a new Theme
   menu also offers Automatic, Light and Dark.
 - Queue jobs can list `files` and `dependsOn`. The supervisor commits a passed

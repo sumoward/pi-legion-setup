@@ -110,18 +110,22 @@ class HerdrCleanupError(RuntimeError):
 
 
 def _failover_settings():
-    """Loaded failover settings, or None when they cannot be read."""
-    try:
-        from supervisor import failover  # lazily: installed copies may not carry it
-        return failover.load_settings(FAILOVER_CONFIG)
-    except Exception:
-        return None
+    """Loaded failover settings; raises when they cannot be read, so the
+    single advice handler below can report it."""
+    from supervisor import failover  # lazily: installed copies may not carry it
+    return failover.load_settings(FAILOVER_CONFIG)
+
+
+# Named errors only: anything else is a bug and must stay visible.
+_FAILOVER_ERRORS = (ImportError, OSError, ValueError, TypeError, KeyError,
+                    AttributeError, RuntimeError)
 
 
 def _failover_advice(task, reason):
-    """Advice dict for a failed job, or None; never raises, because advice
-    must never change the job's own result. Mode off (or unreadable settings)
-    records nothing."""
+    """Advice dict {lane, reason, ready} for a failed job in mode advise/on,
+    or None; never raises, because advice must never change the job's own
+    result. Mode off (or unreadable settings) records nothing; a crash
+    prints one line to stderr and returns None."""
     try:
         from supervisor import failover
         settings = _failover_settings()
@@ -130,9 +134,13 @@ def _failover_advice(task, reason):
         mode = (settings.get("failover") or {}).get("mode", "off")
         if mode not in ("advise", "on"):
             return None
-        lane, why = failover.suggest_lane(task, reason, task.get("attempts") or [], settings)
-        return None if lane is None else {"lane": lane, "reason": why}
-    except Exception:  # a crash here leaves the job result unchanged
+        lane, why, ready = failover.suggest_lane(
+            task, reason, task.get("attempts") or [], settings,
+            lane_state=failover.read_lane_state(),
+            now=datetime.now(timezone.utc))
+        return {"lane": lane, "reason": why, "ready": ready}
+    except _FAILOVER_ERRORS as exc:
+        print(f"Supervisor: failover advice skipped: {exc}", file=sys.stderr)
         return None
 
 

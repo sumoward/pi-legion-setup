@@ -41,31 +41,36 @@ def read_lane_state(path=None):
 
 
 def _write_state(path, state):
-    """Atomic write: temp file in the same dir + os.replace, mode 600."""
+    """Atomic write: temp file in the same dir + os.replace, mode 600. A fresh
+    folder is created 0700; an existing folder keeps its own permissions."""
     path = Path(path)
+    existed = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.parent.chmod(0o700)
-    except OSError:
-        pass
+    if not existed:
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".lane-state-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
-    except BaseException:
+    finally:
         try:
-            os.unlink(tmp)
-        except OSError:
+            os.unlink(tmp)  # already gone after a successful replace
+        except FileNotFoundError:
             pass
-        raise
 
 
 def mark_lane(lane_id, reason, now, path=None, reset_at=None):
-    """Mark a lane out_of_credit or rate_limited until reset/cleared."""
+    """Mark a lane out_of_credit or rate_limited until reset/cleared. A
+    damaged state file is never overwritten: raises ValueError, file kept."""
     source = Path(path) if path else lane_state_path()
-    state = read_lane_state(source) or {}
+    state = read_lane_state(source)
+    if state is None:
+        raise ValueError(f"lane state file {source} is damaged; refusing to rewrite it")
     entry = {"reason": reason, "markedAt": now.isoformat()}
     if reset_at is not None:
         entry["resetAt"] = reset_at.isoformat() if isinstance(reset_at, datetime) else str(reset_at)
@@ -74,9 +79,12 @@ def mark_lane(lane_id, reason, now, path=None, reset_at=None):
 
 
 def clear_lane(lane_id, path=None):
-    """Drop a mark after a success; the lane is usable again."""
+    """Drop a mark after a success; the lane is usable again. A damaged state
+    file is never overwritten: raises ValueError, file kept."""
     source = Path(path) if path else lane_state_path()
-    state = read_lane_state(source) or {}
+    state = read_lane_state(source)
+    if state is None:
+        raise ValueError(f"lane state file {source} is damaged; refusing to rewrite it")
     state.pop(str(lane_id), None)
     _write_state(source, state)
 
@@ -164,9 +172,12 @@ def load_settings(path=None):
 
 
 def suggest_lane(job, reason, attempts, settings, lane_state=_UNSET, now=None):
-    """Return ``(lane_id, plain_reason)``; ``lane_id`` is None when the job
-    should stay put. Never raises for bad input shapes: bad input means no
-    move, because a suggestion must not invent permission to leave.
+    """Return ``(lane_id, plain_reason, ready)``; ``lane_id`` is None when the
+    job should stay put. ``ready`` is True only when the attempt count has
+    reached failover.moveAfterFailures; below the threshold the would-be lane
+    is still worked out, with the count named in the reason. Never raises for
+    bad input shapes: bad input means no move, because a suggestion must not
+    invent permission to leave.
 
     ``lane_state`` (a read_lane_state() result, ``None`` when damaged) and
     ``now`` are optional; when lane_state is given, marked lanes drop out of
@@ -181,19 +192,17 @@ def suggest_lane(job, reason, attempts, settings, lane_state=_UNSET, now=None):
     rules = settings.get("rules")
     rules = rules if isinstance(rules, dict) else {}
 
-    moved = REASONS.get(reason) if isinstance(reason, str) else None
-    if moved is None:
-        return None, f"no failover move mapped for reason {reason!r}"
-    move_on = failover.get("moveOn")
-    if not isinstance(move_on, list) or moved not in move_on:
-        return None, f"{reason!r} maps to {moved!r}, which is not in failover.moveOn"
-
     threshold = failover.get("moveAfterFailures", 1)
     if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
         threshold = 1
-    if len(attempts) < threshold:
-        return None, (f"only {len(attempts)} attempt(s) so far; "
-                      f"failover.moveAfterFailures is {threshold}")
+    ready = len(attempts) >= threshold
+
+    moved = REASONS.get(reason) if isinstance(reason, str) else None
+    if moved is None:
+        return None, f"no failover move mapped for reason {reason!r}", ready
+    move_on = failover.get("moveOn")
+    if not isinstance(move_on, list) or moved not in move_on:
+        return None, f"{reason!r} maps to {moved!r}, which is not in failover.moveOn", ready
 
     role = job.get("role") if isinstance(job.get("role"), str) else None
     task = job.get("task") if isinstance(job.get("task"), str) else None
@@ -231,15 +240,23 @@ def suggest_lane(job, reason, attempts, settings, lane_state=_UNSET, now=None):
     eligible = [lane_id for lane_id in (chain if isinstance(chain, list) else [])
                 if usable(lane_id)
                 and str((lanes.get(lane_id) or {}).get("provider")) not in tried]
+    lane, why = None, None
     if role == "judge" and builder:
         # A judge should not grade its own builder's provider, when one is available.
         elsewhere = [lane_id for lane_id in eligible
                      if str(lanes[lane_id].get("provider")) != builder]
         if elsewhere:
-            return elsewhere[0], f"judge prefers a lane from a provider other than {builder}"
-    if eligible:
-        return eligible[0], f"next usable lane in rule {rule_name!r}"
-    finish = failover.get("finishLane")
-    if isinstance(finish, str) and usable(finish):
-        return finish, f"no other lane left; finish locally on {finish}"
-    return None, "no usable lane left; the job stays failed"
+            lane, why = elsewhere[0], f"judge prefers a lane from a provider other than {builder}"
+    if lane is None and eligible:
+        lane, why = eligible[0], f"next usable lane in rule {rule_name!r}"
+    if lane is None:
+        finish = failover.get("finishLane")
+        if isinstance(finish, str) and usable(finish):
+            lane, why = finish, f"no other lane left; finish locally on {finish}"
+        else:
+            lane, why = None, "no usable lane left; the job stays failed"
+    if not ready:
+        why = (f"{why}; only {len(attempts)} attempt(s) so far, "
+               f"{threshold - len(attempts)} more failure(s) needed "
+               f"(failover.moveAfterFailures is {threshold})")
+    return lane, why, ready

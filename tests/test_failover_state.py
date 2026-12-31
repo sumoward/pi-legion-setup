@@ -7,6 +7,7 @@ so nothing here waits. No account name, key or token is ever stored.
 
 Run: python3 -B -m unittest tests.test_failover_state -v
 """
+import ast
 import copy
 import json
 import os
@@ -48,7 +49,7 @@ class LaneStateTests(unittest.TestCase):
             state = failover.read_lane_state(self.path)
             # "backend_overloaded" is the mapped input reason; the lane mark
             # itself is the fake out-of-credit reply.
-            lane, why = failover.suggest_lane(job, "backend_overloaded", attempts, SHIPPED,
+            lane, why, _ = failover.suggest_lane(job, "backend_overloaded", attempts, SHIPPED,
                                               lane_state=state, now=NOW)
             self.assertIsNotNone(lane, why)
             lane_info = SHIPPED["lanes"][lane]
@@ -66,7 +67,7 @@ class LaneStateTests(unittest.TestCase):
 
     def test_default_behaviour_is_unchanged_without_lane_state(self):
         failover.mark_lane("opencode-free", "out_of_credit", NOW, path=self.path)
-        lane, _ = failover.suggest_lane({"role": "worker", "privacy": "public"},
+        lane, _, _ = failover.suggest_lane({"role": "worker", "privacy": "public"},
                                         "backend_overloaded", [{"provider": "basalt"}, {"provider": "basalt"}], SHIPPED)
         self.assertEqual(lane, "opencode-free")  # marks ignored when not given
 
@@ -127,12 +128,21 @@ class LaneStateTests(unittest.TestCase):
         self.assertEqual(self.status("basalt-direct", state=None), "available")
         self.assertFalse(failover.lane_skip("basalt-direct", NOW, None, SHIPPED))
         # a walk on a damaged file ends straight on the local finish lane
-        lane, why = failover.suggest_lane({"role": "worker", "privacy": "public"},
+        lane, why, _ = failover.suggest_lane({"role": "worker", "privacy": "public"},
                                           "backend_overloaded", [{"provider": "basalt"}, {"provider": "basalt"}], SHIPPED,
                                           lane_state=failover.read_lane_state(self.path),
                                           now=NOW)
         self.assertEqual(lane, "basalt-direct")
         self.assertIn("finish locally", why)
+
+    def test_damaged_file_blocks_mark_and_clear_without_touching_bytes(self):
+        self.path.write_text("damaged{{", encoding="utf-8")
+        before = self.path.read_bytes()
+        for call in (lambda: failover.mark_lane("devin", "out_of_credit", NOW, path=self.path),
+                     lambda: failover.clear_lane("devin", path=self.path)):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual(self.path.read_bytes(), before)  # marks are never lost
 
     def test_wrong_shape_and_malformed_entries_are_unknown_never_available(self):
         self.path.write_text("[1, 2]", encoding="utf-8")
@@ -176,6 +186,27 @@ class LaneStateTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual([p.name for p in self.dir.iterdir()], ["lane-state.json"])
         json.loads(self.path.read_text(encoding="utf-8"))  # parses after the write
+
+    def test_existing_folder_keeps_its_permissions(self):
+        folder = self.dir / "folder"
+        folder.mkdir()
+        folder.chmod(0o755)
+        failover.mark_lane("devin", "out_of_credit", NOW, path=folder / "lane-state.json")
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755)
+
+    def test_failover_module_has_no_broad_except_handler(self):
+        tree = ast.parse((ROOT / "supervisor" / "failover.py").read_text(encoding="utf-8"))
+        handlers = [node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler)]
+        for node in handlers:
+            self.assertIsNotNone(node.type, "a bare except is not allowed")
+            if isinstance(node.type, ast.Name):
+                names = [node.type.id]
+            elif isinstance(node.type, ast.Tuple):
+                names = [elt.id for elt in node.type.elts if isinstance(elt, ast.Name)]
+            else:
+                names = []
+            self.assertFalse({"Exception", "BaseException"} & set(names),
+                             f"broad except handler at line {node.lineno}")
 
     def test_lane_state_path_default_and_pi_log_dir_override(self):
         with mock.patch.dict(os.environ):

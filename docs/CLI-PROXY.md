@@ -57,6 +57,34 @@ actually reading them) is still pending.
 Blocked lanes are reported with reasons (`plan` prints `skipped`), not
 silently dropped.
 
+## Lane choice (route-04)
+
+Brian can pick which AI is tried first for a role, without editing the
+routing file:
+
+```
+python3 swarm-history/cli_proxy.py choose claude-direct --role worker
+python3 swarm-history/cli_proxy.py choices
+python3 swarm-history/cli_proxy.py unchoose --role worker
+```
+
+- Choices live in `~/.config/pi-swarm/lane-choice.json` (override with
+  `PI_LANE_CHOICE`), an object of role → lane id, written atomically
+  with mode 600. A missing file changes nothing; a damaged file is
+  ignored with a warning on stderr.
+- `choose` refuses an unknown role or lane (exit 2) and prints whether
+  the lane would be used now, or why not. `choices` prints each role's
+  chosen lane and the lane that would be tried first.
+- The choice only reorders the plan: the chosen lane moves to the
+  front of that role's list (added if the rule does not name it), then
+  every existing check runs unchanged. A choice never enables a
+  disabled lane, never allows paid use, and never sends private work
+  to the cloud. A blocked choice is reported in `skipped` with its
+  reason, and the rest of the list behaves as today.
+
+**This sets the plan only:** the queue still runs jobs on local models
+until a runner for the other AI exists.
+
 ## Failover settings
 
 The top-level `failover` block in `config/cli-proxy.json` holds six fields:

@@ -6,6 +6,8 @@ CLIProxyAPI instance (MIT, github.com/router-for-me/CLIProxyAPI) bound
 to 127.0.0.1 only. This module is the policy layer in front of it:
 
 - per-agent / per-task routing rules (ordered lane chains, free first)
+- lane choice (route-04): Brian picks which AI is tried first for a
+  role; the pick only reorders the chain, every check still runs
 - budgets/caps (per run and per day, USD and tokens), fail-closed
 - free -> paid fallback, paid only behind explicit ``--allow-paid``
 - cost/token log (JSONL) compatible with the build ledger's fields
@@ -27,6 +29,9 @@ the pinned release's ``config.example.yaml`` before first use
     python3 swarm-history/cli_proxy.py lanes
     python3 swarm-history/cli_proxy.py terms
     python3 swarm-history/cli_proxy.py failover
+    python3 swarm-history/cli_proxy.py choose kimi-api --role worker
+    python3 swarm-history/cli_proxy.py choices
+    python3 swarm-history/cli_proxy.py unchoose --role worker
     python3 swarm-history/cli_proxy.py plan --role worker --task docs
     python3 swarm-history/cli_proxy.py plan --role architect --allow-paid
     python3 swarm-history/cli_proxy.py render-config
@@ -38,6 +43,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -61,7 +67,9 @@ FAILOVER_MOVE_ON = ("verification_failed", "judge_rejected",
                     "out_of_credit", "rate_limited", "unavailable")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 KILL_SWITCH_ENV = "PI_SWARM_PROXY_DISABLED"
+LANE_CHOICE_ENV = "PI_LANE_CHOICE"
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "cli-proxy.json"
+DEFAULT_LANE_CHOICE = "~/.config/pi-swarm/lane-choice.json"
 
 
 class ConfigError(ValueError):
@@ -285,10 +293,63 @@ def _lane_block_reason(lane, *, allow_paid, allow_included, allow_cloud, privacy
     return None
 
 
+def lane_choice_path():
+    """Where lane choices live; PI_LANE_CHOICE overrides the default."""
+    return Path(os.environ.get(LANE_CHOICE_ENV)
+                or DEFAULT_LANE_CHOICE).expanduser()
+
+
+def read_lane_choices():
+    """role -> lane id. A missing file changes nothing; a damaged file is
+    ignored with a warning on stderr, never fatal."""
+    path = lane_choice_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        print(f"warning: cannot read lane choice {path}: {exc}",
+              file=sys.stderr)
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        print(f"warning: ignoring damaged lane choice file {path}",
+              file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        print(f"warning: ignoring damaged lane choice file {path}",
+              file=sys.stderr)
+        return {}
+    return {str(k): str(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def write_lane_choices(choices):
+    """Atomic (mkstemp + os.replace), mode 600. Returns the path."""
+    path = lane_choice_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name,
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(choices, fh, sort_keys=True, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def plan_route(config, *, role="worker", task="", allow_paid=False,
                allow_included=False, allow_cloud=False, privacy=None,
                proxy_up=True, spent_usd_today=0.0, spent_tokens_today=0,
-               est_input_tokens=0, est_output_tokens=0):
+               est_input_tokens=0, est_output_tokens=0, lane_choice=None):
     """Ordered fallback chain for a role/task, with skip reasons.
 
     Rule lookup: ``role:task`` then ``role`` then ``default``. Lanes
@@ -310,8 +371,18 @@ def plan_route(config, *, role="worker", task="", allow_paid=False,
         proxy_up = False
     candidates = ([f"{role}:{task}"] if task else []) + [role, "default"]
     rule_name = next(n for n in candidates if n in config["rules"])
+    lanes = list(config["rules"][rule_name]["lanes"])
+    # Lane choice (route-04): move Brian's pick to the front of this
+    # role's list, adding it if the rule does not name it. An unknown
+    # lane id is ignored. The checks below run unchanged, so a choice
+    # can never enable a disabled lane, paid use, or cloud use for
+    # private work; a blocked choice lands in skipped with its reason.
+    if lane_choice and lane_choice in config["lanes"]:
+        if lane_choice in lanes:
+            lanes.remove(lane_choice)
+        lanes.insert(0, lane_choice)
     chain, skipped = [], []
-    for lid in config["rules"][rule_name]["lanes"]:
+    for lid in lanes:
         lane = config["lanes"][lid]
         reason = _lane_block_reason(
             lane, allow_paid=allow_paid, allow_included=allow_included,
@@ -533,6 +604,13 @@ def main(argv=None):
     plan_p.add_argument("--est-output-tokens", type=int, default=0)
     budget_p = sub.add_parser("budget")
     budget_p.add_argument("--log", required=True)
+    choose_p = sub.add_parser(
+        "choose", help="pick which AI is tried first for a role")
+    choose_p.add_argument("lane")
+    choose_p.add_argument("--role", required=True)
+    sub.add_parser("choices", help="list each role's chosen and first lane")
+    unchoose_p = sub.add_parser("unchoose", help="drop a role's choice")
+    unchoose_p.add_argument("--role", required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -563,6 +641,45 @@ def main(argv=None):
         summary = spend_summary(read_cost_log(args.log))
         summary["caps"] = config["budgets"]
         print(json.dumps(summary, indent=2, sort_keys=True))
+    elif args.cmd == "choose":
+        if args.role not in config["rules"]:
+            print(f"unknown role {args.role!r}; known roles are "
+                  f"{sorted(config['rules'])}", file=sys.stderr)
+            return 2
+        if args.lane not in config["lanes"]:
+            print(f"unknown lane {args.lane!r}; see the 'lanes' command",
+                  file=sys.stderr)
+            return 2
+        choices = read_lane_choices()
+        choices[args.role] = args.lane
+        path = write_lane_choices(choices)
+        plan = plan_route(config, role=args.role, lane_choice=args.lane)
+        if args.lane in plan["chain"]:
+            print(f"ok: role {args.role} will try {args.lane} first "
+                  f"(stored in {path})")
+        else:
+            reason = next((row["reason"] for row in plan["skipped"]
+                           if row["lane"] == args.lane), "blocked")
+            print(f"saved for role {args.role}, but {args.lane} would not "
+                  f"be used now: {reason}")
+    elif args.cmd == "choices":
+        choices = read_lane_choices()
+        for name in sorted(config["rules"]):
+            chosen = choices.get(name)
+            plan = plan_route(config, role=name, lane_choice=chosen)
+            first = plan["chain"][0] if plan["chain"] else "(none allowed)"
+            print(f"{name}: chosen={chosen or '(none)'} first-tried={first}")
+    elif args.cmd == "unchoose":
+        if args.role not in config["rules"]:
+            print(f"unknown role {args.role!r}; known roles are "
+                  f"{sorted(config['rules'])}", file=sys.stderr)
+            return 2
+        choices = read_lane_choices()
+        had = choices.pop(args.role, None) is not None
+        if had:
+            write_lane_choices(choices)
+        print(f"ok: removed the choice for role {args.role!r}" if had else
+              f"no choice was stored for role {args.role!r}")
     elif args.cmd == "plan":
         spent_usd, spent_tokens = 0.0, 0
         if args.log:

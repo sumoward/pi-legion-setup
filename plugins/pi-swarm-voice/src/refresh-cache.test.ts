@@ -78,7 +78,7 @@ test("dispatch retries always execute live before and after captures around the 
     expect(before).toBeGreaterThan(0);
     expect(send).toBeGreaterThan(before);
     expect(after).toBeGreaterThan(send);
-    expect(script.match(/tmux capture-pane/g)).toHaveLength(2);
+    expect(script.match(/="\$\(pane_capture 60\)"/g)).toHaveLength(2);
     const stdout = `SENT_OK:%42\nHASH_BEFORE:a\nHASH_AFTER:b\n${++receipts}\n`;
     return { ok: true, code: 0, stdout, stderr: "", timedOut: false };
   });

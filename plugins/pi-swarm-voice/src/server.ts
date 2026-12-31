@@ -13,18 +13,41 @@ import * as crypto from "node:crypto";
 import { RefreshCache } from "./refresh-cache.ts";
 import { parseVoiceCommand } from "./voice.ts";
 import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
+import {
+  type PaneBackend,
+  type BasaltStatus,
+  type WhisperPolicy,
+  DEFAULT_BASALT_URL,
+  DEFAULT_HERDR_WORKSPACE,
+  fetchBasaltStatus,
+  computeWhisperPolicy,
+  bashHerdrHelpers,
+  bashPaneTargetHelpers,
+  attachWallCommand,
+  manualSendCommand,
+  bashRefuseWhileHerdrLive,
+} from "./backend.ts";
 export { parseVoiceCommand, postAudioToTranscription } from "./voice.ts";
+export {
+  type PaneBackend,
+  type BasaltStatus,
+  type WhisperPolicy,
+  fetchBasaltStatus,
+  computeWhisperPolicy,
+} from "./backend.ts";
 
 const APP_URI = "ui://pi-swarm-voice/app.html";
 const RESOURCE_MIME = "text/html;profile=mcp-app";
 
-export type TargetRole = "lead" | "worker1" | "worker2" | "shell" | "ops";
+export type TargetRole = "lead" | "worker1" | "worker2" | "worker3" | "shell" | "ops";
 export type ConnectionMode = "local-wsl" | "ssh-tailscale";
 export type DispatchStatus = "queued" | "sent" | "confirmed" | "sent_unconfirmed" | "failed";
 export type PaneActivityStatus = "busy" | "idle" | "error" | "offline" | "unknown";
 
 export interface ConnectionSettings {
   mode: ConnectionMode;
+  backend?: PaneBackend;
+  herdrWorkspace?: string;
   wslDistro: string;
   wslUser: string;
   sshHost: string;
@@ -32,7 +55,9 @@ export interface ConnectionSettings {
   autoRefreshSec: number;
   defaultRepo: string;
   budgetCapUsd: number;
+  basaltUrl?: string;
   ollamaUrl: string;
+  whisperEnabled?: boolean;
   freeMode: boolean;
   speakReplies: boolean;
 }
@@ -161,6 +186,13 @@ export const MODEL_OPTIONS: ModelOption[] = [
     vramHint: "Uses active pane setting",
   },
   {
+    id: "basalt/qwen4",
+    label: "Basalt Qwen4-35B-A3B STQ (Default Local — Legion)",
+    tier: "local-fast",
+    costHint: "$0 local — default swarm model (Whisper OFF while serving)",
+    vramHint: "Fits 12 GB RTX 5070 VRAM (4 Basalt slots: lead + worker1..3)",
+  },
+  {
     id: "fallback/builder",
     label: "Fallback Chain: Kimi K3.1 Pro -> Qwen 27B -> Qwen 9B",
     tier: "chain",
@@ -190,28 +222,33 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     id: "fallback/free",
-    label: "Free Local Chain: Qwen 27B -> Qwen 9B",
+    label: "Free Local Chain: Basalt Qwen4 -> Qwen 27B -> Qwen 9B",
     tier: "chain",
     costHint: "$0 — never spends cloud tokens",
-    vramHint: "100% local Windows Ollama",
+    vramHint: "100% local (Basalt / Ollama)",
   },
 ];
 
 const ROLE_META: Record<TargetRole, { label: string; roleHint: string; defaultModel: string }> = {
   lead: {
     label: "lead",
-    roleHint: "Plan, delegate & review (write/edit disabled in Swarm Task Mode)",
-    defaultModel: "fallback/builder",
+    roleHint: "Plan, delegate & review (Herdr lead pane · Basalt Qwen4 default)",
+    defaultModel: "basalt/qwen4",
   },
   worker1: {
     label: "worker1",
-    roleHint: "Primary builder / executor (worktree wt1)",
-    defaultModel: "ollama/qwen3.5:9b",
+    roleHint: "Primary builder / executor (worktree wt1 · Basalt Qwen4)",
+    defaultModel: "basalt/qwen4",
   },
   worker2: {
     label: "worker2",
-    roleHint: "Reviewer & docs (worktree wt2; fallback/builder in hybrid, qwen3.5:9b in free)",
-    defaultModel: "fallback/builder",
+    roleHint: "Reviewer & docs (worktree wt2 · Basalt Qwen4)",
+    defaultModel: "basalt/qwen4",
+  },
+  worker3: {
+    label: "worker3",
+    roleHint: "Parallel builder / tester (worktree worker3 · Basalt slot 4)",
+    defaultModel: "basalt/qwen4",
   },
   shell: {
     label: "shell",
@@ -225,7 +262,7 @@ const ROLE_META: Record<TargetRole, { label: string; roleHint: string; defaultMo
   },
 };
 
-const ALL_ROLES: TargetRole[] = ["lead", "worker1", "worker2", "shell", "ops"];
+const ALL_ROLES: TargetRole[] = ["lead", "worker1", "worker2", "worker3", "shell", "ops"];
 
 function parseArgs(): { dataDir: string; htmlPath: string } {
   let dataDir = path.join(os.homedir(), ".gemini", "config", "plugins", "pi-swarm-voice", "data");
@@ -251,9 +288,11 @@ const { dataDir, htmlPath } = parseArgs();
 const stateFile = path.join(dataDir, "state.json");
 const snapshotCache = new RefreshCache<Awaited<ReturnType<typeof buildFullSnapshot>>>();
 
-function defaultSettings(): ConnectionSettings {
+export function defaultSettings(): ConnectionSettings {
   return {
     mode: "local-wsl",
+    backend: "herdr",
+    herdrWorkspace: DEFAULT_HERDR_WORKSPACE,
     wslDistro: "Ubuntu",
     wslUser: "sumow",
     sshHost: "gaming",
@@ -261,7 +300,9 @@ function defaultSettings(): ConnectionSettings {
     autoRefreshSec: 60,
     defaultRepo: "~/code",
     budgetCapUsd: 0.5,
+    basaltUrl: DEFAULT_BASALT_URL,
     ollamaUrl: "http://localhost:11434",
+    whisperEnabled: false,
     freeMode: false,
     speakReplies: true,
   };
@@ -355,21 +396,12 @@ function buildManualFallbacks(
   settings: ConnectionSettings,
   target: TargetRole,
   task: string,
-  model: string
+  model: string,
+  backend: PaneBackend = settings.backend || "herdr",
+  paneId = "",
 ): { fallbackTmux: string; fallbackPowershell: string } {
-  const session = settings.tmuxSession || "pi";
   const distro = settings.wslDistro || "Ubuntu";
-  const cmds: string[] = [];
-  if (model && model !== "keep" && target !== "shell") {
-    cmds.push(
-      `tmux send-keys -t "${session}:wall" -l ${bashSingleQuote(`/model ${model}`)} && tmux send-keys -t "${session}:wall" Enter`
-    );
-  }
-  const sendLine = `~/pi-swarm.sh send ${target} ${bashSingleQuote(task)}`;
-  const rawTmux =
-    model && model !== "keep" && target !== "shell"
-      ? `~/pi-swarm.sh send ${target} ${bashSingleQuote(`/model ${model}`)} && sleep 0.4 && ${sendLine}`
-      : sendLine;
+  const rawTmux = manualSendCommand(backend, target, task, model, paneId);
 
   const psCmd =
     settings.mode === "ssh-tailscale"
@@ -385,14 +417,16 @@ function buildManualFallbacks(
 function buildWindowsTerminalCommand(settings: ConnectionSettings, layout: "wall" | "tabs"): string {
   const distro = settings.wslDistro || "Ubuntu";
   const session = settings.tmuxSession || "pi";
+  const attach = (tmuxTarget: string) =>
+    attachWallCommand(settings.backend || "herdr", settings.herdrWorkspace || DEFAULT_HERDR_WORKSPACE, tmuxTarget);
 
   if (layout === "wall") {
-    return `wt.exe --title "Pi Swarm Wall" wsl.exe -d ${distro} -- bash -lc "tmux attach-session -t ${session} || ~/pi-swarm.sh start"`;
+    return `wt.exe --title "Pi Swarm Wall" wsl.exe -d ${distro} -- bash -lc "${attach(session)}"`;
   }
 
   // Multi-tab Windows Terminal: wall + ops + dedicated role peek/shell tab
   const parts = [
-    `wt.exe --title "Pi Swarm: Wall" wsl.exe -d ${distro} -- bash -lc "tmux attach-session -t ${session}:wall || ~/pi-swarm.sh start"`,
+    `wt.exe --title "Pi Swarm: Wall" wsl.exe -d ${distro} -- bash -lc "${attach(`${session}:wall`)}"`,
     `new-tab --title "Pi Swarm: Ops" wsl.exe -d ${distro} -- bash -lc "tmux attach-session -t ${session}:ops || ~/pi-swarm.sh status; exec bash -l"`,
     `new-tab --title "Pi Swarm: Shell" wsl.exe -d ${distro} -- bash -lc "cd ~/code 2>/dev/null; git status -sb 2>/dev/null; exec bash -l"`,
   ];
@@ -612,6 +646,17 @@ resolve_role_pane() {
 `;
 }
 
+/** Settings and functions every pane script needs. */
+function bashPaneScriptHeader(settings: ConnectionSettings): string {
+  return `
+SESSION=${bashSingleQuote(settings.tmuxSession || "pi")}
+PREFERRED_BACKEND=${bashSingleQuote(settings.backend || "herdr")}
+HERDR_WS=${bashSingleQuote(settings.herdrWorkspace || DEFAULT_HERDR_WORKSPACE)}
+${bashHerdrHelpers()}
+${bashResolveRolePaneFunc()}
+${bashPaneTargetHelpers()}`;
+}
+
 // Per-pane change & busy duration tracker (in-memory for current server process)
 const paneChangeTracker = new Map<
   TargetRole,
@@ -814,6 +859,7 @@ export async function captureSwarmFromRemote(
 ): Promise<{
   connected: boolean;
   sessionRunning: boolean;
+  activeBackend: "herdr" | "tmux" | "offline";
   connectionError: string;
   panes: PaneSnapshot[];
   tasks: SwarmTaskState[];
@@ -825,36 +871,66 @@ export async function captureSwarmFromRemote(
 }> {
   const capturedAt = new Date().toISOString();
   const session = settings.tmuxSession || "pi";
+  const preferredBackend = settings.backend || "herdr";
+  const herdrWorkspace = settings.herdrWorkspace || DEFAULT_HERDR_WORKSPACE;
 
-  // Single fast bash script that gathers tmux panes (both `pi:wall` titled panes and `pi:<role>` windows),
-  // captures last 200 lines of each role pane, reads .swarm/*.json + ACTIVE pointer, and lists git worktrees.
+  // Single fast bash script: Herdr-first discovery & capture with automatic tmux fallback.
   const delim = "__PISWARM_DELIM_9F3A__";
   const script = `
 set -u
 SESSION=${bashSingleQuote(session)}
 DELIM=${bashSingleQuote(delim)}
+PREFERRED_BACKEND=${bashSingleQuote(preferredBackend)}
+HERDR_WS=${bashSingleQuote(herdrWorkspace)}
+${bashHerdrHelpers()}
 ${bashResolveRolePaneFunc()}
 
-if ! command -v tmux >/dev/null 2>&1; then
-  echo "ERR:tmux not installed in WSL"
-  exit 0
+USED_HERDR=0
+if [ "$PREFERRED_BACKEND" != "tmux" ]; then
+  HBIN="$(find_herdr_bin || true)"
+  if [ -n "$HBIN" ]; then
+    HERDR_META="$(herdr_list_workspace_panes "$HBIN" "$HERDR_WS" 2>/dev/null || true)"
+    if [ -n "$HERDR_META" ]; then
+      USED_HERDR=1
+      echo "BACKEND_USED:herdr"
+      echo "SESSION_RUNNING:1"
+      printf '%s\n' "$HERDR_META"
+      for role in lead worker1 worker2 worker3 shell ops; do
+        pane_id="$(printf '%s\n' "$HERDR_META" | awk -F'|' -v r="$role" 'tolower($4) == tolower(r) {print $2; exit}')"
+        if [ -n "$pane_id" ]; then
+          echo "$DELIM:PANE_START:$role:$pane_id"
+          ${includePaneContent ? 'herdr_read_pane "$HBIN" "$pane_id" 2>/dev/null || true' : ":"}
+          echo "$DELIM:PANE_END:$role"
+        fi
+      done
+    fi
+  fi
 fi
 
-if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-  echo "SESSION_RUNNING:0"
-else
-  echo "SESSION_RUNNING:1"
-  # List all panes across all windows in the session
-  tmux list-panes -s -t "$SESSION" -F "PANE_META|#{pane_id}|#{window_name}|#{pane_title}|#{pane_current_command}|#{pane_current_path}|#{pane_active}|#{@pi_role}" 2>/dev/null || true
+if [ "$USED_HERDR" -eq 0 ]; then
+  if ! command -v tmux >/dev/null 2>&1; then
+    echo "ERR:Neither Herdr workspace '$HERDR_WS' nor tmux is available in WSL"
+    exit 0
+  fi
 
-  for role in lead worker1 worker2 shell ops; do
-    pane_id="$(resolve_role_pane "$SESSION" "$role" || true)"
-    if [ -n "$pane_id" ]; then
-      echo "$DELIM:PANE_START:$role:$pane_id"
-      ${includePaneContent ? 'tmux capture-pane -t "$pane_id" -p -S -200 2>/dev/null || true' : ":"}
-      echo "$DELIM:PANE_END:$role"
-    fi
-  done
+  if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+    echo "BACKEND_USED:offline"
+    echo "SESSION_RUNNING:0"
+  else
+    echo "BACKEND_USED:tmux"
+    echo "SESSION_RUNNING:1"
+    # List all panes across all windows in the session
+    tmux list-panes -s -t "$SESSION" -F "PANE_META|#{pane_id}|#{window_name}|#{pane_title}|#{pane_current_command}|#{pane_current_path}|#{pane_active}|#{@pi_role}" 2>/dev/null || true
+
+    for role in lead worker1 worker2 worker3 shell ops; do
+      pane_id="$(resolve_role_pane "$SESSION" "$role" || true)"
+      if [ -n "$pane_id" ]; then
+        echo "$DELIM:PANE_START:$role:$pane_id"
+        ${includePaneContent ? 'tmux capture-pane -t "$pane_id" -p -S -200 2>/dev/null || true' : ":"}
+        echo "$DELIM:PANE_END:$role"
+      fi
+    done
+  fi
 fi
 
 echo "$DELIM:ACTIVE_TASK_START"
@@ -921,6 +997,7 @@ echo "$DELIM:WORKTREES_END"
     return {
       connected: false,
       sessionRunning: false,
+      activeBackend: "offline",
       connectionError: errText,
       panes: emptyPanes(),
       tasks: [],
@@ -937,6 +1014,7 @@ echo "$DELIM:WORKTREES_END"
     return {
       connected: true,
       sessionRunning: false,
+      activeBackend: "offline",
       connectionError: out.slice(4).trim(),
       panes: emptyPanes(),
       tasks: [],
@@ -949,6 +1027,13 @@ echo "$DELIM:WORKTREES_END"
   }
 
   const sessionRunning = out.includes("SESSION_RUNNING:1");
+  const activeBackend: "herdr" | "tmux" | "offline" = out.includes("BACKEND_USED:herdr")
+    ? "herdr"
+    : out.includes("BACKEND_USED:tmux")
+    ? "tmux"
+    : sessionRunning
+    ? "tmux"
+    : "offline";
   const metaMap = new Map<
     string,
     { paneId: string; windowName: string; title: string; cmd: string; cwd: string; active: boolean }
@@ -1181,6 +1266,7 @@ echo "$DELIM:WORKTREES_END"
   return {
     connected: true,
     sessionRunning,
+    activeBackend,
     connectionError: "",
     panes,
     tasks,
@@ -1196,10 +1282,12 @@ async function buildFullSnapshot(
   extra?: Record<string, unknown>,
   { includePaneContent = true, state = loadState() } = {},
 ) {
-  const [remote, ollama] = await Promise.all([
+  const [remote, basalt, ollama] = await Promise.all([
     captureSwarmFromRemote(state.settings, { includePaneContent }),
+    fetchBasaltStatus(state.settings.basaltUrl || DEFAULT_BASALT_URL),
     fetchOllamaStatus(state.settings.ollamaUrl),
   ]);
+  const whisperPolicy = computeWhisperPolicy(basalt, state.settings.whisperEnabled);
 
   const visibleModels = state.settings.freeMode
     ? MODEL_OPTIONS.filter((m) => m.tier !== "cloud" && m.id !== "fallback/builder")
@@ -1208,14 +1296,17 @@ async function buildFullSnapshot(
   return {
     capturedAt: remote.capturedAt,
     snapshotNote: includePaneContent
-      ? "Point-in-time tmux pane snapshots (not a live terminal stream)."
+      ? `Point-in-time ${remote.activeBackend === "herdr" ? "Herdr" : "tmux"} pane snapshots (not a live terminal stream).`
       : "Metadata only; use Refresh Wall for pane output.",
     includePaneContent,
     settings: state.settings,
     connected: remote.connected,
     sessionRunning: remote.sessionRunning,
+    activeBackend: remote.activeBackend,
     connectionError: remote.connectionError,
     moonshotKeyConfigured: hasMoonshotKey(),
+    basalt,
+    whisperPolicy,
     ollama,
     panes: remote.panes,
     tasks: remote.tasks,
@@ -1240,45 +1331,62 @@ function refreshSnapshot(includePaneContent = true) {
 export async function dispatchWithReceipt(
   settings: ConnectionSettings, target: TargetRole, task: string, model: string, run = runRemoteBash,
 ) {
-  const session = settings.tmuxSession || "pi";
-  const needsModelSwitch = model !== "keep" && target !== "shell";
+  const needsModelSwitch = model !== "keep" && target !== "shell" && target !== "ops";
   const verifyDelim = "__VERIFY_PANE_7E2C__";
   const dispatchScript = `
 set -euo pipefail
-SESSION=${bashSingleQuote(session)}
 ROLE=${bashSingleQuote(target)}
 TASK=${bashSingleQuote(task)}
 MODEL=${bashSingleQuote(model)}
-${bashResolveRolePaneFunc()}
+${bashPaneScriptHeader(settings)}
 
-if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-  echo "ERR_NO_SESSION:tmux session '$SESSION' is not running"
-  exit 10
-fi
-
-PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
-
-if [ -z "$PANE_ID" ]; then
-  echo "ERR_NO_PANE:Role pane '$ROLE' not found in tmux session '$SESSION'"
+if ! resolve_target "$ROLE"; then
+  echo "ERR_NO_PANE:Role pane '$ROLE' not found in Herdr '$HERDR_WS' or tmux session '$SESSION'"
   exit 11
 fi
 
-BEFORE_HASH="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null | sha256sum | awk '{print $1}')"
+IS_AGENT=1
+if [ "$ROLE" = "shell" ] || [ "$ROLE" = "ops" ]; then IS_AGENT=0; fi
+
+if [ "$BACKEND" = herdr ] && [ "$IS_AGENT" = 1 ] && ! "$HBIN" agent get "$PANE_ID" >/dev/null 2>&1; then
+  echo "ERR_NO_AGENT:Herdr pane '$ROLE' ($PANE_ID) has no running agent. Start Pi there and try again. Nothing was sent."
+  exit 12
+fi
 
 ${
   needsModelSwitch
-    ? `tmux send-keys -t "$PANE_ID" -l "/model $MODEL"
-tmux send-keys -t "$PANE_ID" Enter
-sleep 0.35`
+    ? `# /model takes the rest of its message as the model name, so it must be sent on its own.
+if [ "$BACKEND" = herdr ]; then
+  "$HBIN" agent prompt "$PANE_ID" "/model $MODEL" >/dev/null
+  if ! herdr_wait_for_model "$MODEL"; then
+    echo "ERR_MODEL:Could not confirm that '$ROLE' switched to $MODEL. The task was not sent. Check the pane for an open model picker."
+    exit 13
+  fi
+else
+  tmux send-keys -t "$PANE_ID" -l "/model $MODEL"
+  tmux send-keys -t "$PANE_ID" Enter
+  sleep 0.35
+fi`
     : ""
 }
 
-tmux send-keys -t "$PANE_ID" -l "$TASK"
-tmux send-keys -t "$PANE_ID" Enter
+# $(...) drops trailing newlines, so both captures must be hashed from a variable.
+BEFORE_CONTENT="$(pane_capture 60)"
+BEFORE_HASH="$(printf '%s' "$BEFORE_CONTENT" | sha256sum | awk '{print $1}')"
+
+if [ "$BACKEND" = tmux ]; then
+  tmux send-keys -t "$PANE_ID" -l "$TASK"
+  tmux send-keys -t "$PANE_ID" Enter
+elif [ "$IS_AGENT" = 1 ]; then
+  "$HBIN" agent prompt "$PANE_ID" "$TASK" >/dev/null
+else
+  "$HBIN" pane run "$PANE_ID" "$TASK" >/dev/null
+fi
+echo "BACKEND_USED:$BACKEND"
 echo "SENT_OK:$PANE_ID"
 
 sleep 0.6
-AFTER_CONTENT="$(tmux capture-pane -t "$PANE_ID" -p -S -60 2>/dev/null)" || exit 0
+AFTER_CONTENT="$(pane_capture 60)" || exit 0
 AFTER_HASH="$(printf '%s' "$AFTER_CONTENT" | sha256sum | awk '{print $1}')"
 echo "HASH_BEFORE:$BEFORE_HASH"
 echo "HASH_AFTER:$AFTER_HASH"
@@ -1287,6 +1395,74 @@ printf '%s\n' "$AFTER_CONTENT" | tail -n 25
 `;
   const res = await snapshotCache.mutate(() => run(settings, dispatchScript, 12000));
   return { res, verifyDelim };
+}
+
+const LIVE_DELIM = "__LIVE_CAPTURE_4B9D__";
+
+export function interruptScript(settings: ConnectionSettings, target: TargetRole): string {
+  return `
+set -euo pipefail
+ROLE=${bashSingleQuote(target)}
+${bashPaneScriptHeader(settings)}
+resolve_target "$ROLE" || { echo "Pane $ROLE not found" >&2; exit 1; }
+pane_key C-c
+echo "Sent Ctrl-C to $ROLE ($BACKEND $PANE_ID)"
+`;
+}
+
+const livePaneOutput = (lines: number) => `
+echo "META:$(pane_meta || true)"
+echo "${LIVE_DELIM}"
+pane_capture ${lines} || true
+`;
+
+export function pollPaneScript(settings: ConnectionSettings, target: TargetRole, lines: number): string {
+  return `
+set -u
+ROLE=${bashSingleQuote(target)}
+${bashPaneScriptHeader(settings)}
+resolve_target "$ROLE" || { echo "ERR:Pane '$ROLE' not found in Herdr '$HERDR_WS' or tmux session '$SESSION'"; exit 0; }
+${livePaneOutput(lines)}`;
+}
+
+export function liveKeysScript(
+  settings: ConnectionSettings, target: TargetRole, lines: number,
+  { text = "", pressEnter = true, specialKey = "" },
+): string {
+  const typed = specialKey === "y_enter" ? "y" : specialKey === "n_enter" ? "n" : specialKey ? "" : text;
+  const key = specialKey && !typed ? specialKey : typed && !specialKey && !pressEnter ? "" : "Enter";
+  return `
+set -euo pipefail
+ROLE=${bashSingleQuote(target)}
+${bashPaneScriptHeader(settings)}
+resolve_target "$ROLE" || { echo "ERR:Pane '$ROLE' not found"; exit 1; }
+${typed ? `pane_text ${bashSingleQuote(typed)}` : ""}
+${key ? `pane_key ${bashSingleQuote(key)}` : ""}
+sleep 0.18
+${livePaneOutput(lines)}`;
+}
+
+/** A send is confirmed only if the pane changed; old text still on screen proves nothing. */
+export function classifyReceipt(
+  stdout: string, verifyDelim: string, target: TargetRole, task: string,
+): { status: DispatchStatus; detail: string } {
+  const before = stdout.match(/^HASH_BEFORE:([a-f0-9]+)$/m)?.[1];
+  const after = stdout.match(/^HASH_AFTER:([a-f0-9]+)$/m)?.[1];
+  if (!before || !after || before === after) {
+    return {
+      status: "sent_unconfirmed",
+      detail: "The send succeeded, but the pane did not visibly change within 600ms. Refresh terminal wall to verify.",
+    };
+  }
+  const verifyIdx = stdout.indexOf(verifyDelim);
+  const tail = verifyIdx === -1 ? "" : stripAnsi(stdout.slice(verifyIdx + verifyDelim.length)).toLowerCase();
+  const snippet = task.slice(0, 24).toLowerCase();
+  return {
+    status: "confirmed",
+    detail: snippet && tail.includes(snippet)
+      ? `Verified in ${target} pane capture (${new Date().toLocaleTimeString()}).`
+      : `Pane output changed after sending to ${target} (${new Date().toLocaleTimeString()}).`,
+  };
 }
 
 function summarizeSnapshotText(snap: Awaited<ReturnType<typeof buildFullSnapshot>>): string {
@@ -1335,7 +1511,7 @@ function summarizeSnapshotText(snap: Awaited<ReturnType<typeof buildFullSnapshot
 const server = new Server(
   {
     name: "pi-swarm-voice",
-    version: "1.0.0",
+    version: "2.0.0",
   },
   {
     capabilities: {
@@ -1562,7 +1738,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           autoRefreshSec: { type: "number" },
           defaultRepo: { type: "string" },
           budgetCapUsd: { type: "number" },
+          backend: { type: "string", enum: ["herdr", "tmux"] },
+          herdrWorkspace: { type: "string" },
+          basaltUrl: { type: "string" },
           ollamaUrl: { type: "string" },
+          whisperEnabled: { type: "boolean" },
           freeMode: { type: "boolean", description: "Server-enforced local Qwen only mode (blocks Kimi/cloud)." },
           speakReplies: { type: "boolean", description: "Speak short voice confirmation when status/dispatch is confirmed." },
         },
@@ -1681,6 +1861,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       explicitTarget === "lead" ||
       explicitTarget === "worker1" ||
       explicitTarget === "worker2" ||
+      explicitTarget === "worker3" ||
       explicitTarget === "shell"
     ) {
       const parsed = parseNaturalDispatch(rawInput, explicitTarget);
@@ -1727,6 +1908,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     const { res, verifyDelim } = await dispatchWithReceipt(state.settings, target, task, model);
     entry.updatedAt = new Date().toISOString();
+    const used = res.stdout.match(/^BACKEND_USED:(herdr|tmux)\nSENT_OK:(\S+)$/m);
+    if (used) {
+      Object.assign(entry, buildManualFallbacks(state.settings, target, task, model, used[1] as PaneBackend, used[2]));
+    }
 
     if (!res.ok) {
       entry.status = "failed";
@@ -1734,25 +1919,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         ? `Timed out waiting for ${state.settings.mode === "ssh-tailscale" ? "SSH/Tailscale" : "WSL2"} dispatch.`
         : (res.stderr || res.stdout || `Exit code ${res.code}`).trim();
     } else if (res.stdout.includes("SENT_OK:")) {
-      const verifyIdx = res.stdout.indexOf(verifyDelim);
-      const afterTail = verifyIdx !== -1 ? stripAnsi(res.stdout.slice(verifyIdx + verifyDelim.length)).trim() : "";
-      const hashBeforeMatch = res.stdout.match(/HASH_BEFORE:([a-f0-9]+)/);
-      const hashAfterMatch = res.stdout.match(/HASH_AFTER:([a-f0-9]+)/);
-      const paneChanged =
-        Boolean(hashBeforeMatch && hashAfterMatch && hashBeforeMatch[1] !== hashAfterMatch[1]);
-      const snippet = task.slice(0, Math.min(24, task.length)).toLowerCase();
-      const sawTextInPane = snippet.length > 0 && afterTail.toLowerCase().includes(snippet);
-
-      if (sawTextInPane || paneChanged) {
-        entry.status = "confirmed";
-        entry.confirmedDetail = sawTextInPane
-          ? `Verified in ${target} pane capture (${new Date().toLocaleTimeString()}).`
-          : `Pane output changed after send-keys to ${target} (${new Date().toLocaleTimeString()}).`;
-      } else {
-        entry.status = "sent_unconfirmed";
-        entry.confirmedDetail =
-          "send-keys succeeded, but pane snapshot did not visibly change within 600ms. Refresh terminal wall to verify.";
-      }
+      const receipt = classifyReceipt(res.stdout, verifyDelim, target, task);
+      entry.status = receipt.status;
+      entry.confirmedDetail = receipt.detail;
     } else {
       entry.status = "failed";
       entry.error = (res.stdout || res.stderr || "Unexpected dispatch response").trim();
@@ -1847,15 +2016,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const target = cleanStr(args.target) as TargetRole;
     const state = loadState();
     const session = state.settings.tmuxSession || "pi";
+    const tmuxOnly = (what: string) => bashPaneScriptHeader(state.settings) + bashRefuseWhileHerdrLive(what);
 
     let script = "";
     let label = action;
     if (action === "start_swarm") {
       const repo = state.settings.defaultRepo || "~/code";
-      script = `~/pi-swarm.sh start ${bashSingleQuote(repo)}`;
+      script = `${tmuxOnly("Start Swarm")}
+~/pi-swarm.sh start ${bashSingleQuote(repo)}`;
       label = "Started Pi Swarm session";
     } else if (action === "kill_swarm") {
-      script = `~/pi-swarm.sh kill-all`;
+      script = `${tmuxOnly("Stop Swarm")}
+~/pi-swarm.sh kill-all`;
       label = "Stopped Pi Swarm session";
     } else if (action === "interrupt_pane") {
       if (!ALL_ROLES.includes(target)) {
@@ -1864,18 +2036,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           content: [{ type: "text", text: "Error: valid target role required for interrupt_pane." }],
         };
       }
-      script = `
-SESSION=${bashSingleQuote(session)}
-ROLE=${bashSingleQuote(target)}
-${bashResolveRolePaneFunc()}
-PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
-if [ -z "$PANE_ID" ]; then
-  echo "Pane $ROLE not found" >&2
-  exit 1
-fi
-tmux send-keys -t "$PANE_ID" C-c
-echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
-`;
+      script = interruptScript(state.settings, target);
       label = `Sent Ctrl-C to ${target}`;
     } else if (action === "new_project") {
       const scope = cleanStr(args.scope) === "lead" ? "lead" : "all";
@@ -1884,7 +2045,8 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
       const defaultRepo = state.settings.defaultRepo || "~/code";
       const targetDirExpr = projSlug ? `~/code/${projSlug}` : defaultRepo;
       const projectLabel = projSlug || "fresh";
-      script = `PI_TMUX_SESSION=${bashSingleQuote(session)} ~/pi-swarm.sh reset-wall ${bashSingleQuote(targetDirExpr)} ${bashSingleQuote(projectLabel)} ${bashSingleQuote(scope)}`;
+      script = `${tmuxOnly("New Project")}
+PI_TMUX_SESSION=${bashSingleQuote(session)} ~/pi-swarm.sh reset-wall ${bashSingleQuote(targetDirExpr)} ${bashSingleQuote(projectLabel)} ${bashSingleQuote(scope)}`;
       label =
         scope === "lead"
           ? `Wiped Lead context to 0% (${projSlug ? `~/code/${projSlug}` : defaultRepo})`
@@ -1929,6 +2091,8 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
     const state = loadState();
     const distro = state.settings.wslDistro || "Ubuntu";
     const session = state.settings.tmuxSession || "pi";
+    const attach = (tmuxTarget: string) =>
+      attachWallCommand(state.settings.backend || "herdr", state.settings.herdrWorkspace || DEFAULT_HERDR_WORKSPACE, tmuxTarget);
     const psCommand = buildWindowsTerminalCommand(state.settings, layout);
 
     let launched = false;
@@ -1945,7 +2109,7 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
               "--",
               "bash",
               "-lc",
-              `tmux attach-session -t ${session} || ~/pi-swarm.sh start`,
+              attach(session),
             ]
           : [
               "--title",
@@ -1956,7 +2120,7 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
               "--",
               "bash",
               "-lc",
-              `tmux attach-session -t ${session}:wall || ~/pi-swarm.sh start`,
+              attach(`${session}:wall`),
               ";",
               "new-tab",
               "--title",
@@ -2025,7 +2189,13 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
     if (typeof args.budgetCapUsd === "number" && Number.isFinite(args.budgetCapUsd)) {
       s.budgetCapUsd = Math.max(0, Math.round(args.budgetCapUsd * 100) / 100);
     }
+    if (args.backend === "herdr" || args.backend === "tmux") s.backend = args.backend;
+    if (typeof args.herdrWorkspace === "string" && args.herdrWorkspace.trim()) {
+      s.herdrWorkspace = args.herdrWorkspace.trim();
+    }
+    if (typeof args.basaltUrl === "string" && args.basaltUrl.trim()) s.basaltUrl = args.basaltUrl.trim();
     if (typeof args.ollamaUrl === "string" && args.ollamaUrl.trim()) s.ollamaUrl = args.ollamaUrl.trim();
+    if (typeof args.whisperEnabled === "boolean") s.whisperEnabled = args.whisperEnabled;
     if (typeof args.freeMode === "boolean") s.freeMode = args.freeMode;
     if (typeof args.speakReplies === "boolean") s.speakReplies = args.speakReplies;
 
@@ -2056,28 +2226,9 @@ echo "Sent Ctrl-C to $ROLE ($PANE_ID)"
     }
     const lines = Math.max(40, Math.min(500, Number(args.lines) || 200));
     const state = loadState();
-    const session = state.settings.tmuxSession || "pi";
     const t0 = Date.now();
-    const delim = "__LIVE_CAPTURE_4B9D__";
-    const script = `
-set -u
-SESSION=${bashSingleQuote(session)}
-ROLE=${bashSingleQuote(target)}
-${bashResolveRolePaneFunc()}
-if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-  echo "ERR:Session '$SESSION' is not running"
-  exit 0
-fi
-PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
-if [ -z "$PANE_ID" ]; then
-  echo "ERR:Pane '$ROLE' not found"
-  exit 0
-fi
-META="$(tmux display-message -p -t "$PANE_ID" "#{pane_id}|#{window_name}|#{pane_current_command}|#{pane_current_path}|#{pane_active}" 2>/dev/null || true)"
-echo "META:$META"
-echo "${delim}"
-tmux capture-pane -t "$PANE_ID" -p -S -${lines} 2>/dev/null || true
-`;
+    const delim = LIVE_DELIM;
+    const script = pollPaneScript(state.settings, target, lines);
     const res = await runRemoteBash(state.settings, script, 5000);
     const latencyMs = Date.now() - t0;
     const capturedAt = new Date().toISOString();
@@ -2132,44 +2283,9 @@ tmux capture-pane -t "$PANE_ID" -p -S -${lines} 2>/dev/null || true
     const specialKey = cleanStr(args.specialKey);
     const lines = Math.max(40, Math.min(500, Number(args.lines) || 200));
     const state = loadState();
-    const session = state.settings.tmuxSession || "pi";
     const t0 = Date.now();
-    const delim = "__LIVE_CAPTURE_4B9D__";
-
-    let keyCmds = "";
-    if (specialKey) {
-      if (specialKey === "y_enter") {
-        keyCmds = `tmux send-keys -t "$PANE_ID" -l "y"\ntmux send-keys -t "$PANE_ID" Enter`;
-      } else if (specialKey === "n_enter") {
-        keyCmds = `tmux send-keys -t "$PANE_ID" -l "n"\ntmux send-keys -t "$PANE_ID" Enter`;
-      } else {
-        keyCmds = `tmux send-keys -t "$PANE_ID" ${bashSingleQuote(specialKey)}`;
-      }
-    } else if (text.length > 0) {
-      keyCmds = `tmux send-keys -t "$PANE_ID" -l ${bashSingleQuote(text)}${
-        pressEnter ? `\ntmux send-keys -t "$PANE_ID" Enter` : ""
-      }`;
-    } else {
-      keyCmds = `tmux send-keys -t "$PANE_ID" Enter`;
-    }
-
-    const script = `
-set -euo pipefail
-SESSION=${bashSingleQuote(session)}
-ROLE=${bashSingleQuote(target)}
-${bashResolveRolePaneFunc()}
-PANE_ID="$(resolve_role_pane "$SESSION" "$ROLE" || true)"
-if [ -z "$PANE_ID" ]; then
-  echo "ERR:Pane '$ROLE' not found"
-  exit 1
-fi
-${keyCmds}
-sleep 0.18
-META="$(tmux display-message -p -t "$PANE_ID" "#{pane_id}|#{window_name}|#{pane_current_command}|#{pane_current_path}|#{pane_active}" 2>/dev/null || true)"
-echo "META:$META"
-echo "${delim}"
-tmux capture-pane -t "$PANE_ID" -p -S -${lines} 2>/dev/null || true
-`;
+    const delim = LIVE_DELIM;
+    const script = liveKeysScript(state.settings, target, lines, { text, pressEnter, specialKey });
     const res = await snapshotCache.mutate(() => runRemoteBash(state.settings, script, 6000));
     const latencyMs = Date.now() - t0;
     const capturedAt = new Date().toISOString();

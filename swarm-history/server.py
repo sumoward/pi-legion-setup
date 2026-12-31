@@ -14,13 +14,13 @@ import voice
 ANNOTATION = Path(__file__).with_name('annotation.html')
 
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8><title>Pi Swarm History</title>
-<style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0}header{padding:20px 28px;border-bottom:3px solid #990f3d}
-h1{margin:0}.sub{color:#0d7680}main{display:grid;grid-template-columns:360px 1fr;gap:0;min-height:80vh}
-#sessions{border-right:1px solid #ccc;padding:16px;overflow:auto;max-height:85vh}.sess{padding:10px;border-bottom:1px solid #ddd;cursor:pointer}
-.sess:hover,.sess.on{background:#fff8f0}.agent{color:#990f3d;font-weight:bold}small{color:#666}
-#view{padding:20px 28px;overflow:auto;max-height:85vh}.ev{border-left:3px solid #0d7680;padding:8px 12px;margin:10px 0;background:#fff8f0}
-.ev.thinking{border-color:#990f3d;font-style:italic}.ev.tool_call{border-color:#333}.kind{text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#0d7680}
-pre{white-space:pre-wrap;font-size:12px}button,input,select{font:inherit;padding:6px 10px;margin:2px}</style></head><body>
+<style>:root{color-scheme:dark}body{background:#0b0e13;color:#c7cdd6;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;margin:0}header{padding:20px 28px;border-bottom:3px solid #ff4d5e}
+h1{margin:0}.sub{color:#4db8ff}main{display:grid;grid-template-columns:360px 1fr;gap:0;min-height:80vh}
+#sessions{border-right:1px solid #2f3744;padding:16px;overflow:auto;max-height:85vh}.sess{padding:10px;border-bottom:1px solid #2f3744;cursor:pointer}
+.sess:hover,.sess.on{background:#171c24}.agent{color:#ff4d5e;font-weight:bold}small{color:#8a94a3}
+#view{padding:20px 28px;overflow:auto;max-height:85vh}.ev{border-left:3px solid #4db8ff;padding:8px 12px;margin:10px 0;background:#171c24}
+.ev.thinking{border-color:#ff4d5e;font-style:italic}.ev.tool_call{border-color:#2f3744}.kind{text-transform:uppercase;font-size:11px;letter-spacing:1px;color:#4db8ff}
+pre{white-space:pre-wrap;font-size:12px}button,input,select{font:inherit;padding:6px 10px;margin:2px}button{background:#b3121f;color:#fff}</style></head><body>
 <header><h1>Pi Swarm History</h1><a href=/annotation>Annotate traces</a><div class=sub id=stats>loading…</div>
 <input id=q placeholder="Search events"> <select id=kind><option value="">all kinds</option></select>
 <button onclick=step(-1)>◀ Prev</button><button onclick=step(1)>Next ▶</button>
@@ -50,7 +50,7 @@ function filtered(){return cur.events.filter(e=>(!kind.value||e.kind==kind.value
 function render(scroll){evs=filtered();slider.max=Math.max(0,evs.length-1);idx=Math.min(idx,Math.max(0,evs.length-1));slider.value=idx;
  pos.textContent=evs.length?`${idx+1} / ${evs.length}`:'0';
  view.innerHTML=`<h2>${esc(cur.agent)} — ${esc(cur.cwd)}</h2><small>${esc(cur.started)} → ${esc(cur.ended)} · ${esc(cur.model)}</small>`+
- evs.map((e,i)=>`<div class="ev ${esc(e.kind)}" id=ev${i} style="${i==idx?'outline:2px solid #990f3d':''}"><span class=kind>${esc(e.kind)}</span> <small>${esc(e.ts)}</small><div>${esc(e.summary)}</div>${e.detail?`<details><summary>raw log</summary><pre>${esc(e.detail)}</pre></details>`:''}</div>`).join('');
+ evs.map((e,i)=>`<div class="ev ${esc(e.kind)}" id=ev${i} style="${i==idx?'outline:2px solid #ff4d5e':''}"><span class=kind>${esc(e.kind)}</span> <small>${esc(e.ts)}</small><div>${esc(e.summary)}</div>${e.detail?`<details><summary>raw log</summary><pre>${esc(e.detail)}</pre></details>`:''}</div>`).join('');
  if(scroll)document.getElementById('ev'+idx)?.scrollIntoView({block:'center'})}
 function step(d){idx=Math.max(0,Math.min(evs.length-1,idx+d));render(true)}
 slider.oninput=()=>{idx=+slider.value;render(true)};q.oninput=()=>{idx=0;render(true)};kind.onchange=()=>{idx=0;render(true)};

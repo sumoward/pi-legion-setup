@@ -50,11 +50,73 @@ swarm-history/cli_proxy.py   policy: rules, budgets, terms gate, cost log
 
 This order is a starting judgement, not a measured result. `grok-build` and
 `copilot-free` are off until a person checks their terms and login. The queue
-does not use these rules yet, and nothing reads the `failover` settings until
-jobs route-01 and route-02 land.
+does not send work by these rules yet. It reads the `failover` settings only
+to write down advice; see [Failover settings](#failover-settings).
 
 Blocked lanes are reported with reasons (`plan` prints `skipped`), not
 silently dropped.
+
+## Lane choice
+
+Brian can pick which AI is tried first for a role, without editing the
+routing file:
+
+```
+python3 swarm-history/cli_proxy.py choose claude-direct --role worker
+python3 swarm-history/cli_proxy.py choices
+python3 swarm-history/cli_proxy.py unchoose --role worker
+```
+
+- Choices live in `~/.config/pi-swarm/lane-choice.json` (override with
+  `PI_LANE_CHOICE`), an object of role → lane id, written atomically
+  with mode 600. A missing file changes nothing; a damaged file is
+  ignored with a warning on stderr.
+- `choose` refuses an unknown role or lane (exit 2) and prints whether
+  the lane would be used now, or why not. `choices` prints each role's
+  chosen lane and the lane that would be tried first.
+- The choice only reorders the plan: the chosen lane moves to the
+  front of that role's list (added if the rule does not name it), then
+  every existing check runs unchanged. A choice never enables a
+  disabled lane, never allows paid use, and never sends private work
+  to the cloud. A blocked choice is reported in `skipped` with its
+  reason, and the rest of the list behaves as today.
+
+**This sets the plan only:** the queue still runs jobs on local models
+until a runner for the other AI exists.
+
+## Failover settings
+
+The top-level `failover` block in `config/cli-proxy.json` holds six fields:
+
+| Field | Rule |
+| --- | --- |
+| `mode` | `off`, `advise` or `on`. A missing block means `off`. Any other value is refused. |
+| `defaultPrivacy` | `private` or `public` (the privacy gate default; unchanged). |
+| `moveAfterFailures` | Integer 1–5. |
+| `rateLimitCooldownMinutes` | Integer 1–1440. |
+| `moveOn` | Non-empty list drawn from `verification_failed`, `judge_rejected`, `out_of_credit`, `rate_limited`, `unavailable`. |
+| `finishLane` | A known lane that is `costClass: "local"` and `enabled: true`. |
+
+Validation is strict: an unknown field, an unknown mode or `moveOn`
+reason, an out-of-range number, a disabled lane, or a non-local
+`finishLane` each raise a `ConfigError` naming the field and the bad
+value — a typo never silently switches failover on. Inspect the current
+settings and every rule's chain (off/blocked lanes marked with their
+reason, read-only) with:
+
+```
+python3 swarm-history/cli_proxy.py failover
+```
+
+In mode `advise` or `on`, the queue adds a `failover` record to every failed
+attempt: the lane that would be next (or null), the reason, and `ready`, which
+is true once the job has failed `moveAfterFailures` times. It sends nothing
+anywhere: both modes only write advice today.
+
+`supervisor/failover.py` can mark a lane out of credit or rate limited in
+`~/pi-logs/lane-state.json`, and the advice skips marked lanes. Nothing sets
+these marks automatically yet. If the file is damaged, only local lanes are
+named and the file is left alone for a person to repair.
 
 ## Budgets and cost log
 

@@ -6,6 +6,9 @@ CLIProxyAPI instance (MIT, github.com/router-for-me/CLIProxyAPI) bound
 to 127.0.0.1 only. This module is the policy layer in front of it:
 
 - per-agent / per-task routing rules (ordered lane chains, free first)
+- lane choice (route-04): Brian picks which AI is tried first for a
+  role; the pick only reorders the chain, every check still runs,
+  and ``plan``/``failover`` apply the stored pick
 - budgets/caps (per run and per day, USD and tokens), fail-closed
 - free -> paid fallback, paid only behind explicit ``--allow-paid``
 - cost/token log (JSONL) compatible with the build ledger's fields
@@ -26,6 +29,10 @@ the pinned release's ``config.example.yaml`` before first use
     python3 swarm-history/cli_proxy.py check
     python3 swarm-history/cli_proxy.py lanes
     python3 swarm-history/cli_proxy.py terms
+    python3 swarm-history/cli_proxy.py failover
+    python3 swarm-history/cli_proxy.py choose kimi-api --role worker
+    python3 swarm-history/cli_proxy.py choices
+    python3 swarm-history/cli_proxy.py unchoose --role worker
     python3 swarm-history/cli_proxy.py plan --role worker --task docs
     python3 swarm-history/cli_proxy.py plan --role architect --allow-paid
     python3 swarm-history/cli_proxy.py render-config
@@ -37,6 +44,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -53,9 +61,16 @@ TRANSPORTS = ("proxy", "direct")
 # unverified       - terms not confirmed; blocked until a human checks
 TERMS_STATUSES = ("allowed", "api-key-only", "direct-only", "unverified")
 PRIVACY_LEVELS = ("private", "public")
+FAILOVER_FIELDS = ("mode", "defaultPrivacy", "moveAfterFailures",
+                   "rateLimitCooldownMinutes", "moveOn", "finishLane")
+FAILOVER_MODES = ("off", "advise", "on")
+FAILOVER_MOVE_ON = ("verification_failed", "judge_rejected",
+                    "out_of_credit", "rate_limited", "unavailable")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 KILL_SWITCH_ENV = "PI_SWARM_PROXY_DISABLED"
+LANE_CHOICE_ENV = "PI_LANE_CHOICE"
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "cli-proxy.json"
+DEFAULT_LANE_CHOICE = "~/.config/pi-swarm/lane-choice.json"
 
 
 class ConfigError(ValueError):
@@ -161,13 +176,59 @@ def validate_config(raw):
         if budgets.get(key) is not None and _num(budgets[key]) is None:
             raise ConfigError(f"budgets.{key} must be >= 0 or null")
 
-    failover = dict(raw.get("failover") or {})
+    raw_failover = raw.get("failover") or {}
+    if not isinstance(raw_failover, dict):
+        raise ConfigError("failover must be a JSON object")
+    for key in raw_failover:
+        if key not in FAILOVER_FIELDS:
+            raise ConfigError(
+                f"failover: unknown field {key!r}; allowed fields are "
+                f"{list(FAILOVER_FIELDS)}")
+    failover = dict(raw_failover)
+    mode = failover.get("mode", "off")
+    if mode not in FAILOVER_MODES:
+        raise ConfigError(
+            f"failover.mode must be one of {FAILOVER_MODES}, got {mode!r}")
+    failover["mode"] = mode
     default_privacy = failover.get("defaultPrivacy", "private")
     if default_privacy not in PRIVACY_LEVELS:
         raise ConfigError(
             f"failover.defaultPrivacy must be one of {PRIVACY_LEVELS}, "
             f"got {default_privacy!r}")
     failover["defaultPrivacy"] = default_privacy
+    for field, low, high in (("moveAfterFailures", 1, 5),
+                             ("rateLimitCooldownMinutes", 1, 1440)):
+        if field in failover:
+            value = failover[field]
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or not low <= value <= high:
+                raise ConfigError(
+                    f"failover.{field} must be an integer {low}-{high}, "
+                    f"got {value!r}")
+    if "moveOn" in failover:
+        move_on = failover["moveOn"]
+        if not isinstance(move_on, list) or not move_on:
+            raise ConfigError(
+                f"failover.moveOn must be a non-empty list drawn from "
+                f"{list(FAILOVER_MOVE_ON)}, got {move_on!r}")
+        bad = [r for r in move_on if r not in FAILOVER_MOVE_ON]
+        if bad:
+            raise ConfigError(
+                f"failover.moveOn: unknown reason(s) {bad}; allowed are "
+                f"{list(FAILOVER_MOVE_ON)}")
+    if "finishLane" in failover:
+        lane_id = failover["finishLane"]
+        lane = lanes.get(lane_id)
+        if lane is None:
+            raise ConfigError(
+                f"failover.finishLane: unknown lane {lane_id!r}")
+        if lane["costClass"] != "local":
+            raise ConfigError(
+                f"failover.finishLane {lane_id!r} must be a local lane, "
+                f"got costClass {lane['costClass']!r}")
+        if not lane.get("enabled", True):
+            raise ConfigError(
+                f"failover.finishLane {lane_id!r} is disabled in config")
 
     return {
         "version": raw.get("version", SCHEMA_VERSION),
@@ -233,10 +294,77 @@ def _lane_block_reason(lane, *, allow_paid, allow_included, allow_cloud, privacy
     return None
 
 
+def lane_choice_path():
+    """Where lane choices live; PI_LANE_CHOICE overrides the default."""
+    return Path(os.environ.get(LANE_CHOICE_ENV)
+                or DEFAULT_LANE_CHOICE).expanduser()
+
+
+def read_lane_choices():
+    """role -> lane id. A missing file changes nothing; a damaged file is
+    ignored with a warning on stderr, never fatal."""
+    path = lane_choice_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        print(f"warning: cannot read lane choice {path}: {exc}",
+              file=sys.stderr)
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        print(f"warning: ignoring damaged lane choice file {path}",
+              file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        print(f"warning: ignoring damaged lane choice file {path}",
+              file=sys.stderr)
+        return {}
+    return {str(k): str(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def write_lane_choices(choices):
+    """Atomic (mkstemp + os.replace), mode 600. Returns the path."""
+    path = lane_choice_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name,
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(choices, fh, sort_keys=True, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)  # already gone after a successful replace
+    return path
+
+
+def _rule_candidates(role, task=""):
+    """Rule lookup order: ``role:task`` then ``role`` then ``default``."""
+    return ([f"{role}:{task}"] if task else []) + [role, "default"]
+
+
+def _ordered_lanes(config, lanes, lane_choice):
+    """Move Brian's pick (route-04) to the front of this rule's list,
+    adding it if the rule does not name it; unknown ids are ignored.
+    The checks in plan_route still run, so a choice can never enable
+    a disabled lane, paid use, or cloud use for private work."""
+    ordered = list(lanes)
+    if lane_choice and lane_choice in config["lanes"]:
+        if lane_choice in ordered:
+            ordered.remove(lane_choice)
+        ordered.insert(0, lane_choice)
+    return ordered
+
+
 def plan_route(config, *, role="worker", task="", allow_paid=False,
                allow_included=False, allow_cloud=False, privacy=None,
                proxy_up=True, spent_usd_today=0.0, spent_tokens_today=0,
-               est_input_tokens=0, est_output_tokens=0):
+               est_input_tokens=0, est_output_tokens=0, lane_choice=None):
     """Ordered fallback chain for a role/task, with skip reasons.
 
     Rule lookup: ``role:task`` then ``role`` then ``default``. Lanes
@@ -256,10 +384,13 @@ def plan_route(config, *, role="worker", task="", allow_paid=False,
             f"privacy must be one of {PRIVACY_LEVELS}, got {privacy!r}")
     if os.environ.get(KILL_SWITCH_ENV) == "1" or not config["proxy"]["enabled"]:
         proxy_up = False
-    candidates = ([f"{role}:{task}"] if task else []) + [role, "default"]
-    rule_name = next(n for n in candidates if n in config["rules"])
+    rule_name = next(n for n in _rule_candidates(role, task)
+                     if n in config["rules"])
+    # A blocked choice lands in skipped with its reason below.
+    lanes = _ordered_lanes(config, config["rules"][rule_name]["lanes"],
+                           lane_choice)
     chain, skipped = [], []
-    for lid in config["rules"][rule_name]["lanes"]:
+    for lid in lanes:
         lane = config["lanes"][lid]
         reason = _lane_block_reason(
             lane, allow_paid=allow_paid, allow_included=allow_included,
@@ -437,6 +568,28 @@ def render_cliproxyapi_config(config):
     return "\n".join(lines) + "\n"
 
 
+def failover_report(config):
+    """Read-only failover view: settings + each rule's chain, blocked lanes
+    marked with their reason, a stored lane choice shown first in that
+    rule's chain. Uses plan_route; dispatches nothing."""
+    fo = config["failover"]
+    lines = ["failover settings (validated and inspectable; routing "
+             "behaviour is unchanged until the queue reads them):"]
+    for key in FAILOVER_FIELDS:
+        lines.append(f"  {key}: {fo.get(key)!r}" if key in fo
+                     else f"  {key}: (unset)")
+    choices = read_lane_choices()
+    for name, rule in config["rules"].items():
+        choice = choices.get(name)
+        # The choice is passed on so a blocked pick still gets its reason.
+        plan = plan_route(config, role=name, lane_choice=choice)
+        blocked = {row["lane"]: row["reason"] for row in plan["skipped"]}
+        parts = [lid if lid not in blocked else f"{lid} [blocked: {blocked[lid]}]"
+                 for lid in _ordered_lanes(config, rule["lanes"], choice)]
+        lines.append(f"rule {name}: " + " -> ".join(parts))
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=None)
@@ -444,6 +597,7 @@ def main(argv=None):
     sub.add_parser("check")
     sub.add_parser("lanes")
     sub.add_parser("terms")
+    sub.add_parser("failover")
     sub.add_parser("render-config")
     plan_p = sub.add_parser("plan")
     plan_p.add_argument("--role", default="worker")
@@ -462,6 +616,13 @@ def main(argv=None):
     plan_p.add_argument("--est-output-tokens", type=int, default=0)
     budget_p = sub.add_parser("budget")
     budget_p.add_argument("--log", required=True)
+    choose_p = sub.add_parser(
+        "choose", help="pick which AI is tried first for a role")
+    choose_p.add_argument("lane")
+    choose_p.add_argument("--role", required=True)
+    sub.add_parser("choices", help="list each role's chosen and first lane")
+    unchoose_p = sub.add_parser("unchoose", help="drop a role's choice")
+    unchoose_p.add_argument("--role", required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -484,12 +645,53 @@ def main(argv=None):
         for lane in config["lanes"].values():
             print(f"{lane['id']:<22} {lane['termsStatus']:<12} "
                   f"{lane.get('termsNote', '')}")
+    elif args.cmd == "failover":
+        print(failover_report(config))
     elif args.cmd == "render-config":
         print(render_cliproxyapi_config(config), end="")
     elif args.cmd == "budget":
         summary = spend_summary(read_cost_log(args.log))
         summary["caps"] = config["budgets"]
         print(json.dumps(summary, indent=2, sort_keys=True))
+    elif args.cmd == "choose":
+        if args.role not in config["rules"]:
+            print(f"unknown role {args.role!r}; known roles are "
+                  f"{sorted(config['rules'])}", file=sys.stderr)
+            return 2
+        if args.lane not in config["lanes"]:
+            print(f"unknown lane {args.lane!r}; see the 'lanes' command",
+                  file=sys.stderr)
+            return 2
+        choices = read_lane_choices()
+        choices[args.role] = args.lane
+        path = write_lane_choices(choices)
+        plan = plan_route(config, role=args.role, lane_choice=args.lane)
+        if args.lane in plan["chain"]:
+            print(f"ok: role {args.role} will try {args.lane} first "
+                  f"(stored in {path})")
+        else:
+            reason = next((row["reason"] for row in plan["skipped"]
+                           if row["lane"] == args.lane), "blocked")
+            print(f"saved for role {args.role}, but {args.lane} would not "
+                  f"be used now: {reason}")
+    elif args.cmd == "choices":
+        choices = read_lane_choices()
+        for name in sorted(config["rules"]):
+            chosen = choices.get(name)
+            plan = plan_route(config, role=name, lane_choice=chosen)
+            first = plan["chain"][0] if plan["chain"] else "(none allowed)"
+            print(f"{name}: chosen={chosen or '(none)'} first-tried={first}")
+    elif args.cmd == "unchoose":
+        if args.role not in config["rules"]:
+            print(f"unknown role {args.role!r}; known roles are "
+                  f"{sorted(config['rules'])}", file=sys.stderr)
+            return 2
+        choices = read_lane_choices()
+        had = choices.pop(args.role, None) is not None
+        if had:
+            write_lane_choices(choices)
+        print(f"ok: removed the choice for role {args.role!r}" if had else
+              f"no choice was stored for role {args.role!r}")
     elif args.cmd == "plan":
         spent_usd, spent_tokens = 0.0, 0
         if args.log:
@@ -498,6 +700,10 @@ def main(argv=None):
             if summary["unknownCostCalls"]:
                 print("warning: unknown-cost calls today; USD cap is a "
                       "lower bound", file=sys.stderr)
+        # Apply the stored lane choice for the rule this plan will use.
+        choices = read_lane_choices()
+        rule_name = next(n for n in _rule_candidates(args.role, args.task)
+                         if n in config["rules"])
         plan = plan_route(
             config, role=args.role, task=args.task,
             allow_paid=args.allow_paid, allow_included=args.allow_included,
@@ -505,7 +711,8 @@ def main(argv=None):
             proxy_up=probe_proxy(config) if args.probe else True,
             spent_usd_today=spent_usd, spent_tokens_today=spent_tokens,
             est_input_tokens=args.est_input_tokens,
-            est_output_tokens=args.est_output_tokens)
+            est_output_tokens=args.est_output_tokens,
+            lane_choice=choices.get(rule_name))
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0 if plan["chain"] else 1
     return 0

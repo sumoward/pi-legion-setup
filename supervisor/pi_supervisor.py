@@ -35,6 +35,9 @@ MAX_ATTEMPTS = 3
 HERDR_GRACE_SEC = 20
 RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 GUARD_KINDS = {"test", "check", "prompt", "routing"}
+ENFORCED_KINDS = {"test", "check"}  # these kinds must name a tracked guard
+GUARDS_FILE = Path(__file__).resolve().parents[1] / "supervisor" / "guards.json"
+FAILOVER_CONFIG = Path(__file__).resolve().parents[1] / "config" / "cli-proxy.json"
 NEEDS_REVIEW = "needs_review"  # built, but no tester or judge has passed it
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
           NEEDS_REVIEW, "cancelled", "duplicates", "rejected")
@@ -106,8 +109,84 @@ class HerdrCleanupError(RuntimeError):
     pass
 
 
+def _failover_settings():
+    """Loaded failover settings; raises when they cannot be read, so the
+    single advice handler below can report it."""
+    from supervisor import failover  # lazily: installed copies may not carry it
+    return failover.load_settings(FAILOVER_CONFIG)
+
+
+# Named errors only: anything else is a bug and must stay visible.
+_FAILOVER_ERRORS = (ImportError, OSError, ValueError, TypeError, KeyError,
+                    AttributeError, RuntimeError)
+
+
+def _failover_advice(task, reason):
+    """Advice dict {lane, reason, ready} for a failed job in mode advise/on,
+    or None; never raises, because advice must never change the job's own
+    result. Mode off (or unreadable settings) records nothing; a crash
+    prints one line to stderr and returns None."""
+    try:
+        from supervisor import failover
+        settings = _failover_settings()
+        if not settings:
+            return None
+        mode = (settings.get("failover") or {}).get("mode", "off")
+        if mode not in ("advise", "on"):
+            return None
+        lane, why, ready = failover.suggest_lane(
+            task, reason, task.get("attempts") or [], settings,
+            lane_state=failover.read_lane_state(),
+            now=datetime.now(timezone.utc))
+        return {"lane": lane, "reason": why, "ready": ready}
+    except _FAILOVER_ERRORS as exc:
+        print(f"Supervisor: failover advice skipped: {exc}", file=sys.stderr)
+        return None
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def load_guards(path=GUARDS_FILE):
+    """Tracked guards: a nonempty JSON list of {id, description, argv}, each complete and unique."""
+    try:
+        guards = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"guards file {path} is unreadable: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"guards file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(guards, list) or not guards:
+        raise ValueError("the guards file must be a nonempty list")
+    seen = set()
+    for guard in guards:
+        if (not isinstance(guard, dict)
+                or not isinstance(guard.get("id"), str) or not guard["id"].strip()
+                or not isinstance(guard.get("description"), str) or not guard["description"].strip()
+                or not isinstance(guard.get("argv"), list) or not guard["argv"]
+                or not all(isinstance(arg, str) and arg for arg in guard["argv"])):
+            raise ValueError("each guard needs a nonempty id, description and nonempty argv")
+        if guard["id"] in seen:
+            raise ValueError(f"duplicate guard id: {guard['id']}")
+        seen.add(guard["id"])
+    return guards
+
+
+def run_guards(guards, cwd, timeout=60):
+    """Run each tracked argv without a shell from cwd; returns [(id, why)] for failures."""
+    failures = []
+    for guard in guards:
+        try:
+            rc = subprocess.run(guard["argv"], cwd=cwd, timeout=timeout).returncode
+            why = None if rc == 0 else f"exit {rc}"
+        except subprocess.TimeoutExpired:
+            why = f"timed out after {timeout}s"
+        except OSError as exc:
+            why = str(exc)
+        print(f"Guard {guard['id']}: {why or 'passed'}", flush=True)
+        if why:
+            failures.append((guard["id"], why))
+    return failures
 
 
 def version():
@@ -329,7 +408,7 @@ class Queue:
             failures.setdefault(key, (path.name, reason))
         return failures, broken
 
-    def correct(self, key, root_cause, fix, guard_kind, guard):
+    def correct(self, key, root_cause, fix, guard_kind, guard, guard_id=None):
         """Record a failure correction: failure snapshot, root cause, fix and a permanent guard."""
         key = task_id(key)
         if not key:
@@ -340,6 +419,15 @@ class Queue:
                 raise ValueError(f"correct requires a nonempty {name}")
         if guard_kind not in GUARD_KINDS:
             raise ValueError(f"guard kind must be one of: {', '.join(sorted(GUARD_KINDS))}")
+        guard_record = {"kind": guard_kind, "description": guard.strip()}
+        if guard_kind in ENFORCED_KINDS:
+            # Refuse before the lock, so nothing is recorded for an unknown guard.
+            if not isinstance(guard_id, str) or not guard_id.strip():
+                raise ValueError(f"correct requires --guard-id naming a tracked guard for kind {guard_kind}")
+            guard_id = guard_id.strip()
+            if guard_id not in {tracked["id"] for tracked in load_guards()}:
+                raise ValueError(f"unknown guard id: {guard_id} (tracked ids live in supervisor/guards.json)")
+            guard_record["id"] = guard_id
         with self.locked():
             failure = None
             path = next(self.matching_paths("failed", key), None)
@@ -351,8 +439,7 @@ class Queue:
                 except (OSError, ValueError, AttributeError):
                     failure = None
             entry = {"taskId": key, "recordedAt": now(), "failure": failure,
-                     "rootCause": root_cause.strip(), "fix": fix.strip(),
-                     "guard": {"kind": guard_kind, "description": guard.strip()}}
+                     "rootCause": root_cause.strip(), "fix": fix.strip(), "guard": guard_record}
             self.corrections.parent.mkdir(parents=True, exist_ok=True)
             with self.corrections.open("a+b") as ledger:
                 prefix = b""
@@ -363,7 +450,8 @@ class Queue:
                 ledger.write(prefix + json.dumps(entry).encode("utf-8") + b"\n")
                 ledger.flush()
                 os.fsync(ledger.fileno())
-            self.report(key, "corrected", f"{guard_kind} guard: {guard.strip()}")
+            self.report(key, "corrected", f"{guard_kind} guard{': ' + guard_record['id'] if 'id' in guard_record else ''}: "
+                                          f"{guard.strip()}")
         print(f"Recorded correction for {key}: permanent {guard_kind} guard registered.")
 
     def guards(self):
@@ -376,7 +464,9 @@ class Queue:
         print(f"Guards: {len(entries)} recorded")
         for entry in entries:
             guard = entry["guard"]
-            print(f"- {entry['taskId']} [{guard['kind']}]: {guard['description']}")
+            note = (f" (guard {guard['id']})" if guard.get("id") and guard["kind"] in ENFORCED_KINDS
+                    else " (not enforced)")
+            print(f"- {entry['taskId']} [{guard['kind']}]{note}: {guard['description']}")
         if unguarded or broken:
             sys.stdout.flush()
             print(f"{len(unguarded) + len(broken)} recorded failure(s) have no guard:", file=sys.stderr)
@@ -454,6 +544,12 @@ class Queue:
                          reason=reason, exitCode=exit_code)
                 attempt["handoff"] = record
             task.setdefault("attempts", []).append(attempt)
+            if state == "failed":
+                # Advice only: recorded with the attempt (and so in the work
+                # trail); nothing is ever dispatched elsewhere.
+                advice = _failover_advice(task, reason)
+                if advice:
+                    attempt["failover"] = advice
         task["_destination"] = "queued" if state in {"held", "retry"} else state
         write(path, task)
         self.move_result(path, task)
@@ -1252,14 +1348,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("once").add_argument("--sync", action="store_true")
-    for command in ("report", "status", "submit", "guards"):
+    for command in ("report", "status", "submit"):
         commands.add_parser(command)
+    guards = commands.add_parser("guards", help="list recorded guards; --run executes the tracked guards")
+    guards.add_argument("--run", action="store_true")
     correct = commands.add_parser("correct", help="Record a failure correction with a permanent guard")
     correct.add_argument("task_id")
     correct.add_argument("--root-cause", required=True)
     correct.add_argument("--fix", required=True)
     correct.add_argument("--guard-kind", required=True, choices=sorted(GUARD_KINDS))
     correct.add_argument("--guard", required=True)
+    correct.add_argument("--guard-id", help="tracked guard id from supervisor/guards.json; "
+                                            "required for kind test or check")
     commands.add_parser("morning", help="print the decision log for recent runs").add_argument(
         "count", nargs="?", type=int, default=5)
     for command in ("pause", "drain", "resume", "cancel"):
@@ -1297,9 +1397,15 @@ def main():
             path = queue.reports / (datetime.now().date().isoformat() + ".md")
             print(path.read_text(encoding="utf-8") if path.exists() else f"No report yet ({path}).")
         elif args.command == "guards":
+            if args.run:
+                failures = run_guards(load_guards(), Path(__file__).resolve().parents[1])
+                for guard_id, why in failures:
+                    print(f"Guard {guard_id} failed: {why}", file=sys.stderr)
+                return 1 if failures else 0
             return queue.guards()
         elif args.command == "correct":
-            queue.correct(args.task_id, args.root_cause, args.fix, args.guard_kind, args.guard)
+            queue.correct(args.task_id, args.root_cause, args.fix, args.guard_kind, args.guard,
+                          args.guard_id)
         elif args.command == "morning":
             print(work_trail.morning_text(work_trail.latest(queue.trail, args.count), queue.trail))
         else:

@@ -44,6 +44,7 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
         fields = {"root-cause": "runner exited 1 on an empty prompt",
                   "fix": "reject empty prompts before dispatch",
                   "guard-kind": "test",
+                  "guard-id": "sb-review-routing",
                   "guard": "regression test: empty prompt is refused"}
         fields.update(overrides)
         argv = ["correct", key]
@@ -63,7 +64,8 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(entry["rootCause"], "runner exited 1 on an empty prompt")
         self.assertEqual(entry["fix"], "reject empty prompts before dispatch")
         self.assertEqual(entry["guard"],
-                         {"kind": "test", "description": "regression test: empty prompt is refused"})
+                         {"kind": "test", "description": "regression test: empty prompt is refused",
+                          "id": "sb-review-routing"})
         self.assertIn("recordedAt", entry)
         reports = list((self.root / "reports").glob("*.md"))
         self.assertEqual(len(reports), 1)
@@ -84,6 +86,7 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = self.run_supervisor("guards")
         self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("not enforced", listed.stdout)  # the old id-less entry
         entries = load_ledger(self.ledger)
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0], original)
@@ -114,6 +117,39 @@ class CorrectionGuardTest(SupervisorFixture, unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid choice", result.stderr)
         self.assertFalse(self.ledger.exists())
+
+    def test_correct_refuses_test_and_check_kinds_without_a_tracked_guard_id(self):
+        self.fail_job("uncertain")
+        cases = [
+            ["--guard-kind", "test"],
+            ["--guard-kind", "check"],
+            ["--guard-kind", "test", "--guard-id", "no-such-guard"],
+            ["--guard-kind", "check", "--guard-id", "no-such-guard"],
+        ]
+        for extra in cases:
+            argv = ["correct", "uncertain", "--root-cause", "cause", "--fix", "fix", "--guard", "g", *extra]
+            result = self.run_supervisor(*argv)
+            self.assertNotEqual(result.returncode, 0, argv)
+            self.assertIn("guard", result.stderr.lower())
+            self.assertFalse(self.ledger.exists(), "a refused correction must record nothing")
+
+    def test_prompt_and_routing_kinds_stay_unenforced_without_a_guard_id(self):
+        result = self.correct("prompt-kind", **{"guard-kind": "prompt"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.correct("routing-kind", **{"guard-kind": "routing"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = load_ledger(self.ledger)
+        self.assertEqual([entry["guard"]["kind"] for entry in entries], ["prompt", "routing"])
+        self.assertNotIn("id", entries[0]["guard"])
+        listed = self.run_supervisor("guards")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("not enforced", listed.stdout)
+
+    def test_guards_run_executes_the_tracked_guards(self):
+        result = self.run_supervisor("guards", "--run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sb-review-routing", result.stdout)
+        self.assertIn("passed", result.stdout)
 
     def test_guards_passes_when_every_failure_has_a_guard(self):
         self.fail_job("uncertain")

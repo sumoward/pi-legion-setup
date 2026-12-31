@@ -1,0 +1,690 @@
+{
+  "benchmarks/basalt/__init__.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/__main__.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/client.py": {
+    "broad": 2,
+    "silent": 0
+  },
+  "benchmarks/basalt/evaluators.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/gate.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/harness.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/operational_replay.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/strata.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "benchmarks/basalt/thermal.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "collectors/ollama_collector.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "eval/__init__.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "eval/harness.py": {
+    "broad": 5,
+    "silent": 1
+  },
+  "eval/outlier_sampler.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/agents_panel.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/backend_profile.py": {
+    "broad": 2,
+    "silent": 0
+  },
+  "scripts/config_backup.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/mistral_tier.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/provider_registry.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/strata_trial.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/swarm_cli.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/swarm_doctor.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/task_timing.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/upstream_whisper.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/vctx_eval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/vram_observability.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/vram_scheduler.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "scripts/whisper_proxy.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "supervisor/herdr_runner.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "supervisor/job_git.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "supervisor/pi_supervisor.py": {
+    "broad": 2,
+    "silent": 0
+  },
+  "supervisor/work_trail.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/basalt_bind.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/build_ledger.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/cli_proxy.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/doctor.py": {
+    "broad": 5,
+    "silent": 1
+  },
+  "swarm-history/factory.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/feedback_eval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/hardware.py": {
+    "broad": 2,
+    "silent": 0
+  },
+  "swarm-history/hardware_install.py": {
+    "broad": 3,
+    "silent": 0
+  },
+  "swarm-history/history.py": {
+    "broad": 4,
+    "silent": 0
+  },
+  "swarm-history/live.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/machines.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/offline_packaging.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/offline_packs.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/peer_link.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "swarm-history/redaction.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/retrieval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/sandbox_policy.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/server.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/status.py": {
+    "broad": 6,
+    "silent": 0
+  },
+  "swarm-history/t3_lanes.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "swarm-history/voice.py": {
+    "broad": 3,
+    "silent": 2
+  },
+  "swarm-history/worker_benchmark.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "switchboard/approvals.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/call.py": {
+    "broad": 5,
+    "silent": 2
+  },
+  "switchboard/core.py": {
+    "broad": 21,
+    "silent": 10
+  },
+  "switchboard/costs.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/gateway.py": {
+    "broad": 12,
+    "silent": 1
+  },
+  "switchboard/housekeeping.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "switchboard/lanes/__init__.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/lanes/acp.py": {
+    "broad": 2,
+    "silent": 1
+  },
+  "switchboard/lanes/base.py": {
+    "broad": 4,
+    "silent": 1
+  },
+  "switchboard/lanes/blackboard.py": {
+    "broad": 2,
+    "silent": 0
+  },
+  "switchboard/lanes/devin.py": {
+    "broad": 4,
+    "silent": 2
+  },
+  "switchboard/lanes/fake.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/lanes/local_chat.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "switchboard/lanes/pi_queue.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "switchboard/lanes/registry.py": {
+    "broad": 3,
+    "silent": 0
+  },
+  "switchboard/ledger.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "switchboard/release.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/router.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/speaker.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/speech/__init__.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "switchboard/speech/pi_speech.py": {
+    "broad": 8,
+    "silent": 2
+  },
+  "switchboard/watcher.py": {
+    "broad": 4,
+    "silent": 0
+  },
+  "tests/fixtures/fake_acp_agent.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_agents_panel.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_autostart.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_backend_profile.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_basalt_benchmark.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_basalt_bind.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_build_gate.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_build_ledger.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_cli_proxy.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_config_backup.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_correction_guard.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_doctor.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_eval_harness.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_eval_v3_hard.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_factory.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_feedback_eval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_git_guard.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_handoffs.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_hardware.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_hardware_install.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_herdr_swarm_roles.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_launchers.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_ledger_zero_cost.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_live_terminal.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_local_dispatch.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_machines.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_master.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_mistral_tier.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_monitor_ux.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_offline_packaging.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_offline_packs.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_omarchy_surface.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_operational_replay.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_peer_link.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_pi_ask.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_pi_local.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_plan_gate.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_provider_registry.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_redaction.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_retrieval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_run_ledger.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sandbox_policy.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_approvals.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_ask_all.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_call.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_core.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_costs.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_finish.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_gateway.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_golden.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_housekeeping.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_install.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lane_acp.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lane_blackboard.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lane_devin.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lane_pi.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lane_qwen.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_lanes.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_ledger.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "tests/test_sb_live_fixes.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_page.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_page_audio.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_pwa.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_registry.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_release.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_review_fixes.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_router.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_speaker.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_speech.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_talk.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_voice.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_sb_watcher.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_setup.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_strata_trial.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_supervisor.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_supervisor_commits.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_supervisor_herdr.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_swarm_cli.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_swarm_doctor.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_swarm_history.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_t3_lanes.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_t3_status.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_task_timing.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_update_legion.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_vctx_eval.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_voice_page.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_vram_scheduler.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_whisper_proxy.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "tests/test_work_trail.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_ask.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_build_gate.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_git_guard.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_handoff.py": {
+    "broad": 1,
+    "silent": 0
+  },
+  "wsl/pi_herdr_swarm.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_local.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_master.py": {
+    "broad": 0,
+    "silent": 0
+  },
+  "wsl/pi_plan_gate.py": {
+    "broad": 0,
+    "silent": 0
+  }
+}

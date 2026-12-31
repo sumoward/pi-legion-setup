@@ -93,6 +93,7 @@ API decisions (the contract leaves these open; later jobs rely on them):
 from __future__ import annotations
 
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -1655,8 +1656,8 @@ class Switchboard:
         if event_id is not None and hasattr(self.ledger, "mark_spoken"):
             try:
                 self.ledger.mark_spoken(event_id)
-            except Exception:
-                pass
+            except sqlite3.Error:
+                pass  # still unspoken, so it is offered again next time
         return self._read_line(state)
 
     def _read_line(self, state):
@@ -1685,7 +1686,7 @@ class Switchboard:
             if approval_id is None:
                 approval_id = self.approvals.request(
                     task_id, action, url)["id"]
-        except Exception:
+        except (sqlite3.Error, ValueError):
             return []  # a card is an offer, never a reason to lose the line
         return self._show_approval(state, approval_id)
 

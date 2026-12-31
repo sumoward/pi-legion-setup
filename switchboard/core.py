@@ -34,6 +34,13 @@ API decisions (the contract leaves these open; later jobs rely on them):
   the first line is spoken, ``next`` advances, ``repeat`` repeats.
   ``stop`` stops speaking and never cancels work or a pending
   dispatch; the report is kept, so ``next`` / ``repeat`` still work.
+- Catch up (SB-25): the exact control phrases ``catch me up``,
+  ``what needs me`` and ``what is waiting on me`` read only the ledger
+  (no lane poll, no model), say how many things need Brian, then walk
+  open approvals, blocked/awaiting_approval/unknown tasks, failures and
+  finished work one at a time through the report. An event-backed item
+  is marked spoken only when ``next`` reads it; unresolved approvals
+  and blocked/awaiting/unknown tasks stay listed until resolved.
 - Live conversation (SB-15): ``connect`` puts a live lane on the line
   per session and says who is on the line; while connected, everything
   that is not a reserved control phrase goes to that lane through
@@ -129,6 +136,11 @@ _EVENT_STATES = {
     "unknown": "unknown",
 }
 _TERMINAL = ("done", "failed", "cancelled")
+# Task states that need Brian's decision (SB-25 catch_up).
+_NEEDS_STATES = ("blocked", "awaiting_approval", "unknown")
+_NEEDS_WORDS = {"blocked": "is blocked and needs you",
+                "awaiting_approval": "is waiting for approval",
+                "unknown": "is unknown and I can't tell what happened"}
 
 
 @dataclass(frozen=True)
@@ -155,6 +167,7 @@ class _Session:
     held: str = ""
     report: list = field(default_factory=list)
     report_index: int = 0
+    report_events: dict = field(default_factory=dict)  # report line -> event id (SB-25)
     last_say: str = ""
     task_ids: list = field(default_factory=list)
     last_batch: list = field(default_factory=list)
@@ -546,6 +559,8 @@ class Switchboard:
             return self._hold(session_key, state, route.text or text)
         if kind == "status":
             return self._status(state, route.lanes)
+        if kind == "catch_up":
+            return self._catch_up(state)
         if kind == "cancel":
             return self._cancel(state, route)
         if kind == "forget":
@@ -950,6 +965,7 @@ class Switchboard:
             report = [header]
             state.report = report
             state.report_index = 0
+            state.report_events = {}
             outs.append(self._say(state, header))
         for lane_id in left_out:
             name = _spoken_name(lane_id, self.lanes.get(lane_id))
@@ -1457,6 +1473,7 @@ class Switchboard:
         header = self._status_header(summary, lane_ids)
         state.report = [header] + lines
         state.report_index = 0
+        state.report_events = {}
         if spoken_event_ids and hasattr(self.ledger, "mark_spoken"):
             try:
                 self.ledger.mark_spoken(spoken_event_ids)
@@ -1538,12 +1555,81 @@ class Switchboard:
             line = f"{line} {note}"
         return line
 
+    # -- catch up (SB-25) ---------------------------------------------------
+
+    def _catch_up(self, state):
+        """Ledger-only report: what needs Brian, then failures, then work
+        finished. No lane is polled and no model is called, so a hung lane
+        never delays the answer. Event-backed items are marked spoken only
+        when ``next`` reads them; open approvals and blocked/awaiting/
+        unknown tasks stay listed until resolved. Nothing is recommended.
+        """
+        needs, later = [], []   # lines needing a decision, then the rest
+        carded = set()          # tasks whose open approval is already listed
+        if self.approvals is not None:
+            for row in self.approvals.pending():
+                carded.add(row["task_id"])
+                task = self.ledger.get_task(row["task_id"])
+                if task is not None:
+                    name = _spoken_name(task["lane"],
+                                        self.lanes.get(task["lane"]))
+                    prefix = (f"Approval {row['id']}, {name},"
+                              f" task {task['id']}, {task['title']}")
+                else:
+                    prefix = f"Approval {row['id']}, task {row['task_id']}"
+                needs.append((f"{prefix}: {row['action']} — {row['target']}"
+                              " is waiting on a tap.", None))
+        for task in self.ledger.open_tasks():
+            if task["state"] not in _NEEDS_STATES:
+                continue
+            if task["state"] == "awaiting_approval" and task["id"] in carded:
+                continue
+            name = _spoken_name(task["lane"], self.lanes.get(task["lane"]))
+            line = (f"{name}, task {task['id']}, {task['title']}:"
+                    f" {_NEEDS_WORDS[task['state']]}.")
+            event_id = None
+            # Heard or not: _news usually speaks a question as it arrives.
+            question = self.ledger.last_question(task["id"])
+            if question and question["summary"]:
+                line += " " + " ".join(speakable(question["summary"]))
+                event_id = question["id"]
+            needs.append((line, event_id))
+        events = self._pending_events()
+        for kind in ("failure", "completion"):
+            later += [(self._event_line(event), event["id"])
+                      for event in events if event["kind"] == kind]
+        count = len(needs)
+        if not count and not later:
+            state.report = []
+            state.report_index = 0
+            state.report_events = {}
+            return [self._say(state, "Nothing is waiting on you.")]
+        header = ("1 thing needs you." if count == 1
+                  else f"{count} things need you." if count
+                  else "Nothing needs you.")
+        report, marked = [header], {}
+        for text, event_id in needs + later:
+            if event_id is not None:
+                marked[len(report)] = event_id
+            report.append(text)
+        state.report = report
+        state.report_index = 0
+        state.report_events = marked
+        return [self._say(state, header)]
+
     def _next(self, state):
         if not state.report:
             return [self._say(state, "There is no report to read.")]
         if state.report_index + 1 >= len(state.report):
             return [self._say(state, "That is the end of the report.")]
         state.report_index += 1
+        # A catch-up item read aloud is its event's first reading.
+        event_id = state.report_events.get(state.report_index)
+        if event_id is not None and hasattr(self.ledger, "mark_spoken"):
+            try:
+                self.ledger.mark_spoken(event_id)
+            except Exception:
+                pass
         return [self._say(state, state.report[state.report_index])]
 
     def _repeat(self, state):

@@ -558,6 +558,9 @@ class SupervisorHerdrTest(HerdrFixture, unittest.TestCase):
             ("Verdict: pass\nThe commit is missing.", "unparseable"),
             ("Verdict: pass\nThe second check failed.\nVerdict: pass", "pass"),
             ("Verdict: pass (12 passed,\n0 failed)\n> \nbasalt/qwen4  14%", "pass"),
+            ("Verdict: pass\n\n/workspace (pi/route-05-record-every-failure)\n", "pass"),
+            ("Verdict: pass\nThe check failed.\n/workspace (pi/some-job)\n", "unparseable"),
+            ("Verdict: fail\n/workspace (pi/some-job)\n", "fail"),
         ]
         for text, expected in cases:
             with self.subTest(text=text):

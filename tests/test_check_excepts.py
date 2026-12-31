@@ -159,6 +159,18 @@ class CheckExceptsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(before, baseline_path.read_bytes())
 
+    def test_a_file_that_cannot_be_parsed_fails(self):
+        self.write("fixture.py", "x = 1\n")
+        self.commit()
+        self.assertEqual(self.check("--init").returncode, 0)
+        before = self.baseline()
+        self.write("fixture.py", "def broken(:\n")
+        for args in ((), ("--update",)):
+            result = self.check(*args)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("fixture.py", result.stderr)
+        self.assertEqual(self.baseline(), before)
+
     def test_check_passes_on_this_repository(self):
         result = run_script(SCRIPT, ROOT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

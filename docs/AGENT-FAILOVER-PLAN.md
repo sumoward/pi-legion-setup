@@ -15,7 +15,7 @@ every account is empty, finish on the local model, which never runs out.
 |---|---|
 | Ordered list of accounts (`config/provider-registry.json`) | Works. Prints the order; does not send work. |
 | Rules, spending caps and terms checks (`swarm-history/cli_proxy.py`) | Works and is tested, but the queue does not use it. |
-| Queue | Local model only. If the model is down, jobs wait. |
+| Queue | Local model only. If the model is down, jobs wait. A failed job records which AI would be next, and why; nothing is sent there. |
 | Kimi to local fallback inside Pi (`config/model-fallback.json`) | Falls back to Ollama, which is off while Basalt runs, so it has nothing to land on. |
 | Remaining credit per account (`scripts/agents_panel.py`) | Reads a file someone fills in by hand. Missing figures show `unknown`. |
 

@@ -60,6 +60,9 @@ LATER_PROBLEM = re.compile(
     re.IGNORECASE,
 )
 
+# Pi's status bar repeats the job name, which may itself contain a word like "failure".
+STATUS_BAR = re.compile(r"^\s*/workspace \(pi/")
+
 
 def parse_verdict(output):
     """Return 'pass', 'fail', 'unparseable', or 'missing' from a role's final verdict line."""
@@ -70,7 +73,7 @@ def parse_verdict(output):
         header = VERDICT_HEADER.match(raw_line)
         if not header:
             # A quoted check can print a pass before the role reports a failure.
-            if verdict == "pass" and LATER_PROBLEM.search(raw_line):
+            if verdict == "pass" and not STATUS_BAR.match(raw_line) and LATER_PROBLEM.search(raw_line):
                 verdict = "unparseable"
             continue
         rest = header.group(1).lstrip(" \t*_`")

@@ -45,8 +45,9 @@ def count_file(path):
     try:
         tree = ast.parse(Path(path).read_text(encoding="utf-8"), filename=path)
     except (OSError, SyntaxError, ValueError) as exc:
+        # Counting an unreadable file as clean would hide its handlers.
         print(f"check_excepts: cannot parse {path}: {exc}", file=sys.stderr)
-        return [], []
+        raise SystemExit(2)
     broad, silent = [], []
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler) and (

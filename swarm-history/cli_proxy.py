@@ -338,12 +338,8 @@ def write_lane_choices(choices):
             fh.write("\n")
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    finally:
+        Path(tmp).unlink(missing_ok=True)  # already gone after a successful replace
     return path
 
 

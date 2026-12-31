@@ -50,14 +50,13 @@ swarm-history/cli_proxy.py   policy: rules, budgets, terms gate, cost log
 
 This order is a starting judgement, not a measured result. `grok-build` and
 `copilot-free` are off until a person checks their terms and login. The queue
-does not use these rules yet. The `failover` settings are validated and
-inspectable as of route-01 (validate + inspect); route-02 (the queue
-actually reading them) is still pending.
+does not send work by these rules yet. It reads the `failover` settings only
+to write down advice; see [Failover settings](#failover-settings).
 
 Blocked lanes are reported with reasons (`plan` prints `skipped`), not
 silently dropped.
 
-## Lane choice (route-04)
+## Lane choice
 
 Brian can pick which AI is tried first for a role, without editing the
 routing file:
@@ -109,8 +108,15 @@ reason, read-only) with:
 python3 swarm-history/cli_proxy.py failover
 ```
 
-Nothing is dispatched from this command, and no routing behaviour
-changes until route-02 lands.
+In mode `advise` or `on`, the queue adds a `failover` record to every failed
+attempt: the lane that would be next (or null), the reason, and `ready`, which
+is true once the job has failed `moveAfterFailures` times. It sends nothing
+anywhere: both modes only write advice today.
+
+`supervisor/failover.py` can mark a lane out of credit or rate limited in
+`~/pi-logs/lane-state.json`, and the advice skips marked lanes. Nothing sets
+these marks automatically yet. If the file is damaged, only local lanes are
+named and the file is left alone for a person to repair.
 
 ## Budgets and cost log
 

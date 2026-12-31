@@ -10,6 +10,14 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Added
 
+- `cli_proxy.py failover` shows the failover settings and each role's order of AIs. A
+  mistyped setting is refused.
+- A failed queue job records which AI would be next, and why. Nothing is sent there.
+- `cli_proxy.py choose`, `choices` and `unchoose`: pick which AI the plan tries first for a role.
+- `scripts/check_excepts.py`: the tests fail if a file gains a catch-all or silent error handler.
+- `pi-supervisor.sh guards --run` runs the checks listed in `supervisor/guards.json`. Recording
+  a `test` or `check` correction now needs `--guard-id`.
+- The queue's lead restates the goal before planning. Testers and judges must show proof of a failure.
 - Tokenator theme on the Switchboard and Live Terminal pages. It is the default; a new Theme
   menu also offers Automatic, Light and Dark.
 - Queue jobs can list `files` and `dependsOn`. The supervisor commits a passed
@@ -41,6 +49,7 @@ Work merged after the v0.1.0 cut belongs here.
 
 ### Fixed
 
+- A queue job whose name contains a word like "failure" no longer has its pass thrown out.
 - `scripts/uninstall-autostart.ps1` runs in Windows PowerShell 5.1 again. It failed to parse.
 - The voice page no longer hangs for minutes when GPU Whisper is off.
 - Switching a Basalt that the boot task started now says it needs an administrator PowerShell.

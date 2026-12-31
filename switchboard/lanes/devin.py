@@ -354,7 +354,8 @@ class DevinLane(Lane):
                              f"{f' ({why})' if detail else ''} for {title}")
         if kind == "completion":
             return LaneEvent(f"{external_id}:completed", kind,
-                             f"{self.name} finished {title}.")
+                             f"{self.name} finished {title}.",
+                             link=_completion_link(session))
         words = {"progress": "is working on", "question": "needs a look at",
                  "failure": "failed at"}[kind]
         return LaneEvent(f"{external_id}:{detail or status}", kind,
@@ -373,6 +374,22 @@ class DevinLane(Lane):
 
 
 PaulLane = DevinLane
+
+
+def _completion_link(session: Mapping[str, Any]) -> str | None:
+    """The one pull request URL from the structured reply, or None.
+
+    The address comes only from the session's own ``pull_requests``
+    list (Devin v3 reference read 2026-12-30), never from message
+    text.  A missing or malformed shape means no link: the lane never
+    claims an address it cannot confirm.
+    """
+    items = session.get("pull_requests")
+    if not isinstance(items, list) or len(items) != 1:
+        return None
+    item = items[0]
+    url = item.get("pr_url") if isinstance(item, Mapping) else None
+    return url.strip() if isinstance(url, str) and url.strip() else None
 
 
 def _text_field(task: Any, *names: str) -> str:

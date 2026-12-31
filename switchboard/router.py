@@ -66,6 +66,7 @@ _KINDS = frozenset(
         "talk",
         "ask_all",
         "status",
+        "catch_up",
         "cancel",
         "forget",
         "stop",
@@ -151,6 +152,9 @@ _HANG_UP = {
     ("end", "call"),
     ("end", "the", "call"),
 }
+# Catch up (SB-25): exact phrases, precedence even while connected.
+_CATCH_UP = {("catch", "me", "up"), ("what", "needs", "me"),
+             ("what", "is", "waiting", "on", "me")}
 _NEXT = {("next",), ("next", "one")}
 _REPEAT = {
     ("repeat",),
@@ -336,6 +340,8 @@ def _control(originals, tokens, connected=None):
         return None
     phrase = _words(core)
 
+    if phrase in _CATCH_UP:
+        return Route("catch_up")
     if phrase in _STOP:
         return Route("stop")
     if phrase in _SWITCHBOARD:

@@ -297,6 +297,14 @@ class Ledger:
             rows = self._conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
+    def last_question(self, task_id):
+        """The task's newest question event, heard or not, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM events WHERE task_id=? AND kind='question'"
+                " ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+        return dict(row) if row else None
+
     def mark_spoken(self, event_ids):
         """Mark one event id or an iterable of them spoken. Returns rows changed.
 

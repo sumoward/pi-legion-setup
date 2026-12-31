@@ -7,7 +7,8 @@ to 127.0.0.1 only. This module is the policy layer in front of it:
 
 - per-agent / per-task routing rules (ordered lane chains, free first)
 - lane choice (route-04): Brian picks which AI is tried first for a
-  role; the pick only reorders the chain, every check still runs
+  role; the pick only reorders the chain, every check still runs,
+  and ``plan``/``failover`` apply the stored pick
 - budgets/caps (per run and per day, USD and tokens), fail-closed
 - free -> paid fallback, paid only behind explicit ``--allow-paid``
 - cost/token log (JSONL) compatible with the build ledger's fields
@@ -346,6 +347,24 @@ def write_lane_choices(choices):
     return path
 
 
+def _rule_candidates(role, task=""):
+    """Rule lookup order: ``role:task`` then ``role`` then ``default``."""
+    return ([f"{role}:{task}"] if task else []) + [role, "default"]
+
+
+def _ordered_lanes(config, lanes, lane_choice):
+    """Move Brian's pick (route-04) to the front of this rule's list,
+    adding it if the rule does not name it; unknown ids are ignored.
+    The checks in plan_route still run, so a choice can never enable
+    a disabled lane, paid use, or cloud use for private work."""
+    ordered = list(lanes)
+    if lane_choice and lane_choice in config["lanes"]:
+        if lane_choice in ordered:
+            ordered.remove(lane_choice)
+        ordered.insert(0, lane_choice)
+    return ordered
+
+
 def plan_route(config, *, role="worker", task="", allow_paid=False,
                allow_included=False, allow_cloud=False, privacy=None,
                proxy_up=True, spent_usd_today=0.0, spent_tokens_today=0,
@@ -369,18 +388,11 @@ def plan_route(config, *, role="worker", task="", allow_paid=False,
             f"privacy must be one of {PRIVACY_LEVELS}, got {privacy!r}")
     if os.environ.get(KILL_SWITCH_ENV) == "1" or not config["proxy"]["enabled"]:
         proxy_up = False
-    candidates = ([f"{role}:{task}"] if task else []) + [role, "default"]
-    rule_name = next(n for n in candidates if n in config["rules"])
-    lanes = list(config["rules"][rule_name]["lanes"])
-    # Lane choice (route-04): move Brian's pick to the front of this
-    # role's list, adding it if the rule does not name it. An unknown
-    # lane id is ignored. The checks below run unchanged, so a choice
-    # can never enable a disabled lane, paid use, or cloud use for
-    # private work; a blocked choice lands in skipped with its reason.
-    if lane_choice and lane_choice in config["lanes"]:
-        if lane_choice in lanes:
-            lanes.remove(lane_choice)
-        lanes.insert(0, lane_choice)
+    rule_name = next(n for n in _rule_candidates(role, task)
+                     if n in config["rules"])
+    # A blocked choice lands in skipped with its reason below.
+    lanes = _ordered_lanes(config, config["rules"][rule_name]["lanes"],
+                           lane_choice)
     chain, skipped = [], []
     for lid in lanes:
         lane = config["lanes"][lid]
@@ -562,18 +574,22 @@ def render_cliproxyapi_config(config):
 
 def failover_report(config):
     """Read-only failover view: settings + each rule's chain, blocked lanes
-    marked with their reason. Uses plan_route; dispatches nothing."""
+    marked with their reason, a stored lane choice shown first in that
+    rule's chain. Uses plan_route; dispatches nothing."""
     fo = config["failover"]
     lines = ["failover settings (validated and inspectable; routing "
              "behaviour is unchanged until the queue reads them):"]
     for key in FAILOVER_FIELDS:
         lines.append(f"  {key}: {fo.get(key)!r}" if key in fo
                      else f"  {key}: (unset)")
+    choices = read_lane_choices()
     for name, rule in config["rules"].items():
-        plan = plan_route(config, role=name)
+        choice = choices.get(name)
+        # The choice is passed on so a blocked pick still gets its reason.
+        plan = plan_route(config, role=name, lane_choice=choice)
         blocked = {row["lane"]: row["reason"] for row in plan["skipped"]}
         parts = [lid if lid not in blocked else f"{lid} [blocked: {blocked[lid]}]"
-                 for lid in rule["lanes"]]
+                 for lid in _ordered_lanes(config, rule["lanes"], choice)]
         lines.append(f"rule {name}: " + " -> ".join(parts))
     return "\n".join(lines)
 
@@ -688,6 +704,10 @@ def main(argv=None):
             if summary["unknownCostCalls"]:
                 print("warning: unknown-cost calls today; USD cap is a "
                       "lower bound", file=sys.stderr)
+        # Apply the stored lane choice for the rule this plan will use.
+        choices = read_lane_choices()
+        rule_name = next(n for n in _rule_candidates(args.role, args.task)
+                         if n in config["rules"])
         plan = plan_route(
             config, role=args.role, task=args.task,
             allow_paid=args.allow_paid, allow_included=args.allow_included,
@@ -695,7 +715,8 @@ def main(argv=None):
             proxy_up=probe_proxy(config) if args.probe else True,
             spent_usd_today=spent_usd, spent_tokens_today=spent_tokens,
             est_input_tokens=args.est_input_tokens,
-            est_output_tokens=args.est_output_tokens)
+            est_output_tokens=args.est_output_tokens,
+            lane_choice=choices.get(rule_name))
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0 if plan["chain"] else 1
     return 0

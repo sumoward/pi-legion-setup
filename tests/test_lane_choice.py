@@ -1,4 +1,5 @@
-"""Tests for lane choice (route-04): choose / choices / unchoose.
+"""Tests for lane choice (route-04): choose / choices / unchoose; the
+plan and failover commands now apply the stored choice too.
 
 A choice only reorders the chain before the existing checks; it can
 never enable a disabled lane, paid use, or cloud use for private work.
@@ -190,6 +191,92 @@ class LaneChoiceTests(unittest.TestCase):
             choices = cli_proxy.read_lane_choices()
         self.assertEqual(choices, {})
         self.assertIn("damaged", err.getvalue())
+
+    # --- plan and failover apply the stored choice (route-06) ----------
+
+    def test_plan_uses_the_stored_choice_when_checks_allow(self):
+        rc, _, _ = self.run_cmd(["choose", "opencode-free", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        rc, out, _ = self.run_cmd(["plan", "--role", "worker",
+                                   "--privacy", "public"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out)
+        self.assertEqual(plan["chain"],
+                         ["opencode-free", "basalt-local", "basalt-direct"])
+
+    def test_private_plan_keeps_local_chain_and_lists_the_blocked_pick(self):
+        rc, _, _ = self.run_cmd(["choose", "opencode-free", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        rc, out, _ = self.run_cmd(["plan", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out)
+        self.assertEqual(plan["chain"], ["basalt-local", "basalt-direct"])
+        self.assertEqual(plan["skipped"][0]["lane"], "opencode-free")
+        self.assertIn("private", plan["skipped"][0]["reason"])
+
+    def test_no_choice_file_plan_and_failover_unchanged(self):
+        self.assertFalse(self.choice_path.exists())
+        rc, out, _ = self.run_cmd(["plan", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out),
+                         cli_proxy.plan_route(base_config(), role="worker"))
+        rc, out, _ = self.run_cmd(["failover"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, cli_proxy.failover_report(base_config()) + "\n")
+
+    def test_damaged_choice_file_warns_and_plans_normally(self):
+        self.choice_path.write_text("{not json", encoding="utf-8")
+        rc, out, err = self.run_cmd(["plan", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        self.assertIn("warning", err)
+        self.assertIn("damaged", err)
+        self.assertEqual(json.loads(out)["chain"],
+                         ["basalt-local", "basalt-direct"])
+
+    def test_failover_lists_chosen_lane_first(self):
+        rc, before, _ = self.run_cmd(["failover"])
+        self.assertEqual(rc, 0)
+        cli_proxy.write_lane_choices({"worker": "opencode-free",
+                                      "reviewer": "ollama-local"})
+        rc, out, _ = self.run_cmd(["failover"])
+        self.assertEqual(rc, 0)
+
+        def rule_line(text, name):
+            return next(ln for ln in text.splitlines()
+                        if ln.startswith(f"rule {name}: "))
+
+        worker = rule_line(out, "worker")
+        # The pick is shown first, with its reason (blocked here: private
+        # work); the rest of the chain keeps rule order.
+        self.assertTrue(worker.startswith("rule worker: opencode-free [blocked:"))
+        self.assertIn("] -> basalt-local -> basalt-direct", worker)
+        # A rule without a choice is untouched.
+        self.assertEqual(rule_line(out, "lead"), rule_line(before, "lead"))
+        # A blocked pick still shows first, with its reason.
+        self.assertTrue(rule_line(out, "reviewer").startswith(
+            "rule reviewer: ollama-local [blocked: disabled in config] ->"))
+
+    def test_choice_key_follows_the_rule_plan_route_will_use(self):
+        cli_proxy.write_lane_choices({"worker:docs": "basalt-direct",
+                                      "default": "basalt-direct"})
+        rc, out, _ = self.run_cmd(["plan", "--role", "worker",
+                                   "--task", "docs"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out)
+        self.assertEqual(plan["rule"], "worker:docs")
+        self.assertEqual(plan["chain"], ["basalt-direct", "basalt-local"])
+        # The task-specific key does not touch the plain worker rule.
+        rc, out, _ = self.run_cmd(["plan", "--role", "worker"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out)
+        self.assertEqual(plan["rule"], "worker")
+        self.assertEqual(plan["chain"][0], "basalt-local")
+        # An unknown role falls back to the default rule and its choice.
+        rc, out, _ = self.run_cmd(["plan", "--role", "nosuchrole"])
+        self.assertEqual(rc, 0)
+        plan = json.loads(out)
+        self.assertEqual(plan["rule"], "default")
+        self.assertEqual(plan["chain"], ["basalt-direct", "basalt-local"])
 
 
 if __name__ == "__main__":

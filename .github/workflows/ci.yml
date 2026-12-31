@@ -164,6 +164,21 @@ jobs:
           npm run test:meeting
           npm run test:python
 
+      - name: Switchboard in a real browser (fails if the browser is missing)
+        run: |
+          python3 -m pip install playwright==1.61.0
+          python3 -m playwright install --with-deps --only-shell chromium
+          python3 -B tests/browser/test_sb_browser.py
+
+      - name: Keep the switchboard video
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: switchboard-video
+          path: test-results/switchboard.webm
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Install, typecheck, test & build pi-swarm-voice plugin
         working-directory: plugins/pi-swarm-voice
         run: |

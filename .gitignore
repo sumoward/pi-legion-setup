@@ -7,3 +7,5 @@ benchmarks/basalt/evidence/
 
 __pycache__/
 *.pyc
+
+test-results/

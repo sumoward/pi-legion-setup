@@ -31,6 +31,37 @@ class RoleBriefsTest(unittest.TestCase):
             self.assertTrue(BRIEFS[role].endswith("end with a final line: Verdict: pass or "
                                                   "Verdict: fail."), role)
 
+    def test_lead_brief_asks_for_goal_before_the_plan(self):
+        brief = BRIEFS["lead"]
+        self.assertIn("'GOAL:'", brief)
+        self.assertLess(brief.index("GOAL:"), brief.index("Plan only; the workspace is read-only"))
+        self.assertIn("three sentences or fewer", brief)
+        self.assertIn("out of scope", brief)
+
+    def test_lead_brief_declares_unclear_on_contradiction(self):
+        brief = BRIEFS["lead"]
+        self.assertIn("'GOAL: unclear'", brief)
+        self.assertIn("contradict", brief)
+        self.assertIn("exact conflict", brief)
+
+    def test_builder_brief_stops_on_unclear_goal_and_builds_to_the_task(self):
+        brief = BRIEFS["builder"]
+        self.assertIn("'GOAL: unclear'", brief)
+        self.assertIn("stop", brief)
+        self.assertIn("Build to the task itself, not the lead's restatement", brief)
+
+    def test_judge_brief_compares_result_with_original_task_for_drift(self):
+        brief = BRIEFS["judge"]
+        self.assertIn("original task", brief)
+        self.assertIn("drifted", brief)
+
+    def test_judge_brief_names_git_status_and_git_diff(self):
+        brief = BRIEFS["judge"]
+        self.assertIn("git status", brief)
+        self.assertIn("git diff", brief)
+        self.assertIn("Compare git status and git diff with the task and the earlier reports",
+                      brief)
+
     def test_lead_and_builder_briefs_and_read_only_flags_unchanged(self):
         self.assertEqual(
             [(role, read_only) for role, _a, _d, read_only, _b in JOB_ROLES],

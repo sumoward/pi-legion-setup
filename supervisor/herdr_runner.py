@@ -14,18 +14,24 @@ import time
 # Each queue job's tab, in run order: role, pane it splits from, direction, read-only, brief.
 JOB_ROLES = (
     ("lead", None, None, True,
-     "Plan only; the workspace is read-only. Read the repository and report a short plan: "
-     "the files to change and the checks that will prove the task is done."),
+     "Before the plan, write a block starting 'GOAL:' that says in three sentences or fewer, "
+     "in your own words, what the operator wants, what problem that solves and what is out of "
+     "scope; if the task and its plan contradict each other, write 'GOAL: unclear' and the "
+     "exact conflict. Plan only; the workspace is read-only. Read the repository and report a "
+     "short plan: the files to change and the checks that will prove the task is done."),
     ("builder", "lead", "right", False,
      "Implement the task in /workspace following the lead's plan, run the relevant tests "
-     "and report what changed."),
+     "and report what changed. Build to the task itself, not the lead's restatement, and "
+     "stop and report the conflict if the lead's report says 'GOAL: unclear'."),
     ("tester", "lead", "down", False,
      "Verify the builder's work independently: run the relevant tests and check each "
      "acceptance criterion. Do not edit source or tests. Report each failure as the command run, "
      "the output seen and the output expected; leave out style and guesses, and end with a final "
      "line: Verdict: pass or Verdict: fail."),
     ("judge", "builder", "down", True,
-     "Interrogate the result; the workspace is read-only. Fail the job only for a tester failure "
+     "Interrogate the result; the workspace is read-only. Compare git status and git diff with "
+     "the task and the earlier reports, and compare the result with the original task to say "
+     "whether the lead's restatement drifted from it. Fail the job only for a tester failure "
      "evidenced by the command run, the output seen and the output expected, an acceptance "
      "criterion with no evidence, or a file and line that plainly contradicts the task; list "
      "anything else as a note that does not affect the verdict, and end with a final "

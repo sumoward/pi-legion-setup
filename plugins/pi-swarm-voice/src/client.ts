@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import { preserveMetadataPreview } from "./metadata-preview.ts";
+import { manualSendCommand } from "./backend.ts";
 import { parseVoiceCommand, transcribeOrTyping } from "./voice.ts";
 import { deriveRepoSlugFromSpec, sanitizeSlug } from "./slug.ts";
 
@@ -363,12 +364,9 @@ function buildFallbackPreview(target: TargetRole, task: string, model: string): 
   const user = s?.wslUser || "sumow";
   const host = s?.sshHost || "legion";
   const mode = s?.mode || "local-wsl";
-  const safeTask = `'${(task || "<task>").replace(/'/g, "'\\''")}'`;
-  const sendLine = `~/pi-swarm.sh send ${target} ${safeTask}`;
-  const tmux =
-    model && model !== "keep" && target !== "shell"
-      ? `~/pi-swarm.sh send ${target} '/model ${model}' && sleep 0.4 && ${sendLine}`
-      : sendLine;
+  const backend = snap?.activeBackend === "tmux" ? "tmux" : s?.backend || "herdr";
+  const paneId = snap?.panes.find((p) => p.role === target)?.paneId;
+  const tmux = manualSendCommand(backend, target, task || "<task>", model, paneId);
   const ps =
     mode === "ssh-tailscale"
       ? `ssh ${user}@${host} 'bash -lc ${tmux.replace(/'/g, "''")}'`
@@ -744,6 +742,8 @@ function renderWallCards(): void {
       const previewAt = panePreviewTime(p);
       const previewText = p.found
         ? previewAt ? p.content || "(pane is empty)" : "Pane output not captured. Use Refresh Wall or Live."
+        : snap!.activeBackend === "herdr"
+        ? `Herdr has no '${p.role}' pane.`
         : `tmux session '${snap!.settings.tmuxSession}' is stopped. Click "Start Swarm" above or use Windows Terminal.`;
 
       const changeLabel = p.lastChangeAt ? `Changed ${formatAge(p.lastChangeAt)}` : "No change recorded";
@@ -884,6 +884,10 @@ function renderWallAndTasks(): void {
 
 function renderAll(): void {
   if (!snap) return;
+  const swarmName =
+    snap.activeBackend === "herdr"
+      ? `Herdr '${snap.settings.herdrWorkspace || "pi-swarm"}'`
+      : `tmux '${snap.settings.tmuxSession}'`;
 
   // Connection pill
   const connPill = $("connStatusPill");
@@ -892,7 +896,7 @@ function renderAll(): void {
     connPill.textContent = `${snap.settings.mode === "ssh-tailscale" ? "SSH" : "WSL2"} UNREACHABLE`;
   } else if (snap.sessionRunning) {
     connPill.className = "status-pill status-ok";
-    connPill.textContent = `${snap.settings.mode === "ssh-tailscale" ? "SSH" : "WSL2"} · tmux '${snap.settings.tmuxSession}' RUNNING`;
+    connPill.textContent = `${snap.settings.mode === "ssh-tailscale" ? "SSH" : "WSL2"} · ${swarmName} RUNNING`;
   } else {
     connPill.className = "status-pill status-warn";
     connPill.textContent = `${snap.settings.mode === "ssh-tailscale" ? "SSH" : "WSL2"} CONNECTED · session stopped`;
@@ -914,7 +918,7 @@ function renderAll(): void {
   const foundCount = foundPanes.length;
   $("telSwarmVal").textContent = snap.sessionRunning ? `${foundCount} active pane(s)` : "Stopped";
   $("telSwarmSub").textContent = snap.sessionRunning
-    ? `tmux '${snap.settings.tmuxSession}' · ${foundPanes.map((p) => `${p.role}(${p.paneId})`).join(" ")}`
+    ? `${swarmName} · ${foundPanes.map((p) => `${p.role}(${p.paneId})`).join(" ")}`
     : "Click Start Swarm or launch WT";
 
   // Topbar quick toggles

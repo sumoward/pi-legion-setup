@@ -139,7 +139,7 @@ describe("Pi Swarm Voice v2.0 Herdr-default + tmux-fallback transport", () => {
     );
     expect(res.ok).toBe(true);
     expect(seenScript).toContain("herdr_resolve_role_pane");
-    expect(seenScript).toContain('agent prompt "$HPANE_ID"');
+    expect(seenScript).toContain('agent prompt "$PANE_ID"');
     expect(seenScript).toContain('tmux send-keys -t "$PANE_ID"');
   });
 });

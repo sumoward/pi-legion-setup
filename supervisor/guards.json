@@ -1,0 +1,12 @@
+[
+  {
+    "id": "sb-review-routing",
+    "description": "Regression guard from tests/test_sb_review_fixes.py: words about other agents never become work for the focused lane.",
+    "argv": [
+      "python3",
+      "-m",
+      "unittest",
+      "tests.test_sb_review_fixes.TestRouting.test_words_about_others_never_become_work_for_the_focused_lane"
+    ]
+  }
+]

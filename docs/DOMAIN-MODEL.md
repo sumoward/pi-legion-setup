@@ -65,13 +65,23 @@ its root cause, the fix, and a permanent guard that prevents a repeat:
 
 ```
 supervisor/pi-supervisor.sh correct <task-id> --root-cause <cause> --fix <fix> \
-  --guard-kind <test|check|prompt|routing> --guard <description>
+  --guard-kind <test|check|prompt|routing> --guard <description> [--guard-id <id>]
 ```
+
+For kinds `test` and `check` the correction must name a tracked guard with
+`--guard-id`; the tracked list lives in `supervisor/guards.json` as entries
+`{id, description, argv}`. An unknown or missing id is refused and nothing is
+recorded. Kinds `prompt` and `routing` are recorded but never executed and are
+listed as "not enforced", as are older ledger entries without a guard id.
 
 Each entry is appended to `~/pi-logs/corrections.jsonl` (override with
 `PI_CORRECTIONS_PATH`) with a failure snapshot when the failed queue entry is
 still present. `supervisor/pi-supervisor.sh guards` lists every recorded guard
 and exits non-zero while any entry in `failed/` has no guard; the swarm CLI
 exposes both as `swarm job correct` and `swarm job guards`.
-`guards` audits that every `failed/` entry has a recorded guard, not that the
-guard itself exists or executes.
+`guards --run` executes each tracked argv from the repository root without a
+shell (60 second limit each) and exits non-zero, naming any guard that fails.
+`tests/test_guards.py` runs every tracked guard in the normal Python test
+step, so a tracked guard failing breaks CI. `guards` still audits that every
+`failed/` entry has a recorded guard, not that the guard itself exists or
+executes.

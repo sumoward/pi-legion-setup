@@ -50,11 +50,39 @@ swarm-history/cli_proxy.py   policy: rules, budgets, terms gate, cost log
 
 This order is a starting judgement, not a measured result. `grok-build` and
 `copilot-free` are off until a person checks their terms and login. The queue
-does not use these rules yet, and nothing reads the `failover` settings until
-jobs route-01 and route-02 land.
+does not use these rules yet. The `failover` settings are validated and
+inspectable as of route-01 (validate + inspect); route-02 (the queue
+actually reading them) is still pending.
 
 Blocked lanes are reported with reasons (`plan` prints `skipped`), not
 silently dropped.
+
+## Failover settings
+
+The top-level `failover` block in `config/cli-proxy.json` holds six fields:
+
+| Field | Rule |
+| --- | --- |
+| `mode` | `off`, `advise` or `on`. A missing block means `off`. Any other value is refused. |
+| `defaultPrivacy` | `private` or `public` (the privacy gate default; unchanged). |
+| `moveAfterFailures` | Integer 1–5. |
+| `rateLimitCooldownMinutes` | Integer 1–1440. |
+| `moveOn` | Non-empty list drawn from `verification_failed`, `judge_rejected`, `out_of_credit`, `rate_limited`, `unavailable`. |
+| `finishLane` | A known lane that is `costClass: "local"` and `enabled: true`. |
+
+Validation is strict: an unknown field, an unknown mode or `moveOn`
+reason, an out-of-range number, a disabled lane, or a non-local
+`finishLane` each raise a `ConfigError` naming the field and the bad
+value — a typo never silently switches failover on. Inspect the current
+settings and every rule's chain (off/blocked lanes marked with their
+reason, read-only) with:
+
+```
+python3 swarm-history/cli_proxy.py failover
+```
+
+Nothing is dispatched from this command, and no routing behaviour
+changes until route-02 lands.
 
 ## Budgets and cost log
 

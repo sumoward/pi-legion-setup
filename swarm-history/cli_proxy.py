@@ -26,6 +26,7 @@ the pinned release's ``config.example.yaml`` before first use
     python3 swarm-history/cli_proxy.py check
     python3 swarm-history/cli_proxy.py lanes
     python3 swarm-history/cli_proxy.py terms
+    python3 swarm-history/cli_proxy.py failover
     python3 swarm-history/cli_proxy.py plan --role worker --task docs
     python3 swarm-history/cli_proxy.py plan --role architect --allow-paid
     python3 swarm-history/cli_proxy.py render-config
@@ -53,6 +54,11 @@ TRANSPORTS = ("proxy", "direct")
 # unverified       - terms not confirmed; blocked until a human checks
 TERMS_STATUSES = ("allowed", "api-key-only", "direct-only", "unverified")
 PRIVACY_LEVELS = ("private", "public")
+FAILOVER_FIELDS = ("mode", "defaultPrivacy", "moveAfterFailures",
+                   "rateLimitCooldownMinutes", "moveOn", "finishLane")
+FAILOVER_MODES = ("off", "advise", "on")
+FAILOVER_MOVE_ON = ("verification_failed", "judge_rejected",
+                    "out_of_credit", "rate_limited", "unavailable")
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 KILL_SWITCH_ENV = "PI_SWARM_PROXY_DISABLED"
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "cli-proxy.json"
@@ -161,13 +167,59 @@ def validate_config(raw):
         if budgets.get(key) is not None and _num(budgets[key]) is None:
             raise ConfigError(f"budgets.{key} must be >= 0 or null")
 
-    failover = dict(raw.get("failover") or {})
+    raw_failover = raw.get("failover") or {}
+    if not isinstance(raw_failover, dict):
+        raise ConfigError("failover must be a JSON object")
+    for key in raw_failover:
+        if key not in FAILOVER_FIELDS:
+            raise ConfigError(
+                f"failover: unknown field {key!r}; allowed fields are "
+                f"{list(FAILOVER_FIELDS)}")
+    failover = dict(raw_failover)
+    mode = failover.get("mode", "off")
+    if mode not in FAILOVER_MODES:
+        raise ConfigError(
+            f"failover.mode must be one of {FAILOVER_MODES}, got {mode!r}")
+    failover["mode"] = mode
     default_privacy = failover.get("defaultPrivacy", "private")
     if default_privacy not in PRIVACY_LEVELS:
         raise ConfigError(
             f"failover.defaultPrivacy must be one of {PRIVACY_LEVELS}, "
             f"got {default_privacy!r}")
     failover["defaultPrivacy"] = default_privacy
+    for field, low, high in (("moveAfterFailures", 1, 5),
+                             ("rateLimitCooldownMinutes", 1, 1440)):
+        if field in failover:
+            value = failover[field]
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or not low <= value <= high:
+                raise ConfigError(
+                    f"failover.{field} must be an integer {low}-{high}, "
+                    f"got {value!r}")
+    if "moveOn" in failover:
+        move_on = failover["moveOn"]
+        if not isinstance(move_on, list) or not move_on:
+            raise ConfigError(
+                f"failover.moveOn must be a non-empty list drawn from "
+                f"{list(FAILOVER_MOVE_ON)}, got {move_on!r}")
+        bad = [r for r in move_on if r not in FAILOVER_MOVE_ON]
+        if bad:
+            raise ConfigError(
+                f"failover.moveOn: unknown reason(s) {bad}; allowed are "
+                f"{list(FAILOVER_MOVE_ON)}")
+    if "finishLane" in failover:
+        lane_id = failover["finishLane"]
+        lane = lanes.get(lane_id)
+        if lane is None:
+            raise ConfigError(
+                f"failover.finishLane: unknown lane {lane_id!r}")
+        if lane["costClass"] != "local":
+            raise ConfigError(
+                f"failover.finishLane {lane_id!r} must be a local lane, "
+                f"got costClass {lane['costClass']!r}")
+        if not lane.get("enabled", True):
+            raise ConfigError(
+                f"failover.finishLane {lane_id!r} is disabled in config")
 
     return {
         "version": raw.get("version", SCHEMA_VERSION),
@@ -437,6 +489,24 @@ def render_cliproxyapi_config(config):
     return "\n".join(lines) + "\n"
 
 
+def failover_report(config):
+    """Read-only failover view: settings + each rule's chain, blocked lanes
+    marked with their reason. Uses plan_route; dispatches nothing."""
+    fo = config["failover"]
+    lines = ["failover settings (validated and inspectable; routing "
+             "behaviour is unchanged until the queue reads them):"]
+    for key in FAILOVER_FIELDS:
+        lines.append(f"  {key}: {fo.get(key)!r}" if key in fo
+                     else f"  {key}: (unset)")
+    for name, rule in config["rules"].items():
+        plan = plan_route(config, role=name)
+        blocked = {row["lane"]: row["reason"] for row in plan["skipped"]}
+        parts = [lid if lid not in blocked else f"{lid} [blocked: {blocked[lid]}]"
+                 for lid in rule["lanes"]]
+        lines.append(f"rule {name}: " + " -> ".join(parts))
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=None)
@@ -444,6 +514,7 @@ def main(argv=None):
     sub.add_parser("check")
     sub.add_parser("lanes")
     sub.add_parser("terms")
+    sub.add_parser("failover")
     sub.add_parser("render-config")
     plan_p = sub.add_parser("plan")
     plan_p.add_argument("--role", default="worker")
@@ -484,6 +555,8 @@ def main(argv=None):
         for lane in config["lanes"].values():
             print(f"{lane['id']:<22} {lane['termsStatus']:<12} "
                   f"{lane.get('termsNote', '')}")
+    elif args.cmd == "failover":
+        print(failover_report(config))
     elif args.cmd == "render-config":
         print(render_cliproxyapi_config(config), end="")
     elif args.cmd == "budget":

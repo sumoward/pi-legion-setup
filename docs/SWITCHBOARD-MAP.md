@@ -40,7 +40,7 @@ connected at a time.
 ## Run the browser test
 
 ```sh
-python3 -m pip install playwright==1.58.0 websockets==15.0.1
+python3 -m pip install playwright==1.61.0 websockets==15.0.1
 python3 -m playwright install --only-shell chromium   # a download, once
 python3 -B tests/browser/test_sb_browser.py
 ```

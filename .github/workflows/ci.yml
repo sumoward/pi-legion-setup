@@ -166,7 +166,7 @@ jobs:
 
       - name: Switchboard in a real browser (fails if the browser is missing)
         run: |
-          python3 -m pip install playwright==1.58.0
+          python3 -m pip install playwright==1.61.0
           python3 -m playwright install --with-deps --only-shell chromium
           python3 -B tests/browser/test_sb_browser.py
 

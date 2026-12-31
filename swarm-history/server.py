@@ -50,7 +50,7 @@ function filtered(){return cur.events.filter(e=>(!kind.value||e.kind==kind.value
 function render(scroll){evs=filtered();slider.max=Math.max(0,evs.length-1);idx=Math.min(idx,Math.max(0,evs.length-1));slider.value=idx;
  pos.textContent=evs.length?`${idx+1} / ${evs.length}`:'0';
  view.innerHTML=`<h2>${esc(cur.agent)} — ${esc(cur.cwd)}</h2><small>${esc(cur.started)} → ${esc(cur.ended)} · ${esc(cur.model)}</small>`+
- evs.map((e,i)=>`<div class="ev ${esc(e.kind)}" id=ev${i} style="${i==idx?'outline:2px solid #990f3d':''}"><span class=kind>${esc(e.kind)}</span> <small>${esc(e.ts)}</small><div>${esc(e.summary)}</div>${e.detail?`<details><summary>raw log</summary><pre>${esc(e.detail)}</pre></details>`:''}</div>`).join('');
+ evs.map((e,i)=>`<div class="ev ${esc(e.kind)}" id=ev${i} style="${i==idx?'outline:2px solid #ff4d5e':''}"><span class=kind>${esc(e.kind)}</span> <small>${esc(e.ts)}</small><div>${esc(e.summary)}</div>${e.detail?`<details><summary>raw log</summary><pre>${esc(e.detail)}</pre></details>`:''}</div>`).join('');
  if(scroll)document.getElementById('ev'+idx)?.scrollIntoView({block:'center'})}
 function step(d){idx=Math.max(0,Math.min(evs.length-1,idx+d));render(true)}
 slider.oninput=()=>{idx=+slider.value;render(true)};q.oninput=()=>{idx=0;render(true)};kind.onchange=()=>{idx=0;render(true)};

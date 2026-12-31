@@ -1173,7 +1173,7 @@
    "phase": "P5",
    "plan": {
     "assumptions": [
-     "Claude or Paul has put the confirmed field name in the job note; the sandbox has no network"
+     "The session reply has pull_requests: [{pr_url, pr_state}], as in Devin's v3 API reference read 2026-12-30; not tried against the live API; the sandbox has no network"
     ],
     "how": "Structured link from the lane, strict address check, card made when Brian hears the item",
     "inputs": [
@@ -1198,7 +1198,7 @@
     ],
     "why": "Approval cards work but nothing creates one, so the feature is unused"
    },
-   "prompt": "Give approval cards their first real source. In the Devin lane, when a session is complete and the reply has a pull request address in its own structured field, put that address in the completion event's link. Never take an address from message text. In catch_up, for a finished task whose link is exactly https://github.com/sumoward/<repo>/pull/<number>, offer a card with the action 'Review pull request <number>'. Create the card when that item is read, not when the event arrives, because cards expire after 10 minutes. Reuse an open card for the same target. A tap opens the page and nothing else.",
+   "prompt": "Give approval cards their first real source. In the Devin lane, when a session is complete and the reply's `pull_requests` list has exactly one item, put that item's `pr_url` in the completion event's link. Never take an address from message text. In catch_up, for a finished task whose link is exactly https://github.com/sumoward/<repo>/pull/<number>, offer a card with the action 'Review pull request <number>'. Create the card when that item is read, not when the event arrives, because cards expire after 10 minutes. Reuse an open card for the same target. A tap opens the page and nothing else.",
    "timeoutSec": 2700,
    "title": "Pull request approval cards",
    "verifyArgv": [

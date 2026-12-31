@@ -761,12 +761,13 @@ def render_html(data):
         for e in s["recent"])
     return f"""<!doctype html><html><head><meta charset=utf-8>
 <title>Pi Swarm Build Ledger</title><style>
-body{{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:28px}}
-h1{{border-bottom:3px solid #990f3d;padding-bottom:8px}}
+:root{{color-scheme:dark}}
+body{{background:#0b0e13;color:#c7cdd6;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;margin:28px}}
+h1{{border-bottom:3px solid #ff4d5e;padding-bottom:8px}}
 .cards{{display:flex;gap:12px;flex-wrap:wrap}}
-.card{{background:#fff8f0;border:1px solid #ccc;padding:14px;min-width:150px}}
-.big{{font-size:32px;color:#990f3d}}table{{border-collapse:collapse;width:100%}}
-td,th{{border-bottom:1px solid #ddd;padding:7px;text-align:left}}
+.card{{background:#171c24;border:1px solid #2f3744;padding:14px;min-width:150px}}
+.big{{font-size:32px;color:#ff4d5e}}table{{border-collapse:collapse;width:100%}}
+td,th{{border-bottom:1px solid #2f3744;padding:7px;text-align:left}}
 </style></head><body><h1>Pi Swarm Build Ledger</h1>
 <p>What was built, with which model, paid vs free. Unknown cost is shown
 as unknown, never invented.</p><div class=cards>

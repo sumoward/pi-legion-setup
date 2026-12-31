@@ -309,27 +309,27 @@ def dispatch(text, target=None, dry_run=False, *, clear_draft=False):
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title>Pi Swarm Voice (local)</title>
-<style>body{background:#fff1e5;color:#33302e;font-family:Georgia,serif;margin:0;padding:28px}
-h1{margin:0 0 4px}.sub{color:#0d7680;margin-bottom:20px;max-width:760px}
-button{font:inherit;padding:12px 22px;margin:4px;cursor:pointer;border:2px solid #990f3d;background:#990f3d;color:#fff}
-button.secondary{background:#fff8f0;color:#33302e;border-color:#0d7680}
+<style>:root{color-scheme:dark}body{background:#0b0e13;color:#c7cdd6;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;margin:0;padding:28px}
+h1{margin:0 0 4px}.sub{color:#4db8ff;margin-bottom:20px;max-width:760px}
+button{font:inherit;padding:12px 22px;margin:4px;cursor:pointer;border:2px solid #b3121f;background:#b3121f;color:#fff}
+button.secondary{background:#171c24;color:#c7cdd6;border-color:#4db8ff}
 button:disabled{opacity:.5;cursor:default}
 .panes{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:24px;max-width:1440px;margin-top:22px}
 .panes h2{margin:0 0 8px}
-textarea,#log{width:100%;height:clamp(250px,40vh,440px);font:inherit;line-height:1.45;background:#fff8f0;border:1px solid #d8c8b8;box-sizing:border-box}
+textarea,#log{width:100%;height:clamp(250px,40vh,440px);font:inherit;line-height:1.45;background:#171c24;border:1px solid #2f3744;box-sizing:border-box}
 textarea{display:block;padding:12px}
-#status{margin:14px 0;padding:10px 14px;border-left:3px solid #0d7680;background:#fff8f0;max-width:760px}
-#status.err{border-color:#990f3d}
-#state{display:inline-block;padding:3px 10px;border:1px solid #0d7680;border-radius:999px;color:#0d7680;font-size:14px;margin-left:8px;vertical-align:middle}
-#state.recording,#state.sending,#state.transcribing{border-color:#990f3d;color:#990f3d;font-weight:bold}
-#state.sent{border-color:#0d7680;background:#0d7680;color:#fff;font-weight:bold}
-#state.failed{border-color:#990f3d;background:#990f3d;color:#fff;font-weight:bold}
-#confirm{display:none;margin:14px 0;padding:14px 16px;border:2px solid #0d7680;background:#e6f2f2;max-width:760px;font-size:18px}
+#status{margin:14px 0;padding:10px 14px;border-left:3px solid #4db8ff;background:#171c24;max-width:760px}
+#status.err{border-color:#ff4d5e}
+#state{display:inline-block;padding:3px 10px;border:1px solid #4db8ff;border-radius:999px;color:#4db8ff;font-size:14px;margin-left:8px;vertical-align:middle}
+#state.recording,#state.sending,#state.transcribing{border-color:#ff4d5e;color:#ff4d5e;font-weight:bold}
+#state.sent{border-color:#4db8ff;background:#4db8ff;color:#0b0e13;font-weight:bold}
+#state.failed{border-color:#ff4d5e;background:#ff4d5e;color:#0b0e13;font-weight:bold}
+#confirm{display:none;margin:14px 0;padding:14px 16px;border:2px solid #4db8ff;background:#171c24;max-width:760px;font-size:18px}
 #confirm.show{display:block}
-#whisper{color:#666;font-size:14px;margin:6px 0}
+#whisper{color:#8a94a3;font-size:14px;margin:6px 0}
 #log{margin:0;padding:10px 14px 10px 34px;overflow:auto;overflow-wrap:anywhere}
-#log li{margin:4px 0}#log .t{color:#666;font-variant-numeric:tabular-nums}
-#log li.err{color:#990f3d;font-weight:bold}
+#log li{margin:4px 0}#log .t{color:#8a94a3;font-variant-numeric:tabular-nums}
+#log li.err{color:#ff4d5e;font-weight:bold}
 select{font:inherit;padding:8px}
 @media(max-width:760px){body{padding:16px}.panes{grid-template-columns:minmax(0,1fr);gap:16px}}
 </style></head><body>

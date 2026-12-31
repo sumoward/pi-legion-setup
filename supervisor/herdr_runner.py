@@ -21,11 +21,14 @@ JOB_ROLES = (
      "and report what changed."),
     ("tester", "lead", "down", False,
      "Verify the builder's work independently: run the relevant tests and check each "
-     "acceptance criterion. Do not edit source or tests; report failures with their output, "
-     "and end with a final line: Verdict: pass or Verdict: fail."),
+     "acceptance criterion. Do not edit source or tests. Report each failure as the command run, "
+     "the output seen and the output expected; leave out style and guesses, and end with a final "
+     "line: Verdict: pass or Verdict: fail."),
     ("judge", "builder", "down", True,
-     "Interrogate the result; the workspace is read-only. Compare git status and git diff with "
-     "the task and the earlier reports, list what is wrong or unproven, and end with a final "
+     "Interrogate the result; the workspace is read-only. Fail the job only for a tester failure "
+     "evidenced by the command run, the output seen and the output expected, an acceptance "
+     "criterion with no evidence, or a file and line that plainly contradicts the task; list "
+     "anything else as a note that does not affect the verdict, and end with a final "
      "line: Verdict: pass or Verdict: fail."),
 )
 VERDICT_ROLES = ("tester", "judge")

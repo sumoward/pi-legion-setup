@@ -141,6 +141,17 @@ _NEEDS_STATES = ("blocked", "awaiting_approval", "unknown")
 _NEEDS_WORDS = {"blocked": "is blocked and needs you",
                 "awaiting_approval": "is waiting for approval",
                 "unknown": "is unknown and I can't tell what happened"}
+# The only address an approval card may be offered for (SB-26): exactly
+# https://github.com/sumoward/<repo>/pull/<number>, no query, no fragment,
+# no extra path, no other host or scheme.  Text is data, never an address.
+_PR_LINK = re.compile(r"https://github\.com/sumoward/(?!\.{1,2}/)"
+                      r"[A-Za-z0-9._-]+/pull/([1-9][0-9]*)")
+
+
+def _pr_number(link):
+    """The pull request number of a valid card address, or None."""
+    match = _PR_LINK.fullmatch(link) if isinstance(link, str) else None
+    return int(match.group(1)) if match else None
 
 
 @dataclass(frozen=True)
@@ -168,6 +179,7 @@ class _Session:
     report: list = field(default_factory=list)
     report_index: int = 0
     report_events: dict = field(default_factory=dict)  # report line -> event id (SB-25)
+    report_prs: dict = field(default_factory=dict)    # report line -> (task id, pr number, url) (SB-26)
     last_say: str = ""
     task_ids: list = field(default_factory=list)
     last_batch: list = field(default_factory=list)
@@ -966,6 +978,7 @@ class Switchboard:
             state.report = report
             state.report_index = 0
             state.report_events = {}
+            state.report_prs = {}
             outs.append(self._say(state, header))
         for lane_id in left_out:
             name = _spoken_name(lane_id, self.lanes.get(lane_id))
@@ -1474,6 +1487,7 @@ class Switchboard:
         state.report = [header] + lines
         state.report_index = 0
         state.report_events = {}
+        state.report_prs = {}
         if spoken_event_ids and hasattr(self.ledger, "mark_spoken"):
             try:
                 self.ledger.mark_spoken(spoken_event_ids)
@@ -1565,6 +1579,7 @@ class Switchboard:
         unknown tasks stay listed until resolved. Nothing is recommended.
         """
         needs, later = [], []   # lines needing a decision, then the rest
+        # Each item is (line, event id, pull request info or None).
         carded = set()          # tasks whose open approval is already listed
         if self.approvals is not None:
             for row in self.approvals.pending():
@@ -1578,7 +1593,7 @@ class Switchboard:
                 else:
                     prefix = f"Approval {row['id']}, task {row['task_id']}"
                 needs.append((f"{prefix}: {row['action']} — {row['target']}"
-                              " is waiting on a tap.", None))
+                              " is waiting on a tap.", None, None))
         for task in self.ledger.open_tasks():
             if task["state"] not in _NEEDS_STATES:
                 continue
@@ -1593,28 +1608,40 @@ class Switchboard:
             if question and question["summary"]:
                 line += " " + " ".join(speakable(question["summary"]))
                 event_id = question["id"]
-            needs.append((line, event_id))
+            needs.append((line, event_id, None))
         events = self._pending_events()
         for kind in ("failure", "completion"):
-            later += [(self._event_line(event), event["id"])
-                      for event in events if event["kind"] == kind]
+            for event in events:
+                if event["kind"] != kind:
+                    continue
+                # Only the structured link counts; an address in the
+                # summary text is words, never a card address (SB-26).
+                pr = (_pr_number(event.get("link"))
+                      if kind == "completion" else None)
+                info = (event["task_id"], pr, event.get("link")) \
+                    if pr is not None else None
+                later.append((self._event_line(event), event["id"], info))
         count = len(needs)
         if not count and not later:
             state.report = []
             state.report_index = 0
             state.report_events = {}
+            state.report_prs = {}
             return [self._say(state, "Nothing is waiting on you.")]
         header = ("1 thing needs you." if count == 1
                   else f"{count} things need you." if count
                   else "Nothing needs you.")
-        report, marked = [header], {}
-        for text, event_id in needs + later:
+        report, marked, prs = [header], {}, {}
+        for text, event_id, pr in needs + later:
             if event_id is not None:
                 marked[len(report)] = event_id
+            if pr is not None:
+                prs[len(report)] = pr
             report.append(text)
         state.report = report
         state.report_index = 0
         state.report_events = marked
+        state.report_prs = prs
         return [self._say(state, header)]
 
     def _next(self, state):
@@ -1630,11 +1657,41 @@ class Switchboard:
                 self.ledger.mark_spoken(event_id)
             except Exception:
                 pass
-        return [self._say(state, state.report[state.report_index])]
+        return self._read_line(state)
+
+    def _read_line(self, state):
+        outs = [self._say(state, state.report[state.report_index])]
+        pr = state.report_prs.get(state.report_index)
+        if pr is not None:
+            outs.extend(self._offer_pr_card(state, pr))
+        return outs
+
+    def _offer_pr_card(self, state, pr):
+        """One card for a finished task's pull request, made when read.
+
+        Cards expire after ten minutes, so the card is made here — not
+        when the event arrives.  An open card for the same target is
+        reused.  A tap opens the page and nothing else; nothing here
+        approves, merges or touches a lane.
+        """
+        if self.approvals is None:
+            return []
+        task_id, number, url = pr
+        try:
+            action = f"Review pull request {number}"
+            approval_id = next((row["id"]
+                                for row in self.approvals.pending()
+                                if row["target"] == url), None)
+            if approval_id is None:
+                approval_id = self.approvals.request(
+                    task_id, action, url)["id"]
+        except Exception:
+            return []  # a card is an offer, never a reason to lose the line
+        return self._show_approval(state, approval_id)
 
     def _repeat(self, state):
         if state.report:
-            return [self._say(state, state.report[state.report_index])]
+            return self._read_line(state)  # a new card if the old one expired
         if state.last_say:
             return [self._say(state, state.last_say)]
         return [self._say(state, "There is nothing to repeat.")]

@@ -37,6 +37,7 @@ RETRYABLE_REASONS = {"transient_transport", "backend_overloaded"}
 GUARD_KINDS = {"test", "check", "prompt", "routing"}
 ENFORCED_KINDS = {"test", "check"}  # these kinds must name a tracked guard
 GUARDS_FILE = Path(__file__).resolve().parents[1] / "supervisor" / "guards.json"
+FAILOVER_CONFIG = Path(__file__).resolve().parents[1] / "config" / "cli-proxy.json"
 NEEDS_REVIEW = "needs_review"  # built, but no tester or judge has passed it
 STATES = (TaskState.QUEUED.value, TaskState.CLAIMED.value, TaskState.DONE.value, TaskState.FAILED.value,
           NEEDS_REVIEW, "cancelled", "duplicates", "rejected")
@@ -106,6 +107,33 @@ def turn_budget_note():
 
 class HerdrCleanupError(RuntimeError):
     pass
+
+
+def _failover_settings():
+    """Loaded failover settings, or None when they cannot be read."""
+    try:
+        from supervisor import failover  # lazily: installed copies may not carry it
+        return failover.load_settings(FAILOVER_CONFIG)
+    except Exception:
+        return None
+
+
+def _failover_advice(task, reason):
+    """Advice dict for a failed job, or None; never raises, because advice
+    must never change the job's own result. Mode off (or unreadable settings)
+    records nothing."""
+    try:
+        from supervisor import failover
+        settings = _failover_settings()
+        if not settings:
+            return None
+        mode = (settings.get("failover") or {}).get("mode", "off")
+        if mode not in ("advise", "on"):
+            return None
+        lane, why = failover.suggest_lane(task, reason, task.get("attempts") or [], settings)
+        return None if lane is None else {"lane": lane, "reason": why}
+    except Exception:  # a crash here leaves the job result unchanged
+        return None
 
 
 def now():
@@ -508,6 +536,12 @@ class Queue:
                          reason=reason, exitCode=exit_code)
                 attempt["handoff"] = record
             task.setdefault("attempts", []).append(attempt)
+            if state == "failed":
+                # Advice only: recorded with the attempt (and so in the work
+                # trail); nothing is ever dispatched elsewhere.
+                advice = _failover_advice(task, reason)
+                if advice:
+                    attempt["failover"] = advice
         task["_destination"] = "queued" if state in {"held", "retry"} else state
         write(path, task)
         self.move_result(path, task)
